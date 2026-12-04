@@ -24,6 +24,7 @@ class BlackHole:
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(16)
+        self.sock.settimeout(0.2)                # a close() from another thread wakes accept() within this window, not whenever a connection arrives
         self.port = self.sock.getsockname()[1]
         self.held, self.stop = [], False
         self.thread = threading.Thread(target=self._accept, daemon=True)
@@ -33,15 +34,28 @@ class BlackHole:
         while not self.stop:
             try:
                 c, _ = self.sock.accept()
+            except socket.timeout:
+                continue
             except OSError:
+                return
+            if self.stop:
+                c.close()
                 return
             self.held.append(c)
 
     def close(self):
         self.stop = True
+        try:
+            self.sock.close()                       # wakes accept() at once; a connection accepted a moment before close() is still appended below
+        except OSError:
+            pass
+        self.thread.join(timeout=1.0)               # after this no connection can be appended any more
         for c in self.held:
-            c.close()
-        self.sock.close()
+            try:
+                c.close()
+            except OSError:
+                pass
+        self.held.clear()
 
 
 #: "fails at once" for a refused connection. Windows itself reports a refused loopback port only after 2.03-2.04 s (measured on the owner PC: it tries the

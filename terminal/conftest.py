@@ -218,6 +218,35 @@ socket.socket.connect = _guarded_connect
 socket.socket.connect_ex = _guarded_connect_ex
 socket.getaddrinfo = _guarded_getaddrinfo
 
+# A test that blocks on a socket must fail, not hang the run (2026-12-04: the Terminal suite once sat in a read for 11 minutes at 0% CPU). A socket
+# created without a timeout of its own gets this one; code that passes its own (the network rule's 12 s / 30 s, a test's scaled windows) keeps it.
+# The per-test alarm below is the second net: a block on something that is not a socket (a thread join, a subprocess pipe) fails the test too.
+TEST_SOCKET_TIMEOUT_S = float(os.environ.get("STRATA_TEST_SOCKET_TIMEOUT", "120"))
+socket.setdefaulttimeout(TEST_SOCKET_TIMEOUT_S)
+TEST_TIMEOUT_S = float(os.environ.get("STRATA_TEST_TIMEOUT", "1800" if os.environ.get("STRATA_SLOW_NET_TESTS") == "1" else "300"))
+
+
+@pytest.fixture(autouse=True)
+def _a_test_never_hangs(request):
+    """Fail a test that runs longer than the limit and print every thread's stack first, instead of letting the run wait forever."""
+    import faulthandler
+    import signal
+    if not hasattr(signal, "SIGALRM"):
+        yield                                            # Windows has no alarm; the socket timeout above is the bound there
+        return
+
+    def expire(signum, frame):
+        faulthandler.dump_traceback()
+        raise TimeoutError(f"{request.node.nodeid} ran longer than {TEST_TIMEOUT_S:.0f} s; the stacks above say where it was")
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.alarm(max(1, int(TEST_TIMEOUT_S)))
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
 
 @pytest.fixture(autouse=True)
 def _no_network(request):

@@ -188,6 +188,9 @@ class FeedServer:
         return self
 
     def __exit__(self, *exc):
-        self.server.shutdown()
+        # shutdown() waits for serve_forever to set its event; if that thread died before it started, the wait would never end. A live thread
+        # is the only case that can answer it, so ask only then.
+        if self.thread.is_alive():
+            self.server.shutdown()
         self.server.server_close()
         return False
