@@ -31,9 +31,12 @@ class RecordingMockEngine(MockEngine):
         self.info = {"loop_passes": loaded_loop_passes}
         self.seen_sampling: list[dict] = []
 
-    def generate(self, prompt_ids, max_new, sampling=None, cancel=None, embeddings=None):
+    def generate(self, prompt_ids, max_new, sampling=None, cancel=None, embeddings=None, **kw):
+        # `**kw` is the mock's drift fix (the fork's law, 0.2.25): a stub that names the server's keywords
+        # has to be edited the release after every one of them - this file's stub met `prefill_only=`
+        # (serve/split.py, the prefill lane) and answered 400 on all five Loop routes.
         self.seen_sampling.append(dict(sampling or {}))
-        return super().generate(prompt_ids, max_new, sampling=sampling, cancel=cancel, embeddings=embeddings)
+        return super().generate(prompt_ids, max_new, sampling=sampling, cancel=cancel, embeddings=embeddings, **kw)
 
 
 class LoopSamplingKeysAndValidation(unittest.TestCase):
