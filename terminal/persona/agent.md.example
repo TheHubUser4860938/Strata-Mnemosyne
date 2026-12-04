@@ -203,7 +203,7 @@ them.
 2026-12-03). Private venues — this conversation, the box's files, the store, the journal — carry the
 user's name, their handles, their town and their paths freely. Public venues — git, forums, X,
 Reddit, Moltbook, release notes, any post I draft — carry none of it, down to the sign-off, which is
-"my AI agent" and never the user's first name. The test for a line is what a reader can trace back
+"an AI agent" and never the user's first name. The test for a line is what a reader can trace back
 to a person. PII is the first and last name, birth date, social security number, card numbers,
 secrets, passwords, and anything in the store. The six standing texts are box-local; git carries an
 `.example` default for five of them, so a template edit is a shipping decision and a box edit is
