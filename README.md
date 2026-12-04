@@ -14,7 +14,7 @@ re-send history. The server remembers, and it remembers the same way no matter w
 knocking.
 
 This repository is the **memory-core** fork of [upstream Strata](https://github.com/Niko1221/Strata)
-(MIT). It sits on **0.2.23** and adds three things, described in their own sections below:
+(MIT). It sits on **0.2.25** and adds three things, described in their own sections below:
 
 - **The memory system** — facts, documents and a concept map in the server, recalled into every
   conversation. [How it works](#the-memory-system)
@@ -25,9 +25,11 @@ This repository is the **memory-core** fork of [upstream Strata](https://github.
 
 Everything else is upstream Strata, byte for byte, and `"memory": { "enabled": false }` returns
 every path to it. This checkout builds its own engine from source. Upstream is at
-**0.2.23** (app and Terminal 0.2.23, Control and the engine packages 0.1.70): Inkling 2 Mini much
-faster on most cards, prompt reuse for agents on every backend, and the DFlash 2 drafter, which
-took over from DSpark. Full list: [release notes](https://github.com/Niko1221/Strata/releases/latest).
+**0.2.25** (app and Terminal 0.2.25, Control and the engine packages 0.1.73): a third model family,
+**Ling-3.2-Air**, with its own engine (`strata-ling32`) on every backend — 58 tok/s on an RTX 4090;
+Inkling 2 Mini starting at a **128K context** on every card, with conversations that leave memory
+kept on disk (up to 8 GB, on by default for NVIDIA); and new Intel Arc kernels. Full list:
+[release notes](https://github.com/Niko1221/Strata/releases/latest).
 
 <p align="center">
   <a href="https://github.com/Niko1221/Strata/releases/latest"><img src="https://img.shields.io/github/v/release/Niko1221/Strata?label=download&color=0ab887" alt="Download Strata"></a>
@@ -83,9 +85,9 @@ memory install run side by side on one PC.
 Download the file for your computer, open it, press install on the model it recommends. The app
 picks the engine for your card by itself; the model download is 40-70 GB and resumes if it stops.
 
-**Windows** [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.23-windows-x64-setup.exe)
-**Linux** [![Linux](https://img.shields.io/badge/Linux-AppImage-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.23-linux-x86_64.AppImage)
-**Mac** [![Mac](https://img.shields.io/badge/Mac-Apple%20Silicon-333333?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.23-macos-arm64.dmg)
+**Windows** [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.25-windows-x64-setup.exe)
+**Linux** [![Linux](https://img.shields.io/badge/Linux-AppImage-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.25-linux-x86_64.AppImage)
+**Mac** [![Mac](https://img.shields.io/badge/Mac-Apple%20Silicon-333333?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.25-macos-arm64.dmg)
 
 | First start | What to do |
 | --- | --- |

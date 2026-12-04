@@ -189,3 +189,6 @@ bench/p1/slice/
 
 # app build output (0.2.21 restructure)
 apps/
+
+# scratch folder of local audit scripts (never committed)
+_tmp_audit/

@@ -416,10 +416,13 @@ class TerminalAndApp(Base):
     def test_without_a_list_the_table_is_the_same(self):
         s, rows = self.table()
         # 0.2.18 put Hy4 last in strata_mcp's table (`hy4_visible()` after the built-ins and this fork's
-        # qwen36); 0.2.19 adds Inkling-2-Mini after it. Both families live in setup's own tables, not in
-        # FAMILIES - and qwen36 is the fork's OWN_PATH entry, so the general form covers it.
+        # qwen36); 0.2.19 adds Inkling-2-Mini after it, and 0.2.25 Ling-3.2-Air after that. All three live
+        # in setup's own tables, not in FAMILIES - and qwen36 is the fork's OWN_PATH entry, so the general
+        # form covers it. Each new shape engine adds one dict to this list: 0.2.25 shipped with Ling's left
+        # out (red 1 of 36 on upstream's own tag, the same shape as the 0.2.19 growth).
         ref = fresh_setup("setup_reference")
-        self.assertEqual([r["family"] for r in rows], [*ref.FAMILIES, *ref.OWN_PATH_FAMILIES, *ref.HY4_FAMILIES, *ref.INKLING_FAMILIES])
+        self.assertEqual([r["family"] for r in rows],
+                         [*ref.FAMILIES, *ref.OWN_PATH_FAMILIES, *ref.HY4_FAMILIES, *ref.INKLING_FAMILIES, *ref.LING32_FAMILIES])
         self.assertTrue(all("available" not in r for r in rows))
 
     def test_a_cached_list_adds_its_sizes_after_the_built_in_ones_and_hides_what_cannot_run(self):

@@ -203,7 +203,7 @@ def install_logprobs():
         # shared key set (a cache miss on every prompt) and the shape parsers the keys they refuse.
         s = sampling or {}
         k = top_logprobs(s)
-        drop_lp = bool(kw.get("hy4") or kw.get("inkling"))          # both parsers refuse logprobs (serve/hy4_kind.py, serve/inkling_kind.py)
+        drop_lp = bool(kw.get("hy4") or kw.get("inkling") or kw.get("ling32"))   # all three parsers refuse logprobs (serve/hy4_kind.py, serve/inkling_kind.py, serve/ling32_kind.py)
         return keys(s, **kw) + ("" if drop_lp else (f" logprobs={k}" if k is not None else ""))
     Eng.sampling_keys = staticmethod(sampling_keys)
 
@@ -341,9 +341,14 @@ def install_two_card_spec():
     def engine_args(cfg, exe=None, *, announce=True):      # the base signature (serve/server.py engine_args): start calls it with exe, the budget check with announce=False
         args = original(cfg, exe, announce=announce)
         try:
-            if cfg.get("backend") == "sycl" and S.layer_split_of(cfg):
+            if cfg.get("backend") == "sycl":
                 sysfs = intel_spec.sysfs_cards()
-                cards = [sysfs[i] for i in S.gpu_list(cfg) if isinstance(i, int) and 0 <= i < len(sysfs)]
+                if S.layer_split_of(cfg):
+                    cards = [sysfs[i] for i in S.gpu_list(cfg) if isinstance(i, int) and 0 <= i < len(sysfs)]
+                else:                                               # one card: the config's index, else the first
+                    g = cfg.get("gpu")
+                    i = g if isinstance(g, int) and not isinstance(g, bool) else 0
+                    cards = [sysfs[i]] if 0 <= i < len(sysfs) else []
                 new, note = intel_spec.plan(args, cfg.get("user_args"), cards, mtp_off=cfg.get("mtp") is False)
                 if note:
                     if announce:                                   # (announce=False builds the arguments without any line)
