@@ -203,7 +203,7 @@ def install_logprobs():
         # shared key set (a cache miss on every prompt) and the shape parsers the keys they refuse.
         s = sampling or {}
         k = top_logprobs(s)
-        drop_lp = bool(kw.get("hy4") or kw.get("inkling") or kw.get("ling32"))   # all three parsers refuse logprobs (serve/hy4_kind.py, serve/inkling_kind.py, serve/ling32_kind.py)
+        drop_lp = bool(kw.get("hy4") or kw.get("inkling") or kw.get("ling32") or kw.get("q4s"))   # all four parsers refuse logprobs (serve/hy4_kind.py, serve/inkling_kind.py, serve/ling32_kind.py, serve/qwen4_kind.py)
         return keys(s, **kw) + ("" if drop_lp else (f" logprobs={k}" if k is not None else ""))
     Eng.sampling_keys = staticmethod(sampling_keys)
 

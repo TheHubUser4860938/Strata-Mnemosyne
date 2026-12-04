@@ -27,6 +27,8 @@ pixeltable-pgserver==0.6.0; sys_platform == "win32"     # the same law's per-OS 
 #                                                       # absent. The pin landed 2026-10-28 on the owner's
 #                                                       # ("Windows installs only"); the Windows smoke
 #                                                       # test is still owed - no Windows box on the fork.
+# reads the zstd-compressed manifest of a .strata file: the Mac install of the Qwen4-35B-A3B tiers (tools/qwen4_strata_to_gguf.py and the other converters) needs it, and the app's hash-locked bundle has no pip step
+zstandard==0.25.0
 
 # their dependencies
 markupsafe==3.0.3

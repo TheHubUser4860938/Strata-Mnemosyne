@@ -14,7 +14,7 @@ re-send history. The server remembers, and it remembers the same way no matter w
 knocking.
 
 This repository is the **memory-core** fork of [upstream Strata](https://github.com/Niko1221/Strata)
-(MIT). It sits on **0.2.25** and adds three things, described in their own sections below:
+(MIT). It sits on **0.2.26** and adds three things, described in their own sections below:
 
 - **The memory system** — facts, documents and a concept map in the server, recalled into every
   conversation. [How it works](#the-memory-system)
@@ -25,10 +25,12 @@ This repository is the **memory-core** fork of [upstream Strata](https://github.
 
 Everything else is upstream Strata, byte for byte, and `"memory": { "enabled": false }` returns
 every path to it. This checkout builds its own engine from source. Upstream is at
-**0.2.25** (app and Terminal 0.2.25, Control and the engine packages 0.1.73): a third model family,
-**Ling-3.2-Air**, with its own engine (`strata-ling32`) on every backend — 58 tok/s on an RTX 4090;
-Inkling 2 Mini starting at a **128K context** on every card, with conversations that leave memory
-kept on disk (up to 8 GB, on by default for NVIDIA); and new Intel Arc kernels. Full list:
+**0.2.26** (app and Terminal 0.2.26, Control and the new Qwen4 engine 0.1.74; the Qwen, Inkling and
+Ling engines stay 0.1.73): **Qwen4-35B-A3B** is in Strata, with its own engine (`strata-q4-lite`)
+next to the one you have — one download, two programs. Both the `.strata` tiers (Compact, Balanced,
+Ultra, to 512K context) and the Unsloth GGUF files (to 1M) are pickable in the app and the Terminal,
+on NVIDIA, AMD, Intel Arc and Apple Silicon, with an optional MTP draft file and an optional Loop
+that re-reads the model's reasoning. Full list:
 [release notes](https://github.com/Niko1221/Strata/releases/latest).
 
 <p align="center">
@@ -85,15 +87,17 @@ memory install run side by side on one PC.
 Download the file for your computer, open it, press install on the model it recommends. The app
 picks the engine for your card by itself; the model download is 40-70 GB and resumes if it stops.
 
-**Windows** [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.25-windows-x64-setup.exe)
-**Linux** [![Linux](https://img.shields.io/badge/Linux-AppImage-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.25-linux-x86_64.AppImage)
-**Mac** [![Mac](https://img.shields.io/badge/Mac-Apple%20Silicon-333333?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.25-macos-arm64.dmg)
+**Windows** [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.26-windows-x64-setup.exe)
+**Linux** [![Linux](https://img.shields.io/badge/Linux-AppImage-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.26-linux-x86_64.AppImage)
+**Mac** [![Mac](https://img.shields.io/badge/Mac-Apple%20Silicon-333333?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.26-macos-arm64.dmg)
 
 | First start | What to do |
 | --- | --- |
 | **Windows** | Run the `.exe`. No administrator rights. If Windows says "Windows protected your PC", choose **More info**, then **Run anyway**. |
 | **Linux** | `chmod +x` the file and start it. It needs FUSE 2: `sudo apt install libfuse2t64` (Ubuntu 24.04+) or `libfuse2` (22.04). |
 | **Mac** | Open the `.dmg` and drag Strata onto Applications. |
+
+<sub>Files: `Strata-0.2.26-windows-x64-setup.exe` · `Strata-0.2.26-linux-x86_64.AppImage` · `Strata-0.2.26-macos-arm64.dmg`</sub>
 
 All files: [releases](https://github.com/Niko1221/Strata/releases/latest). Chat, a **Monitor** of
 model and GPU, a **Models** page and **Settings**; the chat can work in a folder on your PC, and
