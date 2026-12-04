@@ -639,7 +639,11 @@ class Update(Base):
         with mock.patch.object(shape_engine, "_test_start", return_value=(True, "x")):
             self.assertIsNotNone(self.ensure())
         self.publish("0.1.59", "0.1.60", sequence=2)
-        ctx = updater.Context(components=self.comp, source=self.url, trusted=signing.load_trusted_keys(), hardware=self.hw)
+        # serving pinned: the restart note (0.2.25, LIVE-TEST-0171 item 29) rides on `ctx.serving()`, whose
+        # default is the live probe - so on a box with a model up the line carries the sentence and on a
+        # quiet box it does not. This test is about the report line, and it says which room it means.
+        ctx = updater.Context(components=self.comp, source=self.url, trusted=signing.load_trusted_keys(), hardware=self.hw,
+                              serving=lambda: [{"profile": "a model", "state": "serving"}])
         with mock.patch.object(shape_engine, "_test_start", return_value=(True, "x")), \
                 mock.patch.object(updater, "update_engine", return_value={"component": "engine", "status": "current", "changed": False}):
             out = updater.run_update(ctx, control=False)
@@ -647,7 +651,12 @@ class Update(Base):
         self.assertEqual((row["status"], row["installed_after"]), ("updated", "0.1.60"))
         self.assertEqual(out["exit_code"], 0)
         from strata_cli import update_cmd
-        self.assertEqual(update_cmd._line("Strata-q4-lite", row), "Model engine  Engine for q4_lite updated from 0.1.59 to 0.1.60.")
+        # 0.2.25 (LIVE-TEST-0171 item 29): the new engine is placed beside the old one and a running model
+        # keeps the old one until it is started again, so the line says so. The sentence is read from
+        # shape_engine.WORDS so the note and this assertion cannot drift apart again the way they did on
+        # upstream's own v0.2.25 tag (red 2 of 31 here, the same two red there).
+        self.assertEqual(update_cmd._line("Strata-q4-lite", row),
+                         "Model engine  Engine for q4_lite updated from 0.1.59 to 0.1.60. " + shape_engine.WORDS["restart"])
 
     def test_the_components_report_lists_a_shape_engine_only_when_there_is_one(self):
         self.assertNotIn("shapes", ec.status(self.comp))
@@ -702,7 +711,8 @@ class TitleInLines(Base):
         with mock.patch.object(shape_engine, "_test_start", return_value=(True, "x")):
             self.assertIsNotNone(self.ensure())
             self.publish("0.1.59", "0.1.60", sequence=2, models=[model_entry(title=self.TITLE)])
-            ctx = updater.Context(components=self.comp, source=self.url, trusted=signing.load_trusted_keys(), hardware=self.hw)
+            ctx = updater.Context(components=self.comp, source=self.url, trusted=signing.load_trusted_keys(), hardware=self.hw,
+                                  serving=lambda: [])       # nothing serving: the note is the plain one, on every box
             feed = feedmod.fetch(self.url, ctx.trusted)
             row = updater._shape_steps(ctx, feed, True)[0][1]()
         self.assertEqual(row["note"], f"Engine for {self.TITLE} updated from 0.1.59 to 0.1.60.")
