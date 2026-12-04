@@ -351,10 +351,12 @@ class StepDown(unittest.TestCase):
 
     def test_the_gguf_plan_is_one_rule(self):
         for v, r, kv in ((24.0, 64.0, "int8"), (12.0, 32.0, "k8v4"), (8.0, 20.0, "q4_0"), (24.0, 16.0, "fp16")):
-            need, ram_need, mode = QF.gguf_plan(v, r, ctx=131072, mtp=True, kv=kv)
-            adv = setup.qwen4_gguf_advise(v, r, ctx=131072, mtp=True, vision=False, kv=kv)
-            self.assertEqual(adv["mode"], mode, (v, r, kv))
-            self.assertEqual((adv["vram_need_gib"], adv["ram_need_gib"]), (round(need, 2), round(ram_need, 2)))
+            for ple in (QF.gguf_ple_for(v, r, ctx=131072, mtp=True, kv=kv), "Q8_0", "BF16"):   # the table the fit rule picks, and two rungs a person can name with --ple
+                need, ram_need, mode = QF.gguf_plan(v, r, ctx=131072, mtp=True, kv=kv, ple=ple)
+                adv = setup.qwen4_gguf_advise(v, r, ctx=131072, mtp=True, vision=False, kv=kv, ple=ple)
+                self.assertEqual(adv["mode"], mode, (v, r, kv, ple))
+                self.assertEqual((adv["vram_need_gib"], adv["ram_need_gib"]), (round(need, 2), round(ram_need, 2)), (v, r, kv, ple))
+                self.assertEqual(adv["ple"], ple, (v, r, kv, ple))                              # the advise row names the table the plan is worked out with
 
 
 class Launcher(unittest.TestCase):

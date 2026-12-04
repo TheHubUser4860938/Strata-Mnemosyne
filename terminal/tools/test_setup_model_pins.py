@@ -254,6 +254,7 @@ class InstalledModelsNeedNoNetwork(unittest.TestCase):
                     'LICENSE_URL = f"https://huggingface.co/{REPO}/blob/main/LICENSE"',   # hy4_gguf.py: a link shown by setup, nothing opens it
                     'base = (endpoint if endpoint is not None else (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/") or HF_DEFAULT)',
                     'TOKENIZER_HF_BASE = "https://huggingface.co/tencent/Hy4-flash/resolve/main"',  # hy4_family.py tokenizer_sources (used by setup/fetch behind acquisition.require)
+                    'return f"https://huggingface.co/{repo}/resolve/{rev or \'main\'}/{remote}"',   # qwen4_family.py gguf_url (0.2.26): the pinned-commit address of a quant's shard in ITS repo (Unsloth's three quants, SC117's five abliterated ones) and of an engram table; only setup.py opens it
                     'return f"https://huggingface.co/{repo}/resolve/{revision}"',   # inkling_family.hf_base (0.2.23): the pinned-commit addresses of the Inkling downloads, only setup.py opens them (behind acquisition.require)
                     'DFLASH2_URL = f"https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/resolve/{DFLASH2_COMMIT}/model.safetensors"',   # inkling_family.py: the pinned DFlash 2 file, only setup.py opens it (behind acquisition.require)
                     'MTP_BASE = f"https://huggingface.co/thinkingmachines/Inkling-2-Mini/resolve/{MTP_COMMIT}"',   # inkling_family.py: the pinned drafter source, only setup.py opens it (behind acquisition.require)  # inkling_family.py comment (nothing opens it)
@@ -267,6 +268,7 @@ class InstalledModelsNeedNoNetwork(unittest.TestCase):
                     # does not ask the stock source for a file only he hosts.
                     'return [{"kind": "http", "base": f"https://huggingface.co/{ABLITERATED_REPO}/resolve/main"}] + sources(env=env, cfg=cfg, shipped=shipped)',
                     'TOKENIZER_HF_BASE = "https://huggingface.co/tencent/Hy4-flash/resolve/main"',  # hy4_family.py tokenizer_sources (used by setup/fetch behind acquisition.require)
+                    'return f"https://huggingface.co/{repo}/resolve/{rev or \'main\'}/{remote}"',   # qwen4_family.py gguf_url (0.2.26): the pinned-commit address of a quant's shard in ITS repo (Unsloth's three quants, SC117's five abliterated ones) and of an engram table; only setup.py opens it
                     '#: Unsloth Dynamic GGUF files hosted on huggingface.co/unsloth/Inkling-2-Mini-GGUF (exact byte sizes & LFS SHA-256 digests).',
                     'return f"https://huggingface.co/{repo}/resolve/{revision}"',   # inkling_family.hf_base (0.2.23): the pinned-commit addresses of the Inkling downloads, only setup.py opens them (behind acquisition.require)
                     'DFLASH2_URL = f"https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/resolve/{DFLASH2_COMMIT}/model.safetensors"',   # inkling_family.py: the pinned DFlash 2 file, only setup.py opens it (behind acquisition.require)

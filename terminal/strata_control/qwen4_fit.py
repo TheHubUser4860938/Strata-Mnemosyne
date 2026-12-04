@@ -29,9 +29,13 @@ ORDER = ("Compact", "Balanced", "Ultra")          # smallest first: the builds t
 #: the fourth build, Unsloth's UD-Q4_K_XL GGUF (owner, 2026-12-04): NEVER recommended by the rule, offered next to the three; ESTIMATE until Q4-GGUF sends the real sizes.  Its trunk is read
 #: from the card like a build; shard 2 holds the PLE table (11.5 GB IQ4_NL), which the engine reads with --ple-gguf, so no separate PLE file is downloaded for it.
 GGUF_BUILD = "UD-Q4_K_XL"
-GGUF_QUANT_NAMES = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS")      # the same three as qwen4_family.GGUF_BUILDS (a test pins it); the per-quant numbers are qwen4_family.GGUF_QUANTS
+GGUF_QUANT_NAMES = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q8_K_XL")   # the same eight as qwen4_family.GGUF_BUILDS (a test pins it); the per-quant numbers are qwen4_family.GGUF_QUANTS
 GGUF_TRUNK_BYTES = 24_719_106_144          # shard 1 of the DEFAULT build (the model without the PLE table), the real size; gguf_trunk_bytes(build) for each quant
-GGUF_PLE_BYTES = 11_520_258_240            # shard 2: the per_layer_token_embd (IQ4_NL), the real size
+GGUF_PLE_BYTES = 11_520_258_240            # shard 2: the per_layer_token_embd (IQ4_NL), the real size; the table of the default build and of every quant that bundles IQ4_NL (gguf_ple_bytes for the choice)
+#: the SAME n-gram table at four precisions, as Unsloth publishes them in the `engram/` folder (fetched 2026-12-04, sizes and the relative RMSE against the BF16 row, median over 3,000 random rows):
+#: a person may trade download and RAM for table accuracy on any quant, and the quant's own table file is then not downloaded at all (only shard 1, the experts, plus the chosen table).
+GGUF_PLE_TABLE_BYTES = {"IQ4_NL": 11_520_258_240, "Q5_1": 15_360_344_256, "Q8_0": 21_760_487_616, "BF16": 40_960_917_696}
+GGUF_PLE_RMSE = {"IQ4_NL": 0.0758, "Q5_1": 0.0377, "Q8_0": 0.0053, "BF16": 0.0}
 GGUF_MMPROJ_BYTES = 902_822_144            # mmproj-BF16.gguf, the real size
 GGUF_MTP_BYTES = 923 * 2 ** 20            # the BF16-route drafter runtime (#7779, built at install): 923 MiB on the card (the Unsloth Q8_0 sidecar's 1.95 GB is no longer used)
 GGUF_MTP_FETCH_BYTES = 5_200_000_000       # ESTIMATE: the BF16 `mtp.*` tensors of the Qwen repo that the install reads by range requests (the fused experts dominate); temporary, deleted once the runtime is built
@@ -268,11 +272,38 @@ def gguf_vram_min_gib(build: str | None = None) -> float:
     return float(gguf_quant(build)["vram_min_gib"])
 
 
-def gguf_plan(vram_gib: float | None, ram_gib: float | None, *, unified: bool = False, ctx: int | None = None, mtp: bool = True, loop: bool = False, kv: str | None = None, build: str | None = None) -> tuple[float, float, str]:
-    """(video memory need GiB, RAM need GiB, mode) of the UD-Q4_K_XL build: the trunk (+ drafter, Loop file) + the K/V memory of `ctx` + the working memory on the card; the PLE table (shard 2) and what does
-    not fit the card in RAM (or in the one pool).  setup.qwen4_gguf_advise and kv_fits use this one rule."""
+def gguf_ple_bytes(build: str | None = None, ple: str | None = None) -> int:
+    """The bytes of the PLE table this GGUF install reads: the quant's bundled table when nothing is chosen, the chosen rung otherwise (IQ4_NL / Q5_1 / Q8_0 / BF16).
+    A rung whose pin the family has not filled yet falls back to this module's table, the same rule `gguf_trunk_bytes` uses for a quant with no size."""
+    from strata_control import qwen4_family
+    kind = qwen4_family.gguf_ple_kind(build, ple)
+    n = qwen4_family.gguf_ple_bytes(build, ple)
+    return int(n) if n else int(GGUF_PLE_TABLE_BYTES[kind])
+
+
+def gguf_ple_for(vram_gib: float | None, ram_gib: float | None, *, unified: bool = False, ctx: int | None = None, mtp: bool = True, loop: bool = False,
+                 kv: str | None = None, build: str | None = None, pool_gib: float | None = None, ple_on_ssd: bool = False) -> str:
+    """The PLE table this PC can keep in RAM: the most precise rung whose memory fits beside the experts that spill, the smallest when none does.  The same rule the .strata tiers use (`ple_for`:
+    Q4 unless the RAM also holds Q8_0), walked over the four rungs the engram folder publishes.  The table is read in random rows, so the headroom of PLE_Q8_RAM_EXTRA_GIB rides every rung."""
+    from strata_control import qwen4_family
+    trunk = (gguf_trunk_bytes(build) + (GGUF_MTP_BYTES if mtp else 0) + (LOOP_BYTES if loop else 0)) / GIB + kv_gib(ctx, kv=kv) + WORK_GIB
+    if unified:
+        free = float(pool_gib or ram_gib or 0.0) - UMA_RESERVE_GIB - (0.0 if ple_on_ssd else 0.0) - max(0.0, trunk - float(vram_gib or ram_gib or 0.0))
+    else:
+        spill = max(0.0, trunk - float(vram_gib or 0.0)) if vram_gib else trunk
+        free = float(ram_gib or 0.0) - OS_RESERVE_GIB - spill - PLE_Q8_RAM_EXTRA_GIB
+    for kind in reversed(qwen4_family.GGUF_PLE_KINDS):                     # BF16 (the best) down to IQ4_NL (the smallest)
+        if gguf_ple_bytes(build, kind) / GIB <= free:
+            return kind
+    return qwen4_family.GGUF_PLE_DEFAULT
+
+
+def gguf_plan(vram_gib: float | None, ram_gib: float | None, *, unified: bool = False, ctx: int | None = None, mtp: bool = True, loop: bool = False, kv: str | None = None, build: str | None = None,
+              ple: str | None = None) -> tuple[float, float, str]:
+    """(video memory need GiB, RAM need GiB, mode) of the GGUF build: the trunk (+ drafter, Loop file) + the K/V memory of `ctx` + the working memory on the card; the PLE table (shard 2, `ple`:
+    the quant's own by default, an engram rung when one is chosen) and what does not fit the card in RAM (or in the one pool).  setup.qwen4_gguf_advise and kv_fits use this one rule."""
     need = (gguf_trunk_bytes(build) + (GGUF_MTP_BYTES if mtp else 0) + (LOOP_BYTES if loop else 0)) / GIB + kv_gib(ctx, kv=kv) + WORK_GIB
-    ple = GGUF_PLE_BYTES / GIB
+    ple = gguf_ple_bytes(build, ple) / GIB
     if unified:
         pool = float(vram_gib or ram_gib or 0.0)
         return need, need + ple + UMA_RESERVE_GIB, "unified" if need + ple <= pool - UMA_RESERVE_GIB else "drive"

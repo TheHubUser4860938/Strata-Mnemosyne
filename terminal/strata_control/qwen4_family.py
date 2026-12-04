@@ -329,6 +329,11 @@ BUILD_ABOUT = {
     "UD-Q4_K_XL": "Unsloth's UD-Q4_K_XL GGUF of the model (community-supported); prepared for the engine at install",
     "UD-IQ4_XS": "Unsloth's UD-IQ4_XS GGUF of the model (community-supported): faster, fits fully on a 24 GB card; prepared for the engine at install",
     "UD-IQ3_XXS": "Unsloth's UD-IQ3_XXS GGUF of the model (community-supported): the smallest, for 12 to 16 GB cards; prepared for the engine at install",
+    "UD-Q2_K_XL": "SC117's abliterated UD-Q2_K_XL GGUF of the model (community-supported): the smallest of the abliterated range, for 12 to 16 GB cards; prepared for the engine at install",
+    "UD-Q3_K_XL": "SC117's abliterated UD-Q3_K_XL GGUF of the model (community-supported): the small-middle abliterated size; prepared for the engine at install",
+    "UD-Q4_K_M": "SC117's abliterated UD-Q4_K_M GGUF of the model (community-supported): the 4-bit middle of the abliterated range, the trunk fits a 24 GB card; prepared for the engine at install",
+    "UD-Q5_K_XL": "SC117's abliterated UD-Q5_K_XL GGUF of the model (community-supported): more quality than a 24 GB card holds, so part streams from RAM; prepared for the engine at install",
+    "UD-Q8_K_XL": "SC117's abliterated UD-Q8_K_XL GGUF of the model (community-supported): the best of the abliterated range, for a card of 32 GB and more; prepared for the engine at install",
     "Compact": "the smallest build: for a 12 to 16 GB graphics card, or a Mac or PC with limited memory",
     "Balanced": "the middle build: for a 24 GB graphics card",
     "Ultra": "the best quality: for a card of 32 GB or more",
@@ -339,22 +344,70 @@ BUILD_ABOUT = {
 #: ONE table.  The files: the model in two shards (shard 2 holds the PLE table, per_layer_token_embd 11.5 GB IQ4_NL, which the engine reads with --ple-gguf), the MTP sidecar
 #: MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf (setup builds the engine's rt file from it with tools/mtp_qwen4_rt.py) and mmproj-BF16.gguf for pictures.  Install runs tools/qwen4_split_gguf.py (it writes a
 #: 40-block trunk view, trunk40.gguf) and then iq_pack.  Engine argv: --native trunk40.gguf --native-dense-gguf trunk40.gguf --ple-gguf <shard 2>, plus --mtp <rt> --spec 4.
-GGUF_BUILDS = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS")      # Unsloth's quants (owner 2026-12-04: "all quants able to be picked"); the first is the default pick
+GGUF_BUILDS = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q8_K_XL")   # Unsloth's three quants, then SC117's five abliterated re-quants of the same model, smallest first (owner, 2026-12-04: "all quants able to be picked", then "add these to the setup"); the first is the default pick
 GGUF_BUILD = "UD-Q4_K_XL"                                     # the default GGUF build (the old single name: every caller that names no quant means this one)
 GGUF_TITLE = "UD-Q4_K_XL (Unsloth GGUF)"
 ALL_BUILDS = BUILDS + GGUF_BUILDS
 GGUF_REPO = "unsloth/Qwen4-35B-A3B-GGUF"                   # public Hugging Face, never re-hosted
 GGUF_REVISION = "85a51187d937d87d799be9a10fa30732ee31432c"   # pinned by Q4-GGUF (2026-12-04); setup.py builds the file addresses from the repo, this revision and the path
-#: THE per-quant table (all three at the SAME revision, pinned by Q4-GGUF 2026-12-04).  Only shard 1 differs per quant: (local name, bytes, sha256 = the HF LFS oid, checked after the download).  `trunk_view` is the
+#: SC117's abliterated re-quant (a tensor transplant of the abliterated model onto Unsloth's quants, imatrix from Unsloth, `qwen4exp`, natively 1M, Apache 2.0, the same picture reader).  Its own
+#: repo at its own revision; the shards are its own, the PLE tables come from Unsloth's `engram/` folder (GGUF_PLE below), which is where every quant's table is published at every precision.
+ABLITERATED_REPO = "SC117/Qwen4-35B-A3B-abliterated-UD-GGUF"
+ABLITERATED_REVISION = "942ae5d837c70aae73c96784a60344ad59aa4065"     # the repo head, pinned 2026-12-04 against each shard's LFS oid
+
+# ---- THE PLE table as a choice (owner, 2026-12-04: "ask what size ple table they want to install alongside it ... they can be swapped out as wanted to increase the quality") ----
+#: The model's per-layer n-gram embedding (`per_layer_token_embd.weight`, 128 x 160,003,584 = 20.5B values) is the second file of every quant, and Unsloth publishes the SAME table at four
+#: precisions in its `engram/` folder.  A quant ships with one of them (its row's "ple"): IQ4_NL from UD-IQ1_S through UD-Q4_K_XL, Q5_1 for the Q5_K_*, Q8_0 for Q6_K and Q8_K_XL.  Picking
+#: the bundled table downloads the quant's own shard 2, exactly as before; picking another downloads shard 1 (the experts) and that engram file, and the quant's own table is never fetched.
+#: Bytes, hashes and the relative RMSE are fetched from Unsloth's Qwen4-35B-A3B-GGUF repo (its `engram/README.md` table, verified at the pinned revision 2026-12-04): the RMSE
+#: is the dequantized table row against the BF16 row, median over 3,000 random rows.  K-quants need rows a multiple of 256, which is why the rungs are Q5_1 and Q8_0 and not Q5_K / Q6_K.
+GGUF_PLE_KINDS = ("IQ4_NL", "Q5_1", "Q8_0", "BF16")            # smallest first: the order the fit rule walks up
+GGUF_PLE_DEFAULT = "IQ4_NL"                                    # the table of the default build (the file every earlier install wrote)
+GGUF_PLE = {
+    "IQ4_NL": {"file": ("Qwen4-35B-A3B-engram-IQ4_NL.gguf", 11_520_258_240, "da740466adc6ca45106b7bb1612a6f47be3c0079364be382c299aa001287ba2b"),
+               "remote": "engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file", "rmse": 0.0758,
+               "words": "the table from UD-IQ1_S up to UD-Q4_K_XL: 11.5 GB, the smallest download"},
+    "Q5_1": {"file": ("Qwen4-35B-A3B-engram-Q5_1.gguf", 15_360_344_256, "00cb6246372f4365b26eeda2fbda9c73f3a4292477e856be90e61aaf5759d0ae"),
+             "remote": "engram/Qwen4-35B-A3B-engram-Q5_1.gguf_file", "rmse": 0.0377,
+             "words": "half the error of IQ4_NL for a third more memory (the table of UD-Q5_K_*)"},
+    "Q8_0": {"file": ("Qwen4-35B-A3B-engram-Q8_0.gguf", 21_760_487_616, "0d6fdae2bf06db3dc0275cc307f147b2b4f74d0c1406f22713a6ee45ce4e31ec"),
+             "remote": "engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file", "rmse": 0.0053,
+             "words": "the table of UD-Q6_K and UD-Q8_K_XL: 14x the accuracy of IQ4_NL, 21.8 GB of RAM"},
+    "BF16": {"file": ("Qwen4-35B-A3B-engram-BF16.gguf", 40_960_917_696, "a58ad32bc6398722fb79ea3a67f3cce6ac43888cec3842aefd0e10d52016a68f"),
+             "remote": "engram/Qwen4-35B-A3B-engram-BF16.gguf_file", "rmse": 0.0,
+             "words": "lossless, exactly the checkpoint's table: 41.0 GB of RAM, for a big-memory PC"},
+}
+#: THE per-quant table.  Only shard 1 differs per quant: (local name, bytes, sha256 = the HF LFS oid, checked after the download); `repo`/`revision` say where the quant lives (Unsloth's pinned
+#: revision serves its three quants AND the four engram tables; SC117's five are at its own head), `ple` is the table the quant ships with.  `trunk_view` is the
 #: size of the prepared trunk view (qwen4_split_gguf) and `pack` the iq_pack output, `extra_gb` the disk the install writes beyond the download (trunk view + pack + the drafter runtime), `vram_min_gib` the
 #: card that holds the trunk (below it the rest streams from RAM: a warning, never a block), `top1`/`kl` the golden probe against BF16.  trunk_view for UD-IQ4_XS is an ESTIMATE (not run); every other number was measured.
+#: The SC117 rows: shard 1 with its LFS oid and the table it bundles are FETCHED from the Hub (2026-12-04); trunk_view (0.974 x shard 1, the ratio of the two measured Unsloth quants), pack, extra_gb and
+#: vram_min_gib are DERIVED from those sizes, not measured, and `top1`/`kl` are None (the release's 36-prompt probe has not been run on a re-quant: nothing is claimed).
 GGUF_QUANTS = {
-    "UD-Q4_K_XL": {"title": "UD-Q4_K_XL (Unsloth GGUF)", "hint": "the default Unsloth pick", "top1": 0.9769, "kl": 0.0153, "vram_min_gib": 22.0, "extra_gb": 27.0, "trunk_view": 24_125_226_112, "pack": 782_000_000,
+    "UD-Q4_K_XL": {"title": "UD-Q4_K_XL (Unsloth GGUF)", "source": "Unsloth", "repo": GGUF_REPO, "revision": GGUF_REVISION, "ple": "IQ4_NL", "hint": "the default Unsloth pick", "top1": 0.9769, "kl": 0.0153, "vram_min_gib": 22.0, "extra_gb": 27.0, "trunk_view": 24_125_226_112, "pack": 782_000_000,
+                   "shard2_remote": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
                    "shard1": ("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 24_719_106_144, "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8")},
-    "UD-IQ4_XS": {"title": "UD-IQ4_XS (Unsloth GGUF)", "hint": "faster, fits fully on a 24 GB card", "top1": 0.9705, "kl": 0.0207, "vram_min_gib": 20.0, "extra_gb": 23.0, "trunk_view": 20_000_000_000, "pack": 800_000_000,
+    "UD-IQ4_XS": {"title": "UD-IQ4_XS (Unsloth GGUF)", "source": "Unsloth", "repo": GGUF_REPO, "revision": GGUF_REVISION, "ple": "IQ4_NL", "hint": "faster, fits fully on a 24 GB card", "top1": 0.9705, "kl": 0.0207, "vram_min_gib": 20.0, "extra_gb": 23.0, "trunk_view": 20_000_000_000, "pack": 800_000_000,
+                  "shard2_remote": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
                   "shard1": ("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", 20_516_282_464, "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c")},
-    "UD-IQ3_XXS": {"title": "UD-IQ3_XXS (Unsloth GGUF)", "hint": "the smallest, for 12 to 16 GB cards", "top1": 0.9644, "kl": 0.0337, "vram_min_gib": 16.0, "extra_gb": 19.5, "trunk_view": 16_728_177_792, "pack": 819_744_211,
+    "UD-IQ3_XXS": {"title": "UD-IQ3_XXS (Unsloth GGUF)", "source": "Unsloth", "repo": GGUF_REPO, "revision": GGUF_REVISION, "ple": "IQ4_NL", "hint": "the smallest, for 12 to 16 GB cards", "top1": 0.9644, "kl": 0.0337, "vram_min_gib": 16.0, "extra_gb": 19.5, "trunk_view": 16_728_177_792, "pack": 819_744_211,
+                   "shard2_remote": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
                    "shard1": ("Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf", 17_214_963_808, "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb")},
+    "UD-Q2_K_XL": {"title": "UD-Q2_K_XL (abliterated GGUF)", "source": "SC117", "repo": ABLITERATED_REPO, "revision": ABLITERATED_REVISION, "ple": "IQ4_NL", "hint": "the abliterated pick for a 12 to 16 GB card", "top1": None, "kl": None, "vram_min_gib": 15.0, "extra_gb": 18.6, "trunk_view": 15_741_000_000, "pack": 800_000_000,
+                   "shard2_remote": "UD-Q2_K_XL/Qwen4-35B-A3B-abliterated-UD-Q2_K_XL-00002-of-00002.gguf",
+                   "shard1": ("Qwen4-35B-A3B-abliterated-UD-Q2_K_XL-00001-of-00002.gguf", 16_161_538_144, "3ab905d27f14f94ec895c537f969e1989ec7c5901967f9047c24c5a74399ad13")},
+    "UD-Q3_K_XL": {"title": "UD-Q3_K_XL (abliterated GGUF)", "source": "SC117", "repo": ABLITERATED_REPO, "revision": ABLITERATED_REVISION, "ple": "IQ4_NL", "hint": "abliterated: the small-middle size, the trunk fits a 16 GB card", "top1": None, "kl": None, "vram_min_gib": 18.0, "extra_gb": 21.7, "trunk_view": 18_857_000_000, "pack": 800_000_000,
+                   "shard2_remote": "UD-Q3_K_XL/Qwen4-35B-A3B-abliterated-UD-Q3_K_XL-00002-of-00002.gguf",
+                   "shard1": ("Qwen4-35B-A3B-abliterated-UD-Q3_K_XL-00001-of-00002.gguf", 19_360_743_520, "bf31f8e2b48fc6776471413c2d23ce49f23de60d65439616440051ebdafd6d4e")},
+    "UD-Q4_K_M": {"title": "UD-Q4_K_M (abliterated GGUF)", "source": "SC117", "repo": ABLITERATED_REPO, "revision": ABLITERATED_REVISION, "ple": "IQ4_NL", "hint": "abliterated: the 4-bit middle of the range, the trunk fits a 24 GB card", "top1": None, "kl": None, "vram_min_gib": 22.0, "extra_gb": 25.9, "trunk_view": 23_049_000_000, "pack": 800_000_000,
+                   "shard2_remote": "UD-Q4_K_M/Qwen4-35B-A3B-abliterated-UD-Q4_K_M-00002-of-00002.gguf",
+                   "shard1": ("Qwen4-35B-A3B-abliterated-UD-Q4_K_M-00001-of-00002.gguf", 23_664_328_800, "2289d497f1037acc3880248f80f426b38cbde6ffaac2a7ca833c2c031b4c053b")},
+    "UD-Q5_K_XL": {"title": "UD-Q5_K_XL (abliterated GGUF)", "source": "SC117", "repo": ABLITERATED_REPO, "revision": ABLITERATED_REVISION, "ple": "Q5_1", "hint": "abliterated: more quality than a 24 GB card holds, so part streams from RAM", "top1": None, "kl": None, "vram_min_gib": 26.0, "extra_gb": 30.0, "trunk_view": 27_115_000_000, "pack": 800_000_000,
+                   "shard1": ("Qwen4-35B-A3B-abliterated-UD-Q5_K_XL-00001-of-00002.gguf", 27_838_636_640, "fac4ee28a6f6e2a77a35c79c4107bf461a9132e5a6ae102bef54bd784f6ddb69"),
+                   "shard2": ("Qwen4-35B-A3B-abliterated-UD-Q5_K_XL-00002-of-00002.gguf", 15_360_344_256, "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e")},
+    "UD-Q8_K_XL": {"title": "UD-Q8_K_XL (abliterated GGUF)", "source": "SC117", "repo": ABLITERATED_REPO, "revision": ABLITERATED_REVISION, "ple": "Q8_0", "hint": "abliterated: the best of the range, for a card of 32 GB and more", "top1": None, "kl": None, "vram_min_gib": 38.0, "extra_gb": 42.3, "trunk_view": 39_476_000_000, "pack": 800_000_000,
+                   "shard1": ("Qwen4-35B-A3B-abliterated-UD-Q8_K_XL-00001-of-00002.gguf", 40_530_169_952, "c4ad2fd95951cf43f2e4fcddb65160b3fa7a1217caf0619fe8fe3affdcf47b0b"),
+                   "shard2": ("Qwen4-35B-A3B-abliterated-UD-Q8_K_XL-00002-of-00002.gguf", 21_760_487_616, "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e")},
 }
 #: the files every quant shares, by role -> (local name, bytes, sha256).  Shard 2 (the PLE / n-gram table, IQ4_NL) is BYTE-IDENTICAL in all three quants: ONE local name and one download per folder (it keeps the
 #: name it always had, so an existing UD-Q4_K_XL install is already complete); the picture reader is one file at the repo root; `mtp` is Unsloth's optional sidecar (the drafter is built, see GGUF_MTP_CHAIN).
@@ -552,21 +605,80 @@ def _quant(build) -> str:
     return build if build in GGUF_QUANTS else GGUF_BUILD
 
 
-def gguf_files(build=None) -> dict:
-    """role -> (local name, bytes, sha256) of one quant: the shared files plus that quant's shard 1."""
+def gguf_repo(build=None) -> str:
+    """Where a quant lives: Unsloth's repo for its three, SC117's for the abliterated five."""
+    return GGUF_QUANTS[_quant(build)].get("repo") or GGUF_REPO
+
+
+def gguf_revision(build=None) -> str:
+    """The pinned revision of that quant's repo (None = `main`)."""
+    return GGUF_QUANTS[_quant(build)].get("revision") or GGUF_REVISION
+
+
+def gguf_source(build=None) -> str:
+    """Who publishes the quant, for the words in the menus: "Unsloth" or "SC117"."""
+    return GGUF_QUANTS[_quant(build)].get("source") or "Unsloth"
+
+
+def gguf_bundled_ple(build=None) -> str:
+    """The PLE table a quant ships with, in its second file: IQ4_NL from UD-IQ1_S through UD-Q4_K_M, Q5_1 for the Q5_K_*, Q8_0 for Q8_K_XL (the engram README's table, fetched 2026-12-04)."""
+    return GGUF_QUANTS[_quant(build)].get("ple") or GGUF_PLE_DEFAULT
+
+
+def gguf_ple_kind(build=None, ple=None) -> str:
+    """The PLE table this install reads: the person's word (`--ple q5_1`), or the quant's own when nothing is said.  An unknown word is the bundled table, never a guess."""
+    w = str(ple or "").strip().upper()
+    return w if w in GGUF_PLE_KINDS else gguf_bundled_ple(build)
+
+
+def gguf_ple_bytes(build=None, ple=None):
+    """The bytes of the chosen PLE table (the one number every download and memory estimate of the GGUF build uses).  None = the rung's pin is not filled yet, which every caller reads as "take any size"."""
+    n = GGUF_PLE[gguf_ple_kind(build, ple)]["file"][1]
+    return int(n) if n else None
+
+
+def gguf_files(build=None, ple=None) -> dict:
+    """role -> (local name, bytes, sha256) of one quant with one PLE table.  Shard 1 is the quant's experts; shard 2 is its TABLE: the quant's own second file when the choice is the table it ships
+    with (the file every earlier install wrote, so an existing install is already complete), the shared IQ4_NL file for the quants that bundle IQ4_NL and have none of their own, and the engram file
+    for any other choice - which is why a swap downloads shard 1 and that table and nothing else."""
+    q = _quant(build)
+    row = GGUF_QUANTS[q]
     out = dict(GGUF_FILES)
-    q = _quant(build)
-    if q != GGUF_BUILD:
-        out["shard1"] = GGUF_QUANTS[q]["shard1"]
+    out["shard1"] = row["shard1"]
+    kind = gguf_ple_kind(q, ple)
+    # the quant's own second file when the choice is the table it ships with (UD-Q5_K_XL and UD-Q8_K_XL carry a Q5_1 / Q8_0 table of their own; every quant that bundles IQ4_NL shares the one file,
+    # the name every earlier install wrote); an engram rung is the swap
+    out["shard2"] = row.get("shard2") or GGUF_FILES["shard2"] if kind == gguf_bundled_ple(q) else GGUF_PLE[kind]["file"]
     return out
 
 
-def gguf_remote(build=None) -> dict:
-    """role -> the path of the file in the repo, for one quant (shard 2 is the same bytes in every folder: one fetch)."""
+def gguf_shard2_remote(build=None, ple=None) -> str:
+    """The path of the bundled table inside the quant's repo: the shared IQ4_NL file sits in the UD-Q4_K_XL folder of Unsloth's repo (the release's own pick, one file for its three quants) and in
+    each SC117 quant's own folder (byte-identical), so the row names it.  A swapped table is Unsloth's engram file."""
     q = _quant(build)
+    row = GGUF_QUANTS[q]
+    kind = gguf_ple_kind(q, ple)
+    if kind != gguf_bundled_ple(q):
+        return GGUF_PLE[kind]["remote"]
+    return row.get("shard2_remote") or (q + "/" + gguf_files(q, kind)["shard2"][0])
+
+
+def gguf_remote(build=None, ple=None) -> dict:
+    """role -> the path of the file in its repo, for one quant with one table.  The quant's own table sits in the quant's folder; a swapped table is Unsloth's `engram/` file (the same tensor at
+    another precision, byte-identical to the bundled file except for the three split-numbering header integers, and the engine reads it through --ple-gguf)."""
+    q = _quant(build)
+    kind = gguf_ple_kind(q, ple)
     out = dict(GGUF_REMOTE)
-    out["shard1"] = q + "/" + gguf_files(q)["shard1"][0]
+    out["shard1"] = q + "/" + gguf_files(q, kind)["shard1"][0]
+    out["shard2"] = gguf_shard2_remote(q, kind)
     return out
+
+
+def gguf_url(role: str, build=None, ple=None) -> str:
+    """The Hugging Face address of one file of one quant: a swapped table comes from Unsloth's repo (the `engram/` folder lives there), everything else from the quant's own repo at its own revision."""
+    remote = gguf_remote(build, ple).get(role, gguf_files(build, ple)[role][0])
+    repo, rev = (GGUF_REPO, GGUF_REVISION) if remote.startswith("engram/") else (gguf_repo(build), gguf_revision(build))
+    return f"https://huggingface.co/{repo}/resolve/{rev or 'main'}/{remote}"
 
 
 def gguf_pack_name(build=None) -> str:
@@ -585,7 +697,7 @@ def gguf_title(build=None) -> str:
 
 def gguf_about(build=None) -> str:
     q = _quant(build)
-    return f"Unsloth's {q} GGUF of the model, community-supported (the same engine reads it); setup prepares it for the engine, which takes a few minutes"
+    return f"{gguf_source(q)}'s {q} GGUF of the model, community-supported (the same engine reads it); setup prepares it for the engine, which takes a few minutes"
 
 
 def build_of_gguf_file(path) -> str | None:
@@ -597,11 +709,11 @@ def build_of_gguf_file(path) -> str | None:
     return None
 
 
-def gguf_files_of(vision: bool = DEFAULT_VISION, mtp: bool = False, build=None) -> list[str]:
-    """The file names of the GGUF build, in download order: shard 1, shard 2 (the PLE table), then the picture reader.  The drafter is NOT a download any more (it is built at install from the Qwen repo,
+def gguf_files_of(vision: bool = DEFAULT_VISION, mtp: bool = False, build=None, ple=None) -> list[str]:
+    """The file names of the GGUF build, in download order: shard 1, the PLE table (the quant's own second file, or the engram file a swap chose), then the picture reader.  The drafter is NOT a download any more (it is built at install from the Qwen repo,
     GGUF_MTP_CHAIN): `mtp=True` adds Unsloth's own 1.95 GB sidecar GGUF, an optional role kept defined for a person who wants that file."""
     order = ["shard1", "shard2"] + (["mmproj"] if vision else []) + (["mtp"] if mtp else [])
-    files = gguf_files(build)
+    files = gguf_files(build, ple)
     return [files[r][0] for r in order]
 
 

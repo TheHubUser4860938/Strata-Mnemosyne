@@ -11550,8 +11550,9 @@ QWEN4_FAMILIES = {
         "about": "a 35B-A3B mixture-of-experts model (3B active, thinking on or off, reads pictures): three builds, Compact for a 12 to 16 GB card, Balanced for 24 GB, Ultra for 32 GB and more",
         "license": qwen4_family.LICENSE_NOTE,
         "models": {**{b: {"about": qwen4_family.BUILD_ABOUT[b], "ram_gb": int(-(-qwen4_fit.disk_gb(b, "Q4", False, False, False) // 1))} for b in qwen4_family.BUILDS},
-                   # Unsloth's GGUF quants (UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS): never recommended by the rule; the second file holds the PLE table
-                   **{b: {"about": qwen4_family.BUILD_ABOUT[b], "ram_gb": int(-(-(qwen4_fit.gguf_trunk_bytes(b) + qwen4_fit.GGUF_PLE_BYTES) // 10 ** 9))} for b in qwen4_family.GGUF_BUILDS}},
+                   # Unsloth's three GGUF quants and SC117's five abliterated ones: never recommended by the rule; the second file (or the engram file a swap chose) holds the n-gram table,
+                   # so a row is the experts shard plus the table that quant ships with
+                   **{b: {"about": qwen4_family.BUILD_ABOUT[b], "ram_gb": int(-(-(qwen4_fit.gguf_trunk_bytes(b) + qwen4_fit.gguf_ple_bytes(b)) // 10 ** 9))} for b in qwen4_family.GGUF_BUILDS}},
     }
 }
 
@@ -11675,52 +11676,56 @@ def qwen4_mtp_mode(a) -> str:
     return qwen4_family.DEFAULT_MTP_MODE if qwen4_family.DEFAULT_MTP else "off"
 
 
-def qwen4_gguf_bytes(role: str, build: str | None = None) -> int:
-    """The size of one file of a GGUF build (default UD-Q4_K_XL): the pinned size when qwen4_family.gguf_files(build) has one, else the estimate of qwen4_fit (a file with no pin yet)."""
+def qwen4_gguf_bytes(role: str, build: str | None = None, ple: str | None = None) -> int:
+    """The size of one file of a GGUF build (default UD-Q4_K_XL) reading the PLE table `ple` (the quant's own when nothing is named): the pinned size when qwen4_family.gguf_files(build, ple) has one,
+    else the estimate of qwen4_fit (a file with no pin yet)."""
     if role == "mtp":                                       # the drafter is the runtime built at install (923 MiB), not Unsloth's 1.95 GB sidecar file
         return int(qwen4_fit.GGUF_MTP_BYTES)
-    pinned = qwen4_family.gguf_files(build)[role][1]
+    pinned = qwen4_family.gguf_files(build, ple)[role][1]
     if pinned:
         return int(pinned)
-    return {"shard1": qwen4_fit.gguf_trunk_bytes(build), "shard2": qwen4_fit.GGUF_PLE_BYTES, "mmproj": qwen4_fit.GGUF_MMPROJ_BYTES, "mtp": qwen4_fit.GGUF_MTP_BYTES}[role]
+    return {"shard1": qwen4_fit.gguf_trunk_bytes(build), "shard2": qwen4_fit.gguf_ple_bytes(build, ple), "mmproj": qwen4_fit.GGUF_MMPROJ_BYTES, "mtp": qwen4_fit.GGUF_MTP_BYTES}[role]
 
 
-def qwen4_gguf_download_gb(vision: bool = True, mtp: bool = True, loop: bool = False, build: str | None = None) -> float:
-    n = qwen4_gguf_bytes("shard1", build) + qwen4_gguf_bytes("shard2", build) + (qwen4_gguf_bytes("mmproj", build) if vision else 0) + (qwen4_gguf_bytes("mtp", build) if mtp else 0) + (qwen4_fit.LOOP_BYTES if loop else 0)
+def qwen4_gguf_download_gb(vision: bool = True, mtp: bool = True, loop: bool = False, build: str | None = None, ple: str | None = None) -> float:
+    n = qwen4_gguf_bytes("shard1", build, ple) + qwen4_gguf_bytes("shard2", build, ple) + (qwen4_gguf_bytes("mmproj", build, ple) if vision else 0) + (qwen4_gguf_bytes("mtp", build, ple) if mtp else 0) + (qwen4_fit.LOOP_BYTES if loop else 0)
     return n / 1e9
 
 
-def qwen4_gguf_advise(vram_gib, ram_gib, *, unified: bool = False, ctx=None, vision: bool = True, mtp: bool = True, loop: bool = False, disk_free_gb=None, kv: str | None = None, build: str | None = None) -> dict:
+def qwen4_gguf_advise(vram_gib, ram_gib, *, unified: bool = False, ctx=None, vision: bool = True, mtp: bool = True, loop: bool = False, disk_free_gb=None, kv: str | None = None, build: str | None = None,
+                      ple: str | None = None) -> dict:
     """Where a GGUF build (default UD-Q4_K_XL) lives on this PC, the same answer as qwen4_fit.advise gives for the other builds (the rule never recommends these builds): the trunk on the card, what does not fit
-    in RAM, the PLE table (shard 2) in RAM or in the one pool.  Estimates (qwen4_fit.GGUF_*) where a file has no pin."""
+    in RAM, the PLE table in RAM or in the one pool.  `ple` names the table (IQ4_NL / Q5_1 / Q8_0 / BF16); nothing named asks the fit rule, which takes the most precise table this PC's RAM keeps.
+    Estimates (qwen4_fit.GGUF_*) where a file has no pin."""
     F = qwen4_fit
     build = build if build in qwen4_family.GGUF_BUILDS else qwen4_family.GGUF_BUILD
-    need, ram_need, mode = F.gguf_plan(vram_gib, ram_gib, unified=unified, ctx=ctx, mtp=mtp, loop=loop, kv=kv or qwen4_family.kv_default(build), build=build)       # the one rule (qwen4_fit.gguf_plan)
+    ple = qwen4_family.gguf_ple_kind(build, ple) if ple else F.gguf_ple_for(vram_gib, ram_gib, unified=unified, ctx=ctx, mtp=mtp, loop=loop, kv=kv or qwen4_family.kv_default(build), build=build)
+    need, ram_need, mode = F.gguf_plan(vram_gib, ram_gib, unified=unified, ctx=ctx, mtp=mtp, loop=loop, kv=kv or qwen4_family.kv_default(build), build=build, ple=ple)       # the one rule (qwen4_fit.gguf_plan)
     warnings = []
     if mode == "drive":
-        warnings.append(f"{build} needs about {ram_need:.0f} GiB of memory in all (video memory and RAM together); this PC has less, so it may not load or may be very slow. A smaller build is better here.")
+        warnings.append(f"{build} with the {ple} table needs about {ram_need:.0f} GiB of memory in all (video memory and RAM together); this PC has less, so it may not load or may be very slow. A smaller build is better here.")
     elif not unified and vram_gib and vram_gib < F.gguf_vram_min_gib(build):
         slots = F.gguf_expert_slots(vram_gib)
         warnings.append(f"A card of {vram_gib:.0f} GB holds only part of {build}" + (f" (about {slots} of the {F.GGUF_EXPERT_SLOTS_TOTAL} expert slots)" if slots else "") + "; the rest of the model is read from RAM, which is slower.")
     if not unified and ram_gib is not None and float(ram_gib) < F.GGUF_RAM_NEED_GIB and mode != "drive":
-        warnings.append(f"{build} runs best with about {F.GGUF_RAM_NEED_GIB:.0f} GB of RAM (the experts that do not fit the card and the 10.7 GiB PLE table are held there); this PC has {float(ram_gib):.0f} GB, so it may be slow.")
-    dl = qwen4_gguf_download_gb(vision, mtp, loop, build)
+        warnings.append(f"{build} runs best with about {F.GGUF_RAM_NEED_GIB:.0f} GB of RAM (the experts that do not fit the card and the {F.gguf_ple_bytes(build, ple) / F.GIB:.1f} GiB {ple} table are held there); this PC has {float(ram_gib):.0f} GB, so it may be slow.")
+    dl = qwen4_gguf_download_gb(vision, mtp, loop, build, ple)
     if disk_free_gb is not None and disk_free_gb < dl + F.DISK_MARGIN_GB:
         warnings.append(f"The download is {dl:.1f} GB and the disk has {disk_free_gb:.1f} GB free; free some space first.")
-    return {"build": build, "ple": None, "mode": mode, "mode_words": F.MODE_WORDS[mode], "vram_need_gib": round(need, 2), "ram_need_gib": round(ram_need, 2),
-            "download_gb": round(dl, 2), "files": qwen4_family.gguf_files_of(vision, build=build), "warnings": warnings, "recommended": F.recommend(vram_gib, ram_gib, unified=unified, ctx=ctx), "backend": None}
+    return {"build": build, "ple": ple, "mode": mode, "mode_words": F.MODE_WORDS[mode], "vram_need_gib": round(need, 2), "ram_need_gib": round(ram_need, 2),
+            "download_gb": round(dl, 2), "files": qwen4_family.gguf_files_of(vision, build=build, ple=ple), "warnings": warnings, "recommended": F.recommend(vram_gib, ram_gib, unified=unified, ctx=ctx), "backend": None}
 
 
-def qwen4_gguf_urls(role: str, build: str | None = None) -> list:
-    """Where one file of a GGUF build comes from: a source the person or the feed lists it under (qwen4_family.sources files map), then Unsloth's Hugging Face repo."""
-    name = qwen4_family.gguf_files(build)[role][0]
-    remote = qwen4_family.gguf_remote(build).get(role, name)
+def qwen4_gguf_urls(role: str, build: str | None = None, ple: str | None = None) -> list:
+    """Where one file of a GGUF build comes from: a source the person or the feed lists it under (qwen4_family.sources files map), then its Hugging Face repo - Unsloth's for its three quants and for every
+    swapped engram table, SC117's for the abliterated five (qwen4_family.gguf_url, each at its own pinned revision)."""
+    name = qwen4_family.gguf_files(build, ple)[role][0]
     out: list = []
     for src in qwen4_family.sources():
         listed = (src.get("files") or {}).get(name)
         if listed:
             out += [listed] if isinstance(listed, str) else list(listed)
-    out.append(f"https://huggingface.co/{qwen4_family.GGUF_REPO}/resolve/{qwen4_family.GGUF_REVISION or 'main'}/{remote}")
+    out.append(qwen4_family.gguf_url(role, build, ple))
     return out
 
 
@@ -11730,10 +11735,11 @@ def qwen4_gguf_have(a, dst: Path, size) -> bool:
     return bool(done(dst) or getattr(a, "gguf_dir", None) or size is None or dst.stat().st_size == size)
 
 
-def qwen4_gguf_fetch(a, role: str, folder: Path, own: bool, build: str | None = None) -> Path:
-    """One file of a GGUF build in `folder` (its folder-less name: the MTP file lives under MTP/ in the repo, beside the shards here; shard 2 and the picture reader are the same file for every quant, so a
-    second quant finds them already there).  A pinned size and hash are checked; a file with no pin yet is taken at any size, with one plain notice (nothing is verified by hash)."""
-    name, size, sha = qwen4_family.gguf_files(build)[role]
+def qwen4_gguf_fetch(a, role: str, folder: Path, own: bool, build: str | None = None, ple: str | None = None) -> Path:
+    """One file of a GGUF build in `folder` (its folder-less name: the MTP file lives under MTP/ in the repo, beside the shards here; the picture reader is the same file for every quant, and so is the IQ4_NL
+    table for every quant that bundles it, so a second quant finds them already there).  A chosen table that is NOT the quant's own is the engram file, and the quant's own second file is then never fetched:
+    shard 1 (the experts) and that table are the whole download.  A pinned size and hash are checked; a file with no pin yet is taken at any size, with one plain notice (nothing is verified by hash)."""
+    name, size, sha = qwen4_family.gguf_files(build, ple)[role]
     base = name.rsplit("/", 1)[-1]
     dst = folder / base
     if qwen4_gguf_have(a, dst, size):
@@ -11741,7 +11747,7 @@ def qwen4_gguf_fetch(a, role: str, folder: Path, own: bool, build: str | None = 
     else:
         if own:
             fail(f"{dst} is missing", f"put {base} in {folder}, or drop --gguf-dir to download it")
-        urls = qwen4_gguf_urls(role, build)
+        urls = qwen4_gguf_urls(role, build, ple)
         last = None
         for i, url in enumerate(urls):
             try:
@@ -11821,29 +11827,38 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     the PLE table, the same file for every quant: no separate PLE download), the picture reader and the MTP drafter when wanted, the trunk view and the pack prepared at install, the engine arguments from
     qwen4_family.gguf_engine_args (the same for every quant)."""
     qwen4_gguf_tool(qwen4_family.GGUF_SPLIT_TOOL, "prepares the " + model + " file for the engine", model)       # before anything is downloaded
-    if ple_asked:
-        warn(f"--ple does not apply to {model}: its second file holds the PLE table")
     kv = kv or qwen4_family.kv_default(model)
     kv_wanted = kv
     kv, _stepped = qwen4_fit.kv_step_down(model, ctx, vram_gib if not unified else None, ram_gib, kv=kv, chosen=bool(getattr(a, "kv", None)), unified=unified, mtp=mtp_mode != "off", loop=loop_on, ready=qwen4_family.kv_choices(qwen4_family.GGUF_BUILD, backend))
     if _stepped:
         say("  " + qwen4_fit.kv_step_note(model, kv_wanted, kv, ctx))
-    adv = qwen4_gguf_advise(vram_gib if not unified else None, ram_gib, unified=unified, ctx=ctx, vision=vision, mtp=mtp_mode != "off", loop=loop_on, kv=kv, build=model)
+    if ple_asked and str(ple_asked).upper() not in qwen4_family.GGUF_PLE_KINDS:
+        warn(f"--ple {str(ple_asked).lower()} is not a table of {model}: it takes {', '.join(k.lower() for k in qwen4_family.GGUF_PLE_KINDS)}, and ships with "
+             f"{qwen4_family.gguf_bundled_ple(model).lower()} - using {qwen4_family.gguf_ple_kind(model, ple_asked).lower()}")
+    fit_ple = qwen4_fit.gguf_ple_for(vram_gib if not unified else None, ram_gib, unified=unified, ctx=ctx, mtp=mtp_mode != "off", loop=loop_on, kv=kv, build=model)
+    ple = qwen4_family.gguf_ple_kind(model, ple_asked) if ple_asked else ask(
+        f"N-gram table (the model's memory of words: it lives in RAM, and a bigger one answers better). "
+        f"{model} ships with {qwen4_family.gguf_bundled_ple(model)}; this PC has room for {fit_ple}",
+        list(qwen4_family.GGUF_PLE_KINDS), fit_ple, bool(getattr(a, "yes", False))) if not CONTROL else fit_ple
+    adv = qwen4_gguf_advise(vram_gib if not unified else None, ram_gib, unified=unified, ctx=ctx, vision=vision, mtp=mtp_mode != "off", loop=loop_on, kv=kv, build=model, ple=ple)
     say()
     say(f"  {qwen4_family.gguf_about(model)}.")
     say(f"  Memory plan for this PC: {adv['mode_words']}")
-    say(f"    about {adv['vram_need_gib']:.1f} GiB of video memory for the trunk, {adv['ram_need_gib']:.1f} GiB of RAM (the PLE table in the second file and what does not fit the card)")
+    say(f"    about {adv['vram_need_gib']:.1f} GiB of video memory for the trunk, {adv['ram_need_gib']:.1f} GiB of RAM (the {ple} n-gram table and what does not fit the card)")
+    if ple != qwen4_family.gguf_bundled_ple(model):
+        say(f"  N-gram table: {ple} from Unsloth's engram folder ({qwen4_fit.gb(qwen4_fit.gguf_ple_bytes(model, ple)):.1f} GB, "
+            f"{qwen4_fit.GGUF_PLE_RMSE[ple]:.4f} error against the lossless table). {model}'s own {qwen4_family.gguf_bundled_ple(model)} file is not downloaded: the experts shard and this table are the whole download.")
     for w in adv["warnings"]:
         warn(w)
     left = 0.0
     roles = ["shard1", "shard2"] + (["mmproj"] if vision else [])                 # the drafter is built, not downloaded (qwen4_gguf_mtp_rt)
-    files = qwen4_family.gguf_files(model)
+    files = qwen4_family.gguf_files(model, ple)
     for r in roles:
         base = files[r][0].rsplit("/", 1)[-1]
         p = folder / base
         if not qwen4_gguf_have(a, p, files[r][1]):
             part = p.with_name(p.name + ".part")
-            left += (qwen4_gguf_bytes(r, model) - (part.stat().st_size if part.is_file() else 0)) / 1e9
+            left += (qwen4_gguf_bytes(r, model, ple) - (part.stat().st_size if part.is_file() else 0)) / 1e9
     if mtp_mode != "off" and not (folder / qwen4_family.GGUF_MTP_RT / "dense.bin").is_file():
         left += (qwen4_fit.GGUF_MTP_FETCH_BYTES + qwen4_fit.GGUF_MTP_BYTES) / 1e9      # the draft layer is built at install: the fetched tensors (temporary) and the runtime
     extra_gb = qwen4_fit.gguf_quant(model)["extra_gb"]
@@ -11867,12 +11882,12 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         ok(f"engine: {Path(eng) / qwen4_family.EXE}")
 
     step(5, f"downloading {fam['title']} {model}")
-    shard1 = qwen4_gguf_fetch(a, "shard1", folder, own, model)
-    shard2 = qwen4_gguf_fetch(a, "shard2", folder, own, model)
+    shard1 = qwen4_gguf_fetch(a, "shard1", folder, own, model, ple)
+    shard2 = qwen4_gguf_fetch(a, "shard2", folder, own, model, ple)
     mmproj = None
     if vision:
         try:
-            mmproj = qwen4_gguf_fetch(a, "mmproj", folder, own, model)
+            mmproj = qwen4_gguf_fetch(a, "mmproj", folder, own, model, ple)
         except SystemExit:
             warn("the picture reader could not be fetched: pictures are off (run this again when it can, or put the file in " + str(folder) + ")")
     ok(f"model files: {shard1.name}, {shard2.name}")
@@ -11965,9 +11980,12 @@ def qwen4_loop_wanted(a, build=None, backend=None) -> bool:
 
 
 def qwen4_ple_choice(a) -> str | None:
-    """`--ple q4|q8` as the family's word ("Q4" / "Q8"), or None (nothing said: the fit rule decides)."""
+    """`--ple` as the family's word, or None (nothing said: the fit rule decides).  Two vocabularies, one flag: the `.strata` tiers take Q4 / Q8_0, the GGUF builds take the engram rungs
+    IQ4_NL / Q5_1 / Q8_0 / BF16 (qwen4_family.GGUF_PLE).  A word the build does not have warns and falls back to that build's own default."""
     word = str(getattr(a, "ple", None) or "").upper()
-    return word if word in qwen4_family.PLE_KINDS else None
+    if word in qwen4_family.PLE_KINDS or word in qwen4_family.GGUF_PLE_KINDS:
+        return word
+    return None
 
 
 def qwen4_backend(a, hip) -> str:
@@ -14054,8 +14072,10 @@ def main() -> int:
                     help="Qwen4-35B-A3B only: " + qwen4_family.LOOP_HELP.replace("%", "%%") + " Coming soon: the engine support is not in this release yet, so on stays off for now (then: its 0.15 GB file is downloaded only when it is on)")
     ap.add_argument("--effort", choices=list(qwen4_family.EFFORTS), metavar="off|low|high|xhigh",
                     help="Qwen4-35B-A3B only: how much it thinks before it answers (default: " + qwen4_family.DEFAULT_EFFORT + ", the model's own; a request can ask the other way)")
-    ap.add_argument("--ple", type=str.lower, choices=[k.lower() for k in qwen4_family.PLE_KINDS], metavar="q4|q8",
-                    help="Qwen4-35B-A3B only: the PLE table to download and use. Default: q4, or q8 (Q8_0, 21.8 GB) when the RAM holds it")
+    ap.add_argument("--ple", type=str.lower, choices=[k.lower() for k in (*qwen4_family.PLE_KINDS, *qwen4_family.GGUF_PLE_KINDS)], metavar="q4|q8|iq4_nl|q5_1|q8_0|bf16",
+                    help="Qwen4-35B-A3B only: the n-gram table to download and use. The .strata builds (Compact, Balanced, Ultra) take q4 (11.5 GB, the default) or q8 (Q8_0, 21.8 GB) when the RAM holds it; "
+                         "the GGUF quants take a table from Unsloth's engram folder - iq4_nl (11.5 GB, what UD-Q4_K_XL ships with), q5_1 (15.4 GB), q8_0 (21.8 GB) or bf16 (41.0 GB, lossless) - and a table "
+                         "that is not the quant's own is the only table downloaded, beside the experts shard")
     ap.add_argument("--vram-reserve-mib", type=int, metavar="N",
                     help="VRAM in MiB the engine leaves free for other programs (a game, another model; the engine's "
                          "default: 700); the expert cache takes that much less")

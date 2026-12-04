@@ -318,7 +318,7 @@ test('the strings of the Qwen4 panel are in all ten languages with the same plac
 
 test('Unsloth UD-Q4_K_XL (the default GGUF pick) sits after the three, is never the recommendation and keeps the same settings', async () => {
   assert.equal(QWEN4_GGUF_BUILD, 'UD-Q4_K_XL');
-  assert.deepEqual(QWEN4_ALL_BUILDS, ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS']);
+  assert.deepEqual(QWEN4_ALL_BUILDS, ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q8_K_XL']);
   assert.deepEqual(QWEN4_MODELS, ['Compact', 'Balanced', 'Ultra'], 'the three of Strata\'s own quantization are unchanged');
   for (const name of ['UD-Q4_K_XL', 'ud-q4_k_xl', 'qwen4-35b-a3b-ud-q4_k_xl']) assert.equal(isQwen4GgufBuild(name), true, name);
   for (const name of ['Ultra', 'compact', '', null, 'ud-q4_k_xl-x']) assert.equal(isQwen4GgufBuild(name), false, String(name));
@@ -635,12 +635,12 @@ test('the K/V format: one table in the Python, the server and the screens; only 
   }
 });
 
-// the three Unsloth GGUF quants (owner 2026-12-04: "all quants able to be picked"): one flow, one table, every screen
-test('the three Unsloth GGUF quants: the Python table, the server and the screens agree, and each takes Loop, the draft layer, pictures and int8 K/V like UD-Q4_K_XL', async () => {
+// the eight GGUF quants (owner 2026-12-04: "all quants able to be picked", then "add these ... the new Qwen 4 35B-A3B release" for SC117's abliterated re-quants): one flow, one table, every screen
+test('the eight GGUF quants (Unsloth three, SC117 abliterated five): the Python table, the server and the screens agree, and each takes Loop, the draft layer, pictures and int8 K/V like UD-Q4_K_XL', async () => {
   const family = py('qwen4_family.py'), fit = py('qwen4_fit.py');
   const screen = await bundle('./src/lib/qwen4');
   const pyBuilds = /GGUF_BUILDS = \(([^)]*)\)/.exec(family)[1].match(/"([\w-]+)"/g).map(w => w.replaceAll('"', ''));
-  assert.deepEqual(pyBuilds, ['UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS']);
+  assert.deepEqual(pyBuilds, ['UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q8_K_XL']);
   assert.deepEqual([...QWEN4_GGUF_BUILDS], pyBuilds, 'server/qwen4.mjs');
   assert.deepEqual([...screen.QWEN4_GGUF_BUILDS], pyBuilds, 'src/lib/qwen4.ts');
   assert.deepEqual(/GGUF_QUANT_NAMES = \(([^)]*)\)/.exec(fit)[1].match(/"([\w-]+)"/g).map(w => w.replaceAll('"', '')), pyBuilds, 'qwen4_fit.GGUF_QUANT_NAMES');
@@ -649,14 +649,15 @@ test('the three Unsloth GGUF quants: the Python table, the server and the screen
     assert.ok(row, b);
     assert.equal(QWEN4_GGUF_TITLES[b], row[1], b);
     assert.equal(screen.QWEN4_GGUF_TITLES[b], row[1], b);
-    assert.match(family, new RegExp(`"shard1": \\("Qwen4-35B-A3B-${b}-00001-of-00002\\.gguf", \\d[\\d_]+, "[0-9a-f]{64}"\\)`), `${b} is pinned`);
+    const pinned = new RegExp(`"${b}": \\{[\\s\\S]*?"shard1": \\("(Qwen4-35B-A3B-(?:abliterated-)?${b})-00001-of-00002\\.gguf", (\\d[\\d_]+), "([0-9a-f]{64})"\\)`).exec(family);
+    assert.ok(pinned, `${b} is pinned: name, size and SHA-256 in the one Python row`);   // SC117's files carry the "abliterated-" infix; the row is the one source of the name
   }
   for (const b of pyBuilds) for (const name of [b, b.toLowerCase(), `qwen4-35b-a3b-${b.toLowerCase()}`]) {
     assert.equal(isQwen4GgufBuild(name), true, name);
     assert.equal(screen.isQwen4GgufBuild(name), true, name);
     assert.equal(qwen4GgufBuildOf(name), b, name);
   }
-  for (const name of ['Compact', 'Ultra', 'UD-Q5_K_XL', '', null, 'ud-iq4_xs-x', 'qwen4-35b-a3b-iq4_xs']) assert.equal(isQwen4GgufBuild(name), false, String(name));
+  for (const name of ['Compact', 'Ultra', 'UD-Q6_K_XL', '', null, 'ud-iq4_xs-x', 'qwen4-35b-a3b-iq4_xs']) assert.equal(isQwen4GgufBuild(name), false, String(name));
   // the run config of each quant: its build, Loop ready on CUDA and Metal (not HIP yet), the draft layer, pictures and the int8 default
   for (const b of pyBuilds) {
     const cfg = { ...q4Cfg, model_name: `qwen4-35b-a3b-${b.toLowerCase()}`, args: ['--native', b === 'UD-Q4_K_XL' ? '/m/trunk40.gguf' : `/m/trunk40-${b}.gguf`, '--ple-gguf', '/m/shard2.gguf'] };
@@ -699,14 +700,14 @@ test('the app\'s table offers 512K and 1M context and Loop (2 steps) for the .st
   assert.match(fit, /^CONTEXTS_STRATA = \[c for c in CONTEXTS if c <= 524288\]/m);
   assert.deepEqual([...screen.QWEN4_CONTEXTS_STRATA], python.filter(c => c <= 524288), 'src/lib/qwen4.ts QWEN4_CONTEXTS_STRATA is qwen4_fit.CONTEXTS_STRATA');
   for (const b of ['Compact', 'Balanced', 'Ultra']) assert.deepEqual(screen.qwen4Contexts(b), python.filter(c => c <= 524288), `${b}: up to 512K`);
-  for (const b of ['UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS']) assert.deepEqual(screen.qwen4Contexts(b), python, `${b}: up to 1M`);
+  for (const b of QWEN4_GGUF_BUILDS) assert.deepEqual(screen.qwen4Contexts(b), python, `${b}: up to 1M`);
   const models = src('src/components/NativeModels.tsx');
   assert.match(models, /const contextList = \(isQ4Selected \? \(q4\?\.contexts\?\.length \? q4\.contexts : qwen4Contexts\(selectedSize\?\.model\)\) : null\)/, 'a Qwen4 build shows its own menu (the catalog row\'s, whichever build it is)');
   assert.match(models, /if \(top && context > top\) setContext\(top\)/, 'a build with a smaller maximum takes the largest context it has');
   assert.match(models, /n >= 1048576 && n % 1048576 === 0 \? `\$\{n \/ 1048576\}M`/, 'the 1M label');
   // the Loop row is shown for every build of the family that is not a person's own file (q4Own), and its ready state is the table's per build and backend
   assert.match(models, /q4Own = isQ4Selected && !selectedSize\?\.custom/);
-  for (const b of ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS']) {
+  for (const b of QWEN4_ALL_BUILDS) {
     assert.equal(screen.qwen4LoopReady(b, 'cuda'), true, `${b}: Loop (2 steps) is offered and ready on CUDA`);
     assert.equal(qwen4LoopReady(b, 'cuda'), true, `${b} (server)`);
   }

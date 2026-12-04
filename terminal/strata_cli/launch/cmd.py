@@ -169,9 +169,10 @@ def add_parsers(sp: argparse._SubParsersAction) -> list[argparse.ArgumentParser]
     g.add_argument("--loop", type=_choice("a Loop setting", S.LOOP_MODES), metavar="on|off",
                    help="Qwen4-35B-A3B only, Strata's own builds: Loop (2 steps) thinks each word twice. Slower (about 40%% fewer words per second while writing, prompt reading about half as fast), a little closer to the original model. It has no effect while --effort is off. "
                         "Coming soon: the engine support is not in this release yet, so on stays off for now (then: off unless you ask; on downloads the Loop file, 0.15 GB)")
-    g.add_argument("--ple", type=_choice("a PLE table", S.PLE_MODES), metavar="q4|q8",
-                   help="Qwen4-35B-A3B only: the PLE n-gram table the model reads beside its weights. q4 (11.5 GB) is the default; q8 (21.8 GB) is more exact and is chosen by itself "
-                        "when the RAM holds it. The build (Compact, Balanced, Ultra) is the model name: --model Balanced")
+    g.add_argument("--ple", type=_choice("a PLE table", S.PLE_MODES), metavar="q4|q8|iq4_nl|q5_1|q8_0|bf16",
+                   help="Qwen4-35B-A3B only: the n-gram table the model reads beside its weights. The .strata builds (Compact, Balanced, Ultra) take q4 (11.5 GB, the default) or q8 (21.8 GB, chosen "
+                        "by itself when the RAM holds it). The GGUF quants (UD-Q4_K_XL, the UD-IQ*/UD-*_K_* sizes, SC117's abliterated ones) take a table from Unsloth's engram folder: iq4_nl (11.5 GB, "
+                        "what they ship with), q5_1 (15.4 GB), q8_0 (21.8 GB) or bf16 (41.0 GB, lossless) - and a table that is not the quant's own is the only table downloaded")
     g.add_argument("--tier", type=_tier, metavar="auto|A|B|C",
                    help="Ling-3.2-Air only: where its experts live. auto (the default) lets Strata choose from your video memory, RAM and disk; A = all in video memory, "
                         "B = the hot ones in video memory and the rest in RAM, C = the rest read from the SSD (slow)")

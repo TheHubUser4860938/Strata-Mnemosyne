@@ -317,11 +317,15 @@ def plan(*, family: str, model: str, model_dir: Path, data_dir: Path, src: Path,
         if backend:
             cfg["backend"] = backend
         return cfg, []
-    if family == "qwen4-35b-a3b" and _is_qwen4_gguf(model):      # the GGUF builds (UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS): Unsloth's file, prepared by setup (the trunk view next to the shards, then the MTP rt folder)
+    if family == "qwen4-35b-a3b" and _is_qwen4_gguf(model):      # the GGUF builds (Unsloth's three quants, SC117's five abliterated ones): the publisher's file, prepared by setup (the trunk view next to the shards, then the MTP rt folder)
         from strata_control import qwen4_family
         folder = Path(model_dir)
         trunk = folder / qwen4_family.gguf_trunk_view(model)
-        shard2 = folder / qwen4_family.GGUF_FILES["shard2"][0]
+        # The n-gram table this folder actually holds: the quant's own second file (UD-Q5_K_XL and UD-Q8_K_XL carry a Q5_1 / Q8_0 table of their own), the shared IQ4_NL file six of the quants
+        # bundle, or an engram rung a `--ple` swap installed.  The quant's own is asked for first, so an install that swapped keeps the table it is running.
+        names = list(dict.fromkeys([qwen4_family.gguf_files(model)["shard2"][0], qwen4_family.GGUF_FILES["shard2"][0],
+                                    *(v["file"][0] for v in qwen4_family.GGUF_PLE.values())]))
+        shard2 = next((p for p in (folder / n for n in names) if p.is_file()), folder / qwen4_family.gguf_files(model)["shard2"][0])
         tag = (pack_name or (qwen4_family.TAG + model)).lower()
         tokenizer = Path(data_dir) / "packs" / tag / "tokenizer"
         if not trunk.is_file():

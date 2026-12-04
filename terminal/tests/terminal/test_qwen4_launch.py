@@ -288,7 +288,7 @@ class Flags(unittest.TestCase):
 
     def test_the_setting_words_match_the_family_module(self):
         self.assertEqual(S.EFFORT_MODES, F.EFFORTS)
-        self.assertEqual(S.PLE_MODES, tuple(k.lower() for k in F.PLE_KINDS))
+        self.assertEqual(S.PLE_MODES, tuple(k.lower() for k in (*F.PLE_KINDS, *F.GGUF_PLE_KINDS)))   # two vocabularies, one flag: Q4/Q8_0 for the .strata tiers, the engram rungs for the GGUF quants
         self.assertEqual(S.QWEN4_FAMILY, F.FAMILY)
         self.assertEqual(S.MTP_MODES, ("on", "off", "auto"))
 
@@ -349,7 +349,9 @@ class GgufBuild(unittest.TestCase):
         out = S.check_qwen4(S.LaunchSettings(family=FAM, model="UD-Q4_K_XL", ple="q8", loop="on"), vram_gb=24, ram_gb=64, vendor="nvidia", cards=cards)
         texts = [n.text for n in out]
         self.assertTrue(any("community-supported" in t for t in texts))
-        self.assertTrue(any("--ple is not used" in t for t in texts))
+        self.assertTrue(any("--ple q8 is not a table of UD-Q4_K_XL" in t and "iq4_nl, q5_1, q8_0, bf16" in t for t in texts), texts)   # q8 is a .strata word; the GGUF quants take an engram rung
+        swap = [n.text for n in S.check_qwen4(S.LaunchSettings(family=FAM, model="UD-Q4_K_XL", ple="q8_0"), vram_gb=24, ram_gb=64, vendor="nvidia", cards=cards)]
+        self.assertTrue(any("Q8_0 n-gram table is Unsloth's engram file" in t and "own IQ4_NL file is not downloaded" in t for t in swap), swap)
         self.assertIn(F.LOOP_HELP, texts)
         short = S.check_qwen4(S.LaunchSettings(family=FAM, model="UD-Q4_K_XL"), vram_gb=12, ram_gb=16, vendor="nvidia", cards=[{"vendor": "nvidia", "arch": 89, "vram_gb": 12}])
         self.assertTrue(any("needs about" in n.text for n in short))
@@ -492,13 +494,13 @@ class Quants(unittest.TestCase):
                     cfg = R.derive_config(base, chosen, bool_flags=tune_knobs.BOOL_FLAGS, log="x.log")
                     self.assertEqual(cfg[F.LOOP_CONFIG_KEY], str(td / F.LOOP_FILE), b)
 
-    def test_adopt_finds_each_quant_by_its_own_trunk_view_and_the_shared_shard_2(self):
+    def test_adopt_finds_each_quant_by_its_own_trunk_view_and_the_table_on_disk(self):
         for b in F.GGUF_BUILDS:
             with self.subTest(build=b), tempfile.TemporaryDirectory() as td:
                 td = Path(td)
                 folder = td / "models" / FAM
                 folder.mkdir(parents=True)
-                for name in (F.gguf_trunk_view(b), F.GGUF_FILES["shard2"][0], F.GGUF_FILES["mmproj"][0]):
+                for name in (F.gguf_trunk_view(b), F.gguf_files(b)["shard2"][0], F.GGUF_FILES["mmproj"][0]):    # the table is the quant's own: the shared IQ4_NL file for six of them, the abliterated Q5_1 / Q8_0 file for the two that carry one
                     (folder / name).write_bytes(b"x")
                 (folder / F.GGUF_MTP_RT).mkdir()
                 tag = F.model_key(b)
@@ -509,7 +511,7 @@ class Quants(unittest.TestCase):
                                            pack_name=tag)
                 self.assertEqual(problems, [], b)
                 self.assertEqual(value(cfg["args"], "--native"), str(folder / F.gguf_trunk_view(b)))
-                self.assertEqual(value(cfg["args"], "--ple-gguf"), str(folder / F.GGUF_FILES["shard2"][0]))
+                self.assertEqual(value(cfg["args"], "--ple-gguf"), str(folder / F.gguf_files(b)["shard2"][0]))
                 self.assertEqual(value(cfg["args"], "--max-context"), "1048576")
                 self.assertEqual(cfg["model_name"], tag)
                 self.assertEqual(cfg["exe"], "component:strata-q4-lite")
@@ -525,7 +527,7 @@ class Quants(unittest.TestCase):
             out = S.check_qwen4(S.LaunchSettings(family=FAM, model=b, ple="q8"), vram_gb=24, ram_gb=64, vendor="nvidia", cards=self.CARD)
             texts = [n.text for n in out]
             self.assertTrue(any(F.gguf_title(b) in t and "community-supported" in t for t in texts), (b, texts))
-            self.assertTrue(any("--ple is not used" in t and b in t for t in texts), b)
+            self.assertTrue(any("--ple q8 is not a table" in t and b in t for t in texts), b)         # q8 is a .strata word; a GGUF quant takes an engram rung
             short = S.check_qwen4(S.LaunchSettings(family=FAM, model=b), vram_gb=8, ram_gb=16, vendor="nvidia", cards=[{"vendor": "nvidia", "arch": 89, "vram_gb": 8}])
             self.assertTrue(any("needs about" in n.text and b in n.text for n in short), b)               # a warning, never an error
             self.assertTrue(all(n.level == "warn" for n in short), b)
@@ -544,7 +546,7 @@ class Quants(unittest.TestCase):
                 cat.installed_config.return_value = None
                 st = modelstate.assess(cat, FAM, b, vision="on", data_dir=td, rows=[], mtp="auto", use_installed=False)
                 self.assertEqual([p.kind for p in st.parts], ["weights", "mtp", "mmproj"], b)
-                (folder / F.GGUF_FILES["shard2"][0]).write_bytes(b"x")                              # the shared shard 2 alone does not complete this quant
+                (folder / F.gguf_files(b)["shard2"][0]).write_bytes(b"x")                              # the quant's own table file alone does not complete it (the shared IQ4_NL file for six of them, UD-Q5_K_XL and UD-Q8_K_XL carry a Q5_1 / Q8_0 table of their own)
                 (folder / F.GGUF_FILES["mmproj"][0]).write_bytes(b"x")
                 self.assertIn("weights", [p.kind for p in modelstate.assess(cat, FAM, b, vision="on", data_dir=td, rows=[], mtp="off", use_installed=False).parts], b)
                 (folder / F.gguf_files(b)["shard1"][0]).write_bytes(b"x")
