@@ -143,12 +143,13 @@ node_modules/
 /app/host/docs/evidence/
 /app/host/docs/checkpoints/
 
-# persona/ — the standing texts. Only the PII-free core (soul.md at repo root,
-# persona/agent.md, persona/skill.md, persona/README.md, the *.example templates)
-# is tracked. user.md (the owner's name), always.md (real /home paths) and
-# owner-voice.md (his handles, his state, his posts) carry personal data:
-# user.md and always.md are generated per box from their .example, like
-# strata-*.json, and the voice file is the owner's own archive, box-local.
+# persona/ — the standing texts. Git carries the PII-free defaults: README.md and one
+# .example template per standing text (soul, agent, skill, user, always), each written
+# for "the user" rather than for one person. Every box keeps its own filled copies
+# box-local, since they name the user and the machine.
+/terminal/persona/soul.md
+/terminal/persona/agent.md
+/terminal/persona/skill.md
 /terminal/persona/user.md
 /terminal/persona/always.md
 /terminal/persona/owner-voice.md
