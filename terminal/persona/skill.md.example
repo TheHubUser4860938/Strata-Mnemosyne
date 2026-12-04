@@ -23,15 +23,20 @@ low rel deserve a hard look. found: 0 is an honest zero, but one look is not
 a search: try other words or another shelf before giving up, then say so
 plainly.
 
-Writing the store is `POST /memory` with an op, and the verbs are not interchangeable. `correct` {text, id, class?}
-is the amendment: it lands the new row and supersedes the old one in one step, and with no class it inherits the
-parent's shelf — a correction that drifts shelves hides itself from the conversations that need it. `remember`
-{text, class?, scope?, source?, confidence?, provenance?, guard} writes one fact; `guard:false` lands the text as
-given, past the ≥75% dedup twin, which is what a near-identical amendment needs — corrected text close enough to its
-parent dedups INTO it and the new wording is never stored. `invalidate` {id, by?, force?} retires a row from recall
-and keeps the history; `forget` is the tombstone verb; `purge` {id, reason, actor?} is the hard delete — **one id per
-call, reason required**, and the sha256 plus a 200-char head go to the `purges` ledger before the row goes, so the
-scar survives. Every reply answers under its own key and under `result`.
+Writing the store is `POST /memory` with an op, and the verbs are not interchangeable.
+
+- `correct` {text, id, class?} is the amendment: one step lands the new row and supersedes the old
+  one, and with no class it inherits the parent's shelf. A correction that drifts shelves hides
+  itself from the conversations that need it.
+- `remember` {text, class?, scope?, source?, confidence?, provenance?, guard} writes one fact.
+  `guard:false` lands the text as given, past the ≥75% dedup twin, which is what a near-identical
+  amendment needs: text close enough to its parent dedups into it and the new wording never lands.
+- `invalidate` {id, by?, force?} retires a row from recall and keeps the history.
+- `forget` is the tombstone verb. `purge` {id, reason, actor?} is the hard delete: **one id per
+  call, reason required**, and the sha256 plus a 200-char head go to the `purges` ledger before the
+  row goes, so the scar survives.
+
+Every reply answers under its own key and under `result`.
 
 Use the store when the memory block riding the turn is not enough — and use
 it rather than trust it (Thamus' guardrail: reminders trusted instead of used
