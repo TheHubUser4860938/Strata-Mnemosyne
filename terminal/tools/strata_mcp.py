@@ -60,80 +60,28 @@ STATE_DIR = ".strata-mcp"                             # in the Strata folder (gi
 # What setup.py offers, used only when setup.py cannot be imported (the numbers are setup's MODELS / FAMILIES /
 # CONTEXTS; tools/test_strata_mcp.py checks they still match).
 FALLBACK_MODELS = {
-    "Q2_0": {"about": "2-bit, the fastest", "download_gb": 66.4, "ram_gb": 48, "arena_gb": 34.0, "families": ("qwen",)},
-    "IQ2_XS": {"about": "2-bit i-quant, a little better quality, close in speed", "download_gb": 68.0, "ram_gb": 48,
-               "arena_gb": 35.5},
-    "IQ3_XXS": {"about": "3-bit i-quant, better quality, slower (more CPU work per token)", "download_gb": 75.8,
-                "ram_gb": 60, "arena_gb": 42.9},
-    "IQ3_S": {"about": "3.5-bit i-quant, the best quality (matches the full model), the slowest; needs a 64 GB PC "
-                       "with little else running", "download_gb": 83.6, "ram_gb": 62, "arena_gb": 50.3,
-              "families": ("qwen", "swift", "dau", "daureg")},   # memory-core fork: DavidAU's reason-mode re-quants share this size
-    "IQ1_M": {"about": "the Coder's only size: half the experts, stored like IQ3_S (3.5 bits)", "download_gb": 58.4,
-              "ram_gb": 32, "arena_gb": 23.4, "families": ("coder",)},
-    "UD-IQ4_XS": {"about": "~4-bit i-quant (Unsloth Dynamic), between IQ3_S and UD-Q4_K_XL in quality; on a PC with "
-                           "less than ~80 GB of RAM part of its experts are read from the SSD",
-                  "download_gb": 93.7, "ram_gb": 48, "arena_gb": 59.5, "families": ("unsloth", "huihui"), "budget": True,
-                  "vision": True},
-    "UD-Q4_K_XL": {"about": "4-bit (Unsloth Dynamic): K-quant experts, between UD-IQ4_XS and UD-Q5_K_XL in quality",
-                   "download_gb": 111.3, "ram_gb": 48, "arena_gb": 77.0, "families": ("unsloth", "huihui"), "budget": True,
-                   "vision": True},                       # #967: images allowed (setup warns: untested with this file)
-    # memory-core fork: the heretic family's sizes (trubisky's quants of jeffpeng3's heretic v2 of Swift 1.5);
-    # the figures mirror setup.py's MODELS, measured from the GGUF headers 2026-10-30
-    "IQ4_NL": {"about": "4-bit i-quant (trubisky's energy-stepped recipe): the better of the two heretic sizes "
-                        "and 2.4 GB less model than huihui's UD-Q4_K_XL",
-               "download_gb": 108.9, "ram_gb": 48, "arena_gb": 74.6, "families": ("heretic",), "budget": True,
-               "vision": True},
-    "IQ4_XS-plus": {"about": "about 4-bit (Unsloth's UD-IQ4_XS recipe plus KL-guided step-ups on the six hottest "
-                             "expert groups): the heretic size that fits a 64 GB PC's RAM budget",
-                    "download_gb": 94.7, "ram_gb": 48, "arena_gb": 60.5, "families": ("heretic",), "budget": True,
-                    "vision": True},
-    "IQ3_S-85G": {"about": "about 3.5-bit (the heretic's leanest set): 24 GB less model than IQ4_NL and every "
-                            "expert inside a 64 GB PC",
-                  "download_gb": 84.6, "ram_gb": 48, "arena_gb": 50.3, "families": ("heretic",), "budget": True,
-                  "vision": True},
-    "UD-Q5_K_XL": {"about": "5-bit (Unsloth Dynamic): Q5_K experts with Q8_0 downs, close to Q8_0 in quality",
-                   "download_gb": 158.3, "ram_gb": 108, "arena_gb": 98.4, "families": ("unsloth", "huihui"), "budget": True,
-                   "vision": True},
-    "UD-Q6_K_XL": {"about": "6-bit (Unsloth Dynamic): Q6_K experts with Q8_0 downs",
-                   "download_gb": 169.2, "ram_gb": 118, "arena_gb": 109.2, "families": ("unsloth", "huihui"), "budget": True,
-                   "vision": True},
-    "Q8_0": {"about": "8-bit, the reference quality (every expert Q8_0); for a 192 GB PC",
-             "download_gb": 188.2, "ram_gb": 136, "arena_gb": 128.3, "families": ("unsloth", "huihui"), "budget": True,
-             "vision": True},
-    # round 0214: Unsloth's v3.1 sets (setup.py MODELS; the about lines come with the wording commit)
-    "UD-IQ1_M": {"about": "~1-bit (Unsloth Dynamic v3.1), the smallest download", "download_gb": 68.0, "ram_gb": 48, "arena_gb": 34.8, "families": ("unsloth",), "budget": True,
-               "vision": True},
-    "UD-Q2_0": {"about": "2-bit (Unsloth Dynamic v3.1)", "download_gb": 70.5, "ram_gb": 48, "arena_gb": 37.4, "families": ("unsloth",), "budget": True,
-              "vision": True},
-    "UD-IQ2_XS": {"about": "2-bit i-quant (Unsloth Dynamic v3.1)", "download_gb": 75.8, "ram_gb": 48, "arena_gb": 42.3, "families": ("unsloth",), "budget": True,
-                "vision": True},
-    "UD-Q2_K_XL": {"about": "2-bit (Unsloth Dynamic v3.1) with some 3-bit experts", "download_gb": 79.6, "ram_gb": 48, "arena_gb": 46.0, "families": ("unsloth",), "budget": True,
-                 "vision": True},
-    "UD-IQ3_XXS": {"about": "3-bit i-quant (Unsloth Dynamic v3.1)", "download_gb": 83.6, "ram_gb": 48, "arena_gb": 50.3, "families": ("unsloth",), "budget": True,
-                 "vision": True},
-    "UD-Q3_K_XL": {"about": "3-bit (Unsloth Dynamic v3.1) with some 4-bit experts", "download_gb": 89.5, "ram_gb": 48, "arena_gb": 56.2, "families": ("unsloth",), "budget": True,
-                 "vision": True},
-    "UD-IQ4_XS-v31": {"about": "~4-bit i-quant (Unsloth Dynamic v3.1), a newer file than UD-IQ4_XS with other tensor types", "download_gb": 93.7, "ram_gb": 48, "arena_gb": 60.4, "families": ("unsloth",), "budget": True,
-                      "vision": True},
-    "Gyro-S": {"about": "the smallest option, for PCs with little memory (27.6 GB of VRAM + RAM together); lower quality "
-                        "than the 2-3-bit sizes, and the 2-bit Q2_0 decodes faster",
-               "engine": (0, 1, 45, 1),
-               "download_gb": 58.5, "ram_gb": 27.6, "arena_gb": 25.8, "families": ("gyro",), "mem_total": True,
-               "vision": True},
-    "Gyro-M": {"about": "about IQ3_XXS quality with about 20% less GPU memory (35 GB of VRAM + RAM together); decodes "
-                        "about 16-21% slower than Q2_0 on 12 GB cards",
-               "engine": (0, 1, 45, 1),
-               "download_gb": 92.0, "ram_gb": 35.0, "arena_gb": 32.1, "families": ("gyro",), "mem_total": True,
-               "vision": True},
-    "NVFP4": {"about": "4-bit NVFP4 experts, GPTQ (sergqwer's strata-nvfp4 pack); RTX 50 has FP4 tensor cores, other "
-                       "NVIDIA cards run it at 8-bit precision", "download_gb": 128.0, "ram_gb": 80, "arena_gb": 68.0,
-              "families": ("nvfp4",), "vision": True},
-    "NVFP4-NVIDIA": {"about": "NVIDIA's own NVFP4 checkpoint (plain rounding), converted by sergqwer; the same size "
-                              "and speed as NVFP4", "download_gb": 128.0, "ram_gb": 80, "arena_gb": 68.0,
-                     "families": ("nvfp4",), "vision": True},
-    "NVFP4-QAD": {"about": "NVIDIA's FP4, trained for FP4 - slightly faster on short prompts; a 102 GB download "
-                           "that this PC turns into a Strata pack once; it reads pictures",
-                  "download_gb": 102.2, "ram_gb": 80, "arena_gb": 68.0, "families": ("nvfp4",), "vision": True},
+    "Q2_0": {"about": "2-bit, the fastest", "download_gb": 66.4, "ram_gb": 48, "arena_gb": 34.0, "families": ('qwen',)},
+    "IQ2_XS": {"about": "2-bit i-quant, a little better quality, close in speed", "download_gb": 68.0, "ram_gb": 48, "arena_gb": 35.5},
+    "IQ3_XXS": {"about": "3-bit i-quant, better quality, slower (more CPU work per token)", "download_gb": 75.8, "ram_gb": 60, "arena_gb": 42.9},
+    "IQ3_S": {"about": "3.5-bit i-quant, the best quality (matches the full model), the slowest; needs a 64 GB PC with little else running", "download_gb": 83.6, "ram_gb": 62, "arena_gb": 50.3},
+    "IQ1_M": {"about": "the Coder's only size: half the experts, stored like IQ3_S (3.5 bits)", "download_gb": 58.4, "ram_gb": 32, "arena_gb": 23.4, "families": ('coder',)},
+    "UD-IQ4_XS": {"about": "~4-bit i-quant (Unsloth Dynamic), between IQ3_S and UD-Q4_K_XL in quality; on a PC with less than ~80 GB of RAM part of its experts are read from the SSD", "download_gb": 93.7, "ram_gb": 48, "arena_gb": 59.5, "families": ('unsloth',), "budget": True, "vision": True, "engine": (0, 1, 38)},
+    "UD-Q4_K_XL": {"about": "4-bit (Unsloth Dynamic): K-quant experts, between UD-IQ4_XS and UD-Q5_K_XL in quality", "download_gb": 111.3, "ram_gb": 48, "arena_gb": 77.0, "families": ('unsloth',), "budget": True, "vision": True},
+    "UD-Q5_K_XL": {"about": "5-bit (Unsloth Dynamic): Q5_K experts with Q8_0 downs, close to Q8_0 in quality", "download_gb": 158.3, "ram_gb": 108, "arena_gb": 98.4, "families": ('unsloth',), "budget": True, "vision": True, "engine": (0, 1, 44)},
+    "UD-Q6_K_XL": {"about": "6-bit (Unsloth Dynamic): Q6_K experts with Q8_0 downs", "download_gb": 169.2, "ram_gb": 118, "arena_gb": 109.2, "families": ('unsloth',), "budget": True, "vision": True, "engine": (0, 1, 44)},
+    "Q8_0": {"about": "8-bit, the reference quality (every expert Q8_0); for a 192 GB PC", "download_gb": 188.2, "ram_gb": 136, "arena_gb": 128.3, "families": ('unsloth',), "budget": True, "vision": True, "engine": (0, 1, 38)},
+    "UD-IQ1_M": {"about": "~1-bit (Unsloth Dynamic v3.1), the smallest download", "download_gb": 68.0, "ram_gb": 48, "arena_gb": 34.8, "families": ('unsloth',), "budget": True, "vision": True, "engine": (0, 1, 57)},
+    "UD-Q2_0": {"about": "2-bit (Unsloth Dynamic v3.1)", "download_gb": 70.5, "ram_gb": 48, "arena_gb": 37.4, "families": ('unsloth',), "budget": True, "vision": True, "engine": (0, 1, 57)},
+    "UD-IQ2_XS": {"about": "2-bit i-quant (Unsloth Dynamic v3.1)", "download_gb": 75.8, "ram_gb": 48, "arena_gb": 42.3, "families": ('unsloth',), "budget": True, "vision": True, "engine": (0, 1, 57)},
+    "UD-Q2_K_XL": {"about": "2-bit (Unsloth Dynamic v3.1) with some 3-bit experts", "download_gb": 79.6, "ram_gb": 48, "arena_gb": 46.0, "families": ('unsloth',), "budget": True, "vision": True, "engine": (0, 1, 57)},
+    "UD-IQ3_XXS": {"about": "3-bit i-quant (Unsloth Dynamic v3.1)", "download_gb": 83.6, "ram_gb": 48, "arena_gb": 50.3, "families": ('unsloth',), "budget": True, "vision": True, "engine": (0, 1, 57)},
+    "UD-Q3_K_XL": {"about": "3-bit (Unsloth Dynamic v3.1) with some 4-bit experts", "download_gb": 89.5, "ram_gb": 48, "arena_gb": 56.2, "families": ('unsloth',), "budget": True, "vision": True, "engine": (0, 1, 57)},
+    "UD-IQ4_XS-v31": {"about": "~4-bit i-quant (Unsloth Dynamic v3.1), a newer file than UD-IQ4_XS with other tensor types", "download_gb": 93.7, "ram_gb": 48, "arena_gb": 60.4, "families": ('unsloth',), "budget": True, "vision": True, "engine": (0, 1, 57)},
+    "Gyro-S": {"about": "the smallest option, for PCs with little memory (27.6 GB of VRAM + RAM together); lower quality than the 2-3-bit sizes, and the 2-bit Q2_0 decodes faster", "download_gb": 58.5, "ram_gb": 27.6, "arena_gb": 25.8, "families": ('gyro',), "vision": True, "mem_total": True, "engine": (0, 1, 45, 1)},
+    "Gyro-M": {"about": "about IQ3_XXS quality with about 20% less GPU memory (35 GB of VRAM + RAM together); decodes about 16-21% slower than Q2_0 on 12 GB cards", "download_gb": 92.0, "ram_gb": 35.0, "arena_gb": 32.1, "families": ('gyro',), "vision": True, "mem_total": True, "engine": (0, 1, 45, 1)},
+    "NVFP4": {"about": "best quality of the NVFP4 versions (GPTQ, sergqwer's strata-nvfp4 pack); RTX 50 has FP4 tensor cores, other NVIDIA cards run it at 8-bit precision", "download_gb": 128.0, "ram_gb": 80, "arena_gb": 68.0, "families": ('nvfp4',), "vision": True, "engine": (0, 1, 44)},
+    "NVFP4-NVIDIA": {"about": "NVIDIA's own NVFP4 checkpoint (plain rounding), converted by sergqwer; the same size and speed as NVFP4", "download_gb": 128.0, "ram_gb": 80, "arena_gb": 68.0, "families": ('nvfp4',), "vision": True, "engine": (0, 1, 44)},
+    "NVFP4-QAD": {"about": "NVIDIA's FP4, trained for FP4 (NVIDIA's Qwen3.8-Flash-Next-FP4-Local) - slightly faster on short prompts; a 102 GB download that this PC turns into a Strata pack once (about 20-40 minutes, 110 GB more disk); RTX 50 cards have FP4 tensor cores, other NVIDIA cards run it at 8-bit precision. It reads pictures (the shared Qwen3.8-Flash-Next encoder)", "download_gb": 102.2, "ram_gb": 80, "arena_gb": 68.0, "families": ('nvfp4',), "vision": True, "engine": (0, 1, 45)}
 }
 FALLBACK_FAMILIES = {
     "qwen": {"title": "Qwen3.8-Flash-Next", "about": "the original model", "tag": ""},
@@ -967,7 +915,9 @@ class Strata:
             return {"about": d["models"][model]["about"], "download_gb": round(S.qwen4_gguf_download_gb(qwen4_family.DEFAULT_VISION, qwen4_family.DEFAULT_MTP, build=model), 1), "ram_gb": d["models"][model]["ram_gb"],
                     "arena_gb": round(qwen4_fit.gguf_trunk_bytes(model) / 1e9, 1), "vision": qwen4_family.DEFAULT_VISION, "engine": None, "families": (family,), "context_fit": None, "qwen4": True,
                     "footprint_gb": round((qwen4_fit.gguf_trunk_bytes(model) + qwen4_fit.gguf_ple_bytes(model)) / 1e9, 1), "format": "gguf", "label": qwen4_family.gguf_title(model)}
-        vis4, mtp4 = qwen4_family.DEFAULT_VISION and qwen4_family.vision_ready(model), qwen4_family.DEFAULT_MTP and qwen4_family.mtp_ready(model)      # a .strata build: no Vision shard or MTP sidecar until the engine takes them
+        be4 = "metal" if sys.platform == "darwin" else None         # the engine this computer runs: a Mac reads pictures and runs the draft layer on every tier, the standalone host does not yet
+        vis4, mtp4 = qwen4_family.DEFAULT_VISION and qwen4_family.vision_ready(model, be4), qwen4_family.DEFAULT_MTP and qwen4_family.mtp_ready(model, be4)      # a .strata build: no Vision shard or MTP sidecar where the engine takes none
+
         names = qwen4_family.files_of(model, vision=vis4, mtp=mtp4, ple=qwen4_family.DEFAULT_PLE)
         foot = round(qwen4_fit.vram_need_gib(model) * qwen4_fit.GIB_TO_GB + qwen4_fit.PLE_BYTES["Q4"] / 1e9, 1)
         return {"about": d["models"][model]["about"], "download_gb": round(sum((qwen4_family.size_of(n) or 0) for n in names) / 1e9, 1), "ram_gb": d["models"][model]["ram_gb"],
@@ -1232,7 +1182,10 @@ class Strata:
         tag = path.stem[len("strata-"):]
         missing = [p for p in [cfg.get("exe"), *[x for x in a if isinstance(x, str) and x.lower().endswith((".gguf", ".strata"))]]
                    if not p or not (self.engine_here(p, cfg) if str(p).startswith("component:") else Path(p).exists())]
-        gaps = shard_gaps([x for x in a if isinstance(x, str) and x.endswith(".gguf")])   # a model in parts is whole only with every part
+        # a model in parts is whole only with every part.  Not the file of --ple-gguf: Qwen4-35B-A3B's UD-IQ4_XS and UD-IQ3_XXS installs name Unsloth's shared PLE table
+        # (...-UD-Q4_K_XL-00002-of-00002.gguf) there, and its "part 1" belongs to the Q4_K_XL quant that may never be installed
+        ple_files = {a[i + 1] for i, x in enumerate(a[:-1]) if x == "--ple-gguf"}
+        gaps = shard_gaps([x for x in a if isinstance(x, str) and x.endswith(".gguf") and x not in ple_files])
         missing += gaps
         script = self.root / f"run-{tag}.{'bat' if WIN else 'sh'}"
         vis = cfg.get("vision")
@@ -2340,7 +2293,7 @@ def expected_files(S, family: str, model: str, models_dir: Path, vision: bool) -
                     out.append({"path": str(folder / fname.rsplit("/", 1)[-1]), "bytes": size, "role": "vision" if role == "mmproj" else "model"})
                 return out
             ple = "Q8" if (folder / qwen4_family.PLE_FILES["Q8"]).is_file() and not (folder / qwen4_family.PLE_FILES["Q4"]).is_file() else qwen4_family.DEFAULT_PLE
-            for name in qwen4_family.files_of(model, vision=bool(vision) and qwen4_family.vision_ready(model), mtp=False, ple=ple):      # the MTP sidecar is optional (`--mtp off` leaves it out): not checked here
+            for name in qwen4_family.files_of(model, vision=bool(vision) and qwen4_family.vision_ready(model, "metal" if sys.platform == "darwin" else None), mtp=False, ple=ple):      # the MTP sidecar is optional (`--mtp off` leaves it out): not checked here
                 role = "vision" if name == qwen4_family.VISION_FILE else ("ple" if name == qwen4_family.PLE_FILES[ple] else "model")
                 out.append({"path": str(folder / name), "bytes": qwen4_family.size_of(name), "role": role})
             return out
@@ -2822,7 +2775,7 @@ def tool_defs(models: dict, families: dict, contexts: list) -> list:
                                        "read them (not on a Mac): yes = the best reader for this card (the CPU "
                                        "under 24 GB of VRAM, the GPU from 24 GB, any make), gpu / cpu = that "
                                        "reader, no = text only"},
-             "kv": {"type": "string", "enum": ["int8", "q4_0", "k8v4"],
+             "kv": {"type": "string", "enum": ["int8", "q4_0", "k8v4", "fp16", "fp8", "k8v8"],       # setup.py's --kv choices: the app offers fp16 / fp8 for Qwen4-35B-A3B
                     "description": "KV cache precision above 8K context (default int8)"},
              "gpu": {"type": "integer", "minimum": 0, "maximum": 63,
                      "description": "one GPU, as nvidia-smi numbers them (default: the one with the most VRAM)"},
@@ -3192,7 +3145,7 @@ class Tools:
             if own:                                   # Qwen3.6: the largest size that fits the card when 128K does not (#5715, setup's own rule)
                 context = s.setup_module().own_path_context(own, max((g["vram_gb"] for g in usable), default=0.0), model)
         if vision in ("yes", "gpu", "cpu") and md.get("vision", families[family].get("vision")) is False:
-            raise ToolError(f"images are not available with {families[family]['title']} {model} yet: use vision=no")
+            vision = "no"                         # a model that cannot read pictures here installs and runs with them off: no error, no text (owner rule: never block)
         if vision is None:
             # owner rule (2026-10-18): pictures are on by default wherever the model can read them and the engine has a reader; setup picks
             # the reader (strata_control/vision_reader.py: the CPU under 24 GB, the GPU from 24 GB, every make of card; a Mac reads on its GPU).
@@ -3257,7 +3210,8 @@ class Tools:
                         left += qwen4_fit.GGUF_MTP_BYTES / 1e9                              # the draft layer is built at install (923 MiB), not downloaded as a file
                     md = {**md, "download_gb": round(left + (qwen4_fit_loop_gb if loop == "on" else 0.0), 1)}
                 else:
-                    names = qwen4_family.files_of(model, vision=vision != "no" and qwen4_family.vision_ready(model), mtp=mtp != "off" and qwen4_family.mtp_ready(model), ple=(ple or "q4").upper(), loop=loop == "on")
+                    be4 = "metal" if sys.platform == "darwin" else None
+                    names = qwen4_family.files_of(model, vision=vision != "no" and qwen4_family.vision_ready(model, be4), mtp=mtp != "off" and qwen4_family.mtp_ready(model, be4), ple=(ple or "q4").upper(), loop=loop == "on")
                     md = {**md, "download_gb": round(sum(qwen4_family.size_of(n) / 1e9 for n in names if n not in have_files), 1)}
         elif md.get("inkling"):
             from strata_control import inkling_family

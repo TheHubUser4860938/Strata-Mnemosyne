@@ -25,12 +25,13 @@ This repository is the **memory-core** fork of [upstream Strata](https://github.
 
 Everything else is upstream Strata, byte for byte, and `"memory": { "enabled": false }` returns
 every path to it. This checkout builds its own engine from source. Upstream is at
-**0.2.26** (app and Terminal 0.2.26, Control and the new Qwen4 engine 0.1.74; the Qwen, Inkling and
-Ling engines stay 0.1.73): **Qwen4-35B-A3B** is in Strata, with its own engine (`strata-q4-lite`)
-next to the one you have — one download, two programs. Both the `.strata` tiers (Compact, Balanced,
-Ultra, to 512K context) and the Unsloth GGUF files (to 1M) are pickable in the app and the Terminal,
-on NVIDIA, AMD, Intel Arc and Apple Silicon, with an optional MTP draft file and an optional Loop
-that re-reads the model's reasoning. Full list:
+**0.2.27** (app, host and Terminal 0.2.27, Control and the Qwen4 engine 0.1.74.2; the Qwen, Inkling
+and Ling engines stay 0.1.73): **Qwen4-35B-A3B** is in Strata, with its own engine
+(`strata-q4-lite`) next to the one you have — one download, two programs. Both the `.strata` tiers
+(Compact, Balanced, Ultra, to 512K context) and the eight GGUF quants (Unsloth's three and SC117's
+five abliterated ones, to 1M) are pickable in the app and the Terminal, on NVIDIA, AMD, Intel Arc
+and Apple Silicon, with an optional MTP draft file, an optional Loop that re-reads the model's
+reasoning, and a [choosable n-gram table](#the-n-gram-table-a-bigger-one-is-optional). Full list:
 [release notes](https://github.com/Niko1221/Strata/releases/latest).
 
 <p align="center">
@@ -53,9 +54,28 @@ judgement. The mythology *is* the spec: a store that never forgets, and a retrie
 
 ## Try it
 
-**Windows:** double-click `START-HERE.bat`. **Linux:** `./setup.sh`. Run them from a clone of this
-repository's `memory-core` branch: the installer checks your PC, picks the model size that fits
-your RAM, downloads it, turns the memory on, and starts serving at `http://127.0.0.1:8005`.
+<details>
+<summary><img src="docs/media/models/qwen.svg" width="22" alt="" align="middle"> &nbsp;<b>Qwen4-35B-A3B</b></summary>
+
+| Pack | Size | Made for |
+| --- | --- | --- |
+| **Strata Compact** | 11.49 GB | 12 GiB graphics card |
+| **Strata Balanced** | 22.64 GB | 24 GiB graphics card |
+| **Strata Ultra** | 28.08 GB | 32 GiB graphics card |
+
+**Unsloth GGUF:** UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS. **Abliterated GGUF (SC117 — the same model
+with refusals ablated, on Unsloth's quants):** UD-Q2_K_XL, UD-Q3_K_XL, UD-Q4_K_M, UD-Q5_K_XL,
+UD-Q8_K_XL. Each quant ships with one n-gram table and takes a bigger one:
+`--ple iq4_nl|q5_1|q8_0|bf16`.
+
+Every pack starts on a 6 GiB graphics card or a Mac with 16 GiB, and runs faster with more memory.
+
+[Strata packs on Hugging Face](https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata)
+
+</details>
+
+<details>
+<summary><img src="docs/media/models/qwen.svg" width="22" alt="" align="middle"> &nbsp;<b>Qwen3.8-Flash-Next</b></summary>
 
 ```sh
 git clone -b memory-core https://github.com/TheHubUser4860938/Strata-Mnemosyne.git
@@ -77,8 +97,54 @@ model ([multi-GPU](docs/MULTI_GPU.md)).
 | **AMD Ryzen AI Max (Strix Halo)** and other unified-memory PCs | [Strix Halo](docs/STRIX_HALO.md) |
 | Older cards and processors | [Older GPUs](docs/OLDER_GPUS.md) |
 
-The fork listens on **port 8005** where upstream uses 8080/8095, so a mainline install and a
-memory install run side by side on one PC.
+[Compare sizes, memory needs and compatibility](docs/MODELS.md).
+
+</details>
+
+<details>
+<summary><img src="docs/media/models/hunyuan.svg" width="22" alt="" align="middle"> &nbsp;<b>Tencent Hy4-Flash</b></summary>
+
+| Pack | Your RAM | Graphics card |
+| --- | --- | --- |
+| **SQ-64** | 64 GiB | 8, 12 or 16 GiB |
+| **SQ-96** | 96 GiB | 8 or 12 GiB |
+| **SQ-128** | 128 GiB | 8 or 12 GiB |
+
+The number in the name is the RAM the pack is made for.
+
+[Hy4-Flash packs on Hugging Face](https://huggingface.co/strata-engine/Hy4-Flash-Strata)
+
+</details>
+
+<details>
+<summary><img src="docs/media/models/qwen.svg" width="22" alt="" align="middle"> &nbsp;<b>Qwen3.6-35B-A3B · Ornith-1.5-35B-A3B</b></summary>
+
+**Unsloth:** UD-Q4_K_XL, UD-Q6_K_XL, Q8_0. These are the currently documented packs for this model.
+
+**Ornith AI (MIT):** Q4_K_M, Q5_K_M, Q6_K, Q8_0. The same architecture and engine path as Qwen3.6-35B-A3B. Catalog entry from eSPiYa's patch.
+
+[Model guide and compatibility](docs/QWEN36.md) · [Ornith sizes and setup](docs/MODELS.md#ornith-15-35b-a3b)
+
+</details>
+
+<details>
+<summary><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/models/thinking-machines-white.png"><img src="docs/media/models/thinking-machines.png" height="22" alt="Thinking Machines" align="middle"></picture> &nbsp;<b>Inkling 2 Mini</b></summary>
+
+| Provider | Choices |
+| --- | --- |
+| **Strata** | SQ-20 (19.37 GB), SQ-15 (14.35 GB), SQ-10 (10.47 GB) |
+| **GSQ-RCO** | IQ3\_S (11.43 GB) |
+| **Unsloth** | UD-Q4\_K\_XL (17.63 GB) |
+
+SQ-20 is made for a 24 GiB graphics card, SQ-15 for 16 GiB and SQ-10 for 12 GiB. A 4 GiB card is enough to start.
+
+[Strata packs on Hugging Face](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata) · [GSQ-RCO GGUF file](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF) · [Unsloth GGUF files](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)
+
+</details>
+
+<a id="the-other-sizes"></a>
+
+Not sure what fits? [Choose a model for your computer](docs/MODELS.md#pick-by-memory).
 
 ## Install
 
@@ -87,9 +153,9 @@ memory install run side by side on one PC.
 Download the file for your computer, open it, press install on the model it recommends. The app
 picks the engine for your card by itself; the model download is 40-70 GB and resumes if it stops.
 
-**Windows** [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.26-windows-x64-setup.exe)
-**Linux** [![Linux](https://img.shields.io/badge/Linux-AppImage-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.26-linux-x86_64.AppImage)
-**Mac** [![Mac](https://img.shields.io/badge/Mac-Apple%20Silicon-333333?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.26-macos-arm64.dmg)
+**Windows** [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.27-windows-x64-setup.exe)
+**Linux** [![Linux](https://img.shields.io/badge/Linux-AppImage-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.27-linux-x86_64.AppImage)
+**Mac** [![Mac](https://img.shields.io/badge/Mac-Apple%20Silicon-333333?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Niko1221/Strata/releases/latest/download/Strata-0.2.27-macos-arm64.dmg)
 
 | First start | What to do |
 | --- | --- |
@@ -97,7 +163,7 @@ picks the engine for your card by itself; the model download is 40-70 GB and res
 | **Linux** | `chmod +x` the file and start it. It needs FUSE 2: `sudo apt install libfuse2t64` (Ubuntu 24.04+) or `libfuse2` (22.04). |
 | **Mac** | Open the `.dmg` and drag Strata onto Applications. |
 
-<sub>Files: `Strata-0.2.26-windows-x64-setup.exe` · `Strata-0.2.26-linux-x86_64.AppImage` · `Strata-0.2.26-macos-arm64.dmg`</sub>
+<sub>Files: `Strata-0.2.27-windows-x64-setup.exe` · `Strata-0.2.27-linux-x86_64.AppImage` · `Strata-0.2.27-macos-arm64.dmg`</sub>
 
 All files: [releases](https://github.com/Niko1221/Strata/releases/latest). Chat, a **Monitor** of
 model and GPU, a **Models** page and **Settings**; the chat can work in a folder on your PC, and
@@ -279,8 +345,10 @@ sizes are a bit smarter. Setup's menu lists these families, in this order:
 | `nvfp4` | NVFP4 packs (NVIDIA only): native FP4 on RTX 50 |
 | `qwen36` | Qwen3.6-35B-A3B (Unsloth's MTP GGUFs): smaller, several requests at once |
 | `ornith` | Ornith-1.5-35B-A3B (MIT): same architecture and engine path as `qwen36` |
-| `hy4` | Tencent Hy4-Flash (220B-A12B): SQ-64, SQ-96, SQ-128, named for the RAM the pack is made for |
-| `inkling` | Inkling 2 Mini (Thinking Machines): 26.4B-A3.4B, multimodal, DFlash 2 drafter, 1-64 slots |
+| `hy4-flash` | Tencent Hy4-Flash (220B-A12B): SQ-64, SQ-96, SQ-128, named for the RAM the pack is made for |
+| `inkling-2-mini` | Inkling 2 Mini (Thinking Machines): 26.4B-A3.4B, multimodal, DFlash 2 drafter, 1-64 slots |
+| `ling-3.2-air` | Ling-3.2-Air (Inclusion AI): 104B-A7.4B, thinking on or off, tool calls, reads pictures; one file, from an 8 GB card up, with `--tier` deciding whether the rest sits in RAM or on the SSD |
+| `qwen4-35b-a3b` | Qwen4-35B-A3B on its own engine (`strata-q4-lite`): three Strata packs (Compact, Balanced, Ultra) plus eight GGUF quants — Unsloth's UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS and SC117's five abliterated ones — each with a choosable n-gram table |
 
 ### Qwen3.8-Flash-Next sizes
 
@@ -339,6 +407,29 @@ in RAM (`--ple-io ram`) a fresh 4K prompt arrives about 18% sooner on a fast car
 the table's own size in RAM the experts cannot use. Read from the SSD (the engine's default) and
 only the rows each batch needs come off the drive. The answer is saved in the model's config
 (`user_args`), so a later setup run rewrites nothing, and `--ple-io ram|ssd` answers for you.
+
+**Qwen4-35B-A3B takes the same idea with four rungs to pick from.** Its n-gram table is the model's
+second file, and Unsloth publishes it at four precisions in its `engram/` folder:
+
+| Table | Download | Error against the lossless table (relative RMSE, Unsloth's own measure) |
+| --- | --- | --- |
+| `iq4_nl` | 11.52 GB | 0.0758 |
+| `q5_1` | 15.36 GB | 0.0377 |
+| `q8_0` | 21.76 GB | 0.0053 |
+| `bf16` | 40.96 GB | 0 — the checkpoint's own rows |
+
+Each GGUF quant ships with one of them (`iq4_nl` from UD-IQ1_S through UD-Q4_K_M, `q5_1` for
+UD-Q5_K_XL, `q8_0` for UD-Q8_K_XL), and `--ple` names another:
+
+```sh
+strata launch --family qwen4-35b-a3b --model UD-Q4_K_M --ple q8_0
+```
+
+Pick a table that is not the quant's own and the download is that quant's experts shard plus this
+one engram file — the bundled table is not fetched. The table lives in RAM, so a bigger one costs
+RAM, not video memory. `--ple` with no word lets Strata pick the most precise rung the PC's RAM
+keeps beside the experts that spill: on a 24 GB card with 125 GB of RAM that is BF16, measured. The
+`.strata` packs keep their own two words, `q4` and `q8`.
 
 ## How fast is it?
 
@@ -478,7 +569,7 @@ license terms of the AkbasCore repository (Copyright © 2026 Mustafa Akbaş).
 More fixes: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md). Still stuck? Open an
 [issue](https://github.com/Niko1221/Strata/issues) with the logs: in the app from
 **Settings → Engine → Diagnostics → Save logs**, in the Terminal the output of `strata doctor`.
-For a security problem, report it privately: [SECURITY.md](SECURITY.md).
+For a security problem, report it privately: [SECURITY.md](.github/SECURITY.md).
 
 ## All the guides
 
@@ -533,17 +624,23 @@ Thank you to everyone who supports Strata.
 <a href="https://github.com/router0mail"><img src="https://images.weserv.nl/?url=github.com/router0mail.png&w=160&h=160&fit=cover&mask=circle&output=png" width="80" height="80" alt="router0mail" title="router0mail"></a>
 <a href="https://github.com/kingdonb"><img src="https://images.weserv.nl/?url=github.com/kingdonb.png&w=160&h=160&fit=cover&mask=circle&output=png" width="80" height="80" alt="kingdonb" title="kingdonb"></a>
 <a href="https://github.com/Daisame"><img src="https://images.weserv.nl/?url=github.com/Daisame.png&w=160&h=160&fit=cover&mask=circle&output=png" width="80" height="80" alt="Daisame" title="Daisame"></a>
+<a href="https://github.com/monta42"><img src="https://images.weserv.nl/?url=github.com/monta42.png&w=160&h=160&fit=cover&mask=circle&output=png" width="80" height="80" alt="monta42" title="monta42"></a>
+<a href="https://github.com/sudocarlos"><img src="https://images.weserv.nl/?url=github.com/sudocarlos.png&w=160&h=160&fit=cover&mask=circle&output=png" width="80" height="80" alt="sudocarlos" title="sudocarlos"></a>
 
 <a href="https://github.com/ryan4yin"><img src="https://images.weserv.nl/?url=github.com/ryan4yin.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="ryan4yin" title="ryan4yin"></a>
 <a href="https://github.com/themactep"><img src="https://images.weserv.nl/?url=github.com/themactep.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="themactep" title="themactep"></a>
 <a href="https://github.com/macintog"><img src="https://images.weserv.nl/?url=github.com/macintog.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="macintog" title="macintog"></a>
-<a href="https://github.com/bisonbet"><img src="https://images.weserv.nl/?url=github.com/bisonbet.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="bisonbet" title="bisonbet"></a>
 <a href="https://github.com/vizv"><img src="https://images.weserv.nl/?url=github.com/vizv.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="vizv" title="vizv"></a>
 <a href="https://github.com/seoulworker"><img src="https://images.weserv.nl/?url=github.com/seoulworker.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="seoulworker" title="seoulworker"></a>
 <a href="https://github.com/jaceknoga"><img src="https://images.weserv.nl/?url=github.com/jaceknoga.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="jaceknoga" title="jaceknoga"></a>
+<a href="https://github.com/dacendale"><img src="https://images.weserv.nl/?url=github.com/dacendale.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="dacendale" title="dacendale"></a>
+<a href="https://github.com/rbravo7054"><img src="https://images.weserv.nl/?url=github.com/rbravo7054.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="rbravo7054" title="rbravo7054"></a>
 <a href="https://github.com/jackyini"><img src="https://images.weserv.nl/?url=github.com/jackyini.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="jackyini" title="jackyini"></a>
 <a href="https://github.com/moruku36"><img src="https://images.weserv.nl/?url=github.com/moruku36.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="moruku36" title="moruku36"></a>
 <a href="https://github.com/hrkgk"><img src="https://images.weserv.nl/?url=github.com/hrkgk.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="hrkgk" title="hrkgk"></a>
+<a href="https://github.com/chaitanyaprem"><img src="https://images.weserv.nl/?url=github.com/chaitanyaprem.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="chaitanyaprem" title="chaitanyaprem"></a>
+<a href="https://github.com/kazoob"><img src="https://images.weserv.nl/?url=github.com/kazoob.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="kazoob" title="kazoob"></a>
+<a href="https://github.com/ProPatte"><img src="https://images.weserv.nl/?url=github.com/ProPatte.png&w=112&h=112&fit=cover&mask=circle&output=png" width="56" height="56" alt="ProPatte" title="ProPatte"></a>
 <!-- supporters:end -->
 
 All supporters: [SUPPORTERS.md](SUPPORTERS.md) · [MIT license](LICENSE) ·
