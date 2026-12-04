@@ -65,7 +65,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_s",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
@@ -144,7 +144,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_xxs",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_xxs/tokenizer",
@@ -223,7 +223,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-q2_0",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/q2_0/tokenizer",
@@ -302,7 +302,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_s",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
@@ -382,7 +382,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/unsloth-ud-q4_k_xl/tokenizer",
@@ -461,7 +461,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_s",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
@@ -540,7 +540,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_xxs",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_xxs/tokenizer",
@@ -619,7 +619,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-q2_0",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/q2_0/tokenizer",
@@ -698,7 +698,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_xxs",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_xxs/tokenizer",
@@ -776,7 +776,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/unsloth-ud-q4_k_xl/tokenizer",
@@ -854,7 +854,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_s",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
@@ -932,7 +932,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_xxs",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_xxs/tokenizer",
@@ -1011,7 +1011,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-q2_0",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/q2_0/tokenizer",
@@ -1089,7 +1089,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_xxs",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_xxs/tokenizer",
@@ -1166,7 +1166,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/unsloth-ud-q4_k_xl/tokenizer",
@@ -1239,7 +1239,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_s",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
@@ -1310,7 +1310,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_xxs",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_xxs/tokenizer",
@@ -1389,7 +1389,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-q2_0",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/q2_0/tokenizer",
@@ -1460,7 +1460,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_s",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
@@ -1542,7 +1542,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/unsloth-ud-q4_k_xl/tokenizer",
@@ -1620,7 +1620,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_s",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
@@ -1698,7 +1698,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_xxs",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_xxs/tokenizer",
@@ -1776,7 +1776,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-q2_0",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/q2_0/tokenizer",
@@ -1854,7 +1854,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-iq3_s",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
@@ -1933,7 +1933,7 @@
     "turn_recall_limit": 12
    },
    "model_name": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
-   "port": 8005,
+   "port": 8080,
    "slot_retain": 6,
    "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/unsloth-ud-q4_k_xl/tokenizer",
