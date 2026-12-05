@@ -58,7 +58,7 @@ class Pins(unittest.TestCase):
         # 2026-10-27), the head shard unchanged - the two-folders-same-base story.
         fam = setup.FAMILIES["huihui"]
         base = ("https://huggingface.co/huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF"
-                "/resolve/411f1f7349c9711e6f75aa8d20e1612eb3a4d55d/")
+                "/resolve/cbc7fba13f1939ac3fa42b18d77ccf43847d74ef/")
         self.assertEqual(setup.hf_shard(fam, "UD-Q4_K_XL"), base + "unsloth-UD-Q4_K_XL-V2/")
         self.assertEqual(setup.hf_shard(fam, "UD-Q5_K_XL"), base + "unsloth-UD-Q5_K_XL/")
         self.assertEqual(setup.hf_shard(setup.FAMILIES["unsloth"], "UD-Q4_K_XL"),
