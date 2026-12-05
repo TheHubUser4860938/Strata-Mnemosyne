@@ -12434,7 +12434,7 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     adv = qwen4_gguf_advise(vram_gib if not unified else None, ram_gib, unified=unified, ctx=ctx, vision=vision, mtp=mtp_mode != "off", loop=loop_on, kv=kv, build=model, ple=ple)
     say()
     say(f"  {qwen4_family.gguf_about(model)}.")
-    say(f"  Memory plan for this PC: {adv['mode_words']}")
+    say(f"  Where this PC keeps it: {adv['mode_words']}")
     say(f"    about {adv['vram_need_gib']:.1f} GiB of video memory for the trunk, {adv['ram_need_gib']:.1f} GiB of RAM (the {ple} n-gram table and what does not fit the card)")
     if ple != qwen4_family.gguf_bundled_ple(model):
         say(f"  N-gram table: {ple} from Unsloth's engram folder ({qwen4_fit.gb(qwen4_fit.gguf_ple_bytes(model, ple)):.1f} GB, "

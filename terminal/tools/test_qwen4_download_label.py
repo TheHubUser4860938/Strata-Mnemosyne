@@ -101,6 +101,9 @@ class UnslothQuants(unittest.TestCase):
                     env = mock.patch.dict(os.environ, {"STRATA_DATA_DIR": str(Path(d))})
                     env.start()
                     self.addCleanup(env.stop)
+                    here = mock.patch.object(s, "data_dir", lambda: Path(d))   # this fork: the remembered data folder beats STRATA_DATA_DIR (strata_mcp.data_dir), so the label is pointed at this temp tree
+                    here.start()
+                    self.addCleanup(here.stop)
                     with mock.patch.object(s, "hardware", return_value=hw), mock.patch.object(s, "disk_free", return_value=500.0):
                         self.assertEqual(label_of(s, hw, build)["download_gb"], want, "the catalog label")
                         plan, _args = M.Tools(s).install_plan(F.FAMILY, build, None, "yes", None, None, None, None, "auto", None, None)
