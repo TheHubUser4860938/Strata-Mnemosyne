@@ -18,7 +18,7 @@ strata launch --status
 **I cannot find `START-HERE.bat` or `SETUP.bat`.**
 Open the installed Strata app, or run `strata launch`. Those wrappers are in the source repository and are not the
 startup path for the app. For a fresh desktop install, download the one installer for your system
-(`Strata-0.2.27-windows-x64-setup.exe`, `Strata-0.2.27-linux-x86_64.AppImage` or `Strata-0.2.27-macos-arm64.dmg`), not a
+(`Strata-0.2.28-windows-x64-setup.exe`, `Strata-0.2.28-linux-x86_64.AppImage` or `Strata-0.2.28-macos-arm64.dmg`), not a
 `strata-engine-…` archive.
 
 **`strata` is not found.**
@@ -84,12 +84,6 @@ run it with `--save-logs`; see [Logs and bug reports](#logs-and-bug-reports).
 It is a read-only check of the installed engine parts (it changes nothing): which engine and helper files a saved model
 needs, and whether they are there. `strata doctor --live` also asks the computer which graphics cards it sees and compares
 them with the cards the model is set to use; `--output json` prints the same as data. Put its output into a bug report.
-
-**A chat is listed as unreadable (#5421).**
-Strata keeps each chat as one file in its data folder (`data/chats/<id>.json`). A file it cannot read — a hand-edited file,
-a truncated one, a chat written by a later release — is named under the chats as "Unreadable chats", with its file name.
-Press the trash button beside it and confirm: the file is deleted, the other chats are untouched. The list is built when
-Strata starts, so a row you deleted stays deleted.
 
 ## While installing or starting
 

@@ -10,7 +10,7 @@
 # building for a pre-Ampere arch would produce a binary that runs and is wrong about its own performance, which is
 # the worst of both outcomes.
 cmake_minimum_required(VERSION 3.24)
-project(strata VERSION 0.1.74.2 LANGUAGES CXX)
+project(strata VERSION 0.1.75.0 LANGUAGES CXX)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/strata_geometry.cmake)   # -DSTRATA_GEOMETRY=<name>: the model shape the kernels are compiled for (default flash_next, no flag added)
 # The build is cut by backend (cleanup 5.4): each file below only DEFINES macros (strata_<part>()), which run here, in this scope, at the place their
 # block used to be - so this file reads in the order the old single CMakeLists.txt evaluated.
@@ -192,21 +192,6 @@ if(STRATA_BUILD_CONVERSATION_TESTS)
   add_executable(conversation_cache_test src/core/conversation_cache_test.cpp)
   target_include_directories(conversation_cache_test PRIVATE include)
   add_test(NAME conversation_cache_test COMMAND conversation_cache_test)
-  # memory-core (2026-10-28): the graft lever's decision half - pure policy, no device, no file IO
-  add_executable(conversation_graft_test src/core/conversation_graft_test.cpp)
-  target_include_directories(conversation_graft_test PRIVATE include)
-  add_test(NAME conversation_graft_test COMMAND conversation_graft_test)
-  # memory-core (2026-10-30): which kernel reads a dense projection row.  Pure policy: no device, no file IO.
-  # It exists because three dispatchers tested `native_data` and so called an unquantized 16-bit pack row
-  # "missing", which is the Heretic v2 IQ4_NL boot failure (see src/core/proj_form_test.cpp for both rows).
-  add_executable(proj_form_test src/core/proj_form_test.cpp)
-  target_include_directories(proj_form_test PRIVATE include)
-  add_test(NAME proj_form_test COMMAND proj_form_test)
-  # memory-core (2026-10-29): the capture half of the MAM cartridge line - which read donates its boundary
-  # rows, and which positions inside it.  Pure policy: no device, no file IO, so no GPU and no model.
-  add_executable(boundary_cart_test src/prefill/boundary_cart_test.cpp)
-  target_include_directories(boundary_cart_test PRIVATE include)
-  add_test(NAME boundary_cart_test COMMAND boundary_cart_test)
   # STRATA_PARK_SEGPOOL_MIB: the arena behind the conversation buffers' segments (header-only; a fake OS counts the calls)
   find_package(Threads REQUIRED)
   add_executable(conversation_segment_pool_test src/core/conversation_segment_pool_test.cpp)

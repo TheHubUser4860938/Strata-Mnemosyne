@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Version 0.2.27, engine 0.1.74. The public model families are
+Version 0.2.28, engine 0.1.74. The public model families are
 Qwen3.8-Flash-Next and Qwen3.6-35B-A3B. Read **[docs/AI_REFERENCE.md](docs/AI_REFERENCE.md)** for model availability, APIs, hardware limits and
 source-backed claims. Articles and videos should use **[docs/MEDIA_KIT.md](docs/MEDIA_KIT.md)**.
 
@@ -13,7 +13,7 @@ Strata has three parts:
 
 - **The app** (`app/desktop`, the Tauri shell; `app/host`, the Node host and the web UI). It is for people who do
   not want a terminal. One installer per system ([latest release](https://github.com/Niko1221/Strata/releases/latest)):
-  `Strata-0.2.27-windows-x64-setup.exe`, `Strata-0.2.27-linux-x86_64.AppImage`, `Strata-0.2.27-macos-arm64.dmg`.
+  `Strata-0.2.28-windows-x64-setup.exe`, `Strata-0.2.28-linux-x86_64.AppImage`, `Strata-0.2.28-macos-arm64.dmg`.
   The Windows and Linux installers carry no engine: the app downloads the engine for the graphics card on first
   start, or installs a file the user already has. The Mac dmg keeps its small Metal engine inside.
 - **The Terminal** (`strata.py`, `strata_cli/`, `strata_control/`): the `strata` command. It sets up a model, serves
@@ -63,10 +63,6 @@ documented in [docs/SOURCE_INSTALL.md](docs/SOURCE_INSTALL.md). Those wrappers e
 released app. Do not tell an app user to find a `.bat` file.
 Source setup does not make an unsupported model or backend compatible. Strata's MCP server ([docs/MCP_SERVER.md](docs/MCP_SERVER.md)) offers the same steps as tools.
 
-The built-in memory system is **Strata Mnemosyne** (the store) served by the assistant
-persona **Clio**; the recall code is `terminal/serve/memory.py` and the work branch is `memory-core` -
-see [docs/MEMORY_CORE.md](docs/MEMORY_CORE.md), section "Naming".
-
 ## Working on the code
 
 - How the engine works, every measured number, the API and all settings: [docs/DETAILS.md](docs/DETAILS.md) and
@@ -83,13 +79,6 @@ see [docs/MEMORY_CORE.md](docs/MEMORY_CORE.md), section "Naming".
   (py-tools), the host's typecheck, tests and build, the config snapshot, the docs checks and the CPU CMake preset. A change to a switch or a
   default (a model's release, a table, a source) moves tests in all of those folders: running only `terminal/tests/terminal` let a red check
   through for weeks. See [CONTRIBUTING.md](.github/CONTRIBUTING.md#run-the-whole-check-before-you-merge) for the Windows and macOS side.
-- The store's working kit is in [`skills/`](skills): **shelf-ops** (the store's verbs and the seams between them -
-  browse, write, shelve, embed) and **bench-panel** (how to prove a change helped: freeze the rubric, move one
-  variable, run the repeats). They are written for an agent that works the store, and they carry the pitfalls
-  measured the expensive way. An agent harness finds them through its own skills folder; for OpenCode, symlink the
-  two folders into `~/.config/opencode/skills/` and they load hot, no restart. A skill's description rides every
-  request and its body loads only when invoked, so changing the set forks every parked conversation's prefix once -
-  batch the edits.
 - Keep the docs' style: plain words, short sentences, written for non-technical users first. Give measured numbers
   with what they were measured on. Make no claim without a measurement.
 
@@ -105,11 +94,6 @@ follow it whether a person or an agent writes the text. The short version:
 - One problem per pull request. Lead with the problem and the result, then the approach, then the validation
   (passed, failed and not run, kept apart) and the limits.
 - A new feature is opt-in, and the default path stays byte-identical to the last release. Say how you checked.
-  (The one decided exception in this fork: the memory system is ON by default - the user's call, 2026-10-16,
-  "if someone doesn't want the built-in memory system they won't be using our fork to begin with" - and the
-  byte-identical law survives as the opt-out: `"memory": {"enabled": false}` returns every path to upstream
-  Strata. This fork also defaults to port **8005** where upstream uses 8080/8095, so a main Strata install
-  and a memory-fork install can run side by side.)
 - Build every backend a file touches (CUDA, HIP, SYCL) before asking for review.
 - Change a default only where you measured it faster, and show the numbers with what they were measured on.
 - Never submit measurements, logs or reproduction steps you did not produce. Mark a finding from reading code as

@@ -1,19 +1,14 @@
 # Set up Strata for a user
 
-Use this guide when a user asks an AI agent to install Strata (version 0.2.27). There are two release routes. Pick
+Use this guide when a user asks an AI agent to install Strata (version 0.2.28). There are two release routes. Pick
 one; do not start from a source checkout.
 
 - **The Terminal and `strata launch`** (below). This is the route for an agent that has a shell.
-- **The desktop app.** One installer per system: `Strata-0.2.27-windows-x64-setup.exe`,
-  `Strata-0.2.27-linux-x86_64.AppImage`, `Strata-0.2.27-macos-arm64.dmg`, from the
+- **The desktop app.** One installer per system: `Strata-0.2.28-windows-x64-setup.exe`,
+  `Strata-0.2.28-linux-x86_64.AppImage`, `Strata-0.2.28-macos-arm64.dmg`, from the
   [latest release](https://github.com/Niko1221/Strata/releases/latest). The Windows and Linux installers carry no
   engine: on first start the app shows the engine for the user's graphics card and downloads it, or installs a file the
   user already has ("I already have the file"). Details: [INSTALL.md](INSTALL.md).
-
-On **this fork's `memory-core` branch** two things differ from upstream, and both matter to an agent: the server
-serves an OpenAI- and Anthropic-compatible API on `http://127.0.0.1:8005` (upstream installs use 8080/8095), and the
-source route (§8) is the one that carries the built-in memory system, Strata Mnemosyne - the released installers
-come from upstream and do not have it. The memory is ON by default there; §5b says what to check.
 
 Model availability, provider preference and API details are in [AI_REFERENCE.md](AI_REFERENCE.md).
 
@@ -66,11 +61,7 @@ can differ. Gyro is a memory-saving fallback, currently slower, not a general sp
 | Unsloth Qwen3.6 | `--family qwen36 --model UD-Q4_K_XL` |
 
 These are choices, not an instruction to install every row. The full list and memory estimates are in
-[MODELS.md](MODELS.md). Source setup on this fork's branch additionally offers `dau` and `daureg` (DavidAU's
-Turbo-Brilliance re-quants, which the reason modes ride) and `huihui` (huihui-ai's abliterated re-quants, the same
-Unsloth Dynamic sizes, plain template) and `heretic` (trubisky's quants of jeffpeng3's heretic v2 of Swift 1.5 — three
-sizes, 85 to 109 GB, the reason modes ride its template and the optional Q8_0 n-gram table applies to it). For example,
-inspect the ISTA-DASLab Q2_0 plan:
+[MODELS.md](MODELS.md). For example, inspect the ISTA-DASLab Q2_0 plan:
 
 ```sh
 strata launch --family qwen --model q2_0 --context 32k --plan --output json
@@ -115,57 +106,25 @@ strata launch --status
 strata doctor --live
 ```
 
-Check the printed address and model, then query `/health` and `/v1/models` at that address. With this fork's
-default port (8005; a mainline install uses 8080):
+Check the printed address and model, then query `/health` and `/v1/models` at that address. With the default port:
 
 **Linux / Mac:**
 
 ```sh
-curl -fsS http://127.0.0.1:8005/health
-curl -fsS http://127.0.0.1:8005/v1/models
+curl -fsS http://127.0.0.1:8080/health
+curl -fsS http://127.0.0.1:8080/v1/models
 ```
 
 **Windows PowerShell:**
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8005/health
-Invoke-RestMethod http://127.0.0.1:8005/v1/models
+Invoke-RestMethod http://127.0.0.1:8080/health
+Invoke-RestMethod http://127.0.0.1:8080/v1/models
 ```
 
 Use the configured credential for protected endpoints. Confirm the model is loaded, then send a real request or
 run the relevant tool check below. **Exit code 0 alone is insufficient:** launch can finish after downloading a model
 without starting it when no usable engine is available. Report that as downloaded, not installed and verified.
-
-## 5b. The memory (memory-core branch only) - ON by default
-
-This branch ships Strata Mnemosyne, the built-in memory store, **on by default** (the user's
-decision, 2026-10-16: "if someone doesn't want the built-in memory system they won't be using
-our fork to begin with"). Setup writes the `"memory"` block into the engine config and fetches
-the embedder it ships with (`BAAI/bge-small-en-v1.5`, MIT, pinned by SHA-256, ~130 MB, CPU-only -
-it never touches the GPU your model owns); a server started with no `"memory"` key at all also
-turns the store on, with a default directory and the embedder auto-detected when present. To
-turn it OFF, set `"memory": { "enabled": false }` (or `"memory": false`) - every path then
-returns to upstream Strata, byte for byte. `--memory DIR` still forces the store on at a given
-directory. Tuning (all optional): `"recall_limit"`, `"max_block_chars"`, `"per_turn"`,
-`"turn_recall_limit"`, `"turn_block_chars"`, `"encrypt"`, `"tool"`, `"auto_shelve"`,
-`"embedder"`, `"cartridges"`, `"soul"`; setup bundles the store at the dev-verified budgets
-(96 notes under a 48,000-char cap, per-turn 12 notes under 24,000, unlimited tool rounds), writes
-`"slot_save_path": "<data folder>/sessions"` with `"slot_retain": 6` (slot
-save/restore, and the directory the cartridges need), and ships the tier-2 cartridges ON only when
-the PC keeps at least 8 GB of system RAM free of the model's all-in need (an IQ3_S box with 64 GB
-gets no cartridges; a 128 GB box does) - the knobs measured and shipped off (`floor_cosine`,
-`block_min_score`, exposure decay, `route_shelves`) stay one config key away. Without the embedder
-files recall stays lexical and the banner
-says so out loud - the degrade is visible, never a silent no-op.
-
-- verify before reporting done: the boot banner must print `[strata] memory core on: ...` (the
-  banner is the check - a silent no-op config is the failure mode), and
-  `http://127.0.0.1:<port>/memory-ui` must answer; on a DavidAU-family install the banner must
-  also print `[strata] reason modes on: ...` and `http://127.0.0.1:<port>/reason` must answer
-  (setup writes `reason_modes: true` and the autonomous default for that family - a DAU install
-  without those lines did not get the fork's config);
-- never expose `/memory` beyond `127.0.0.1` without `--api-key` — the store holds what the server
-  remembers about the user.
 
 ## 6. Connect a tool
 
@@ -205,11 +164,3 @@ A source build is a separate workflow: [SOURCE_INSTALL.md](SOURCE_INSTALL.md). `
 `UPDATE.bat`, `setup.sh` and generated `run-<model>` scripts belong to that workflow. Do not pass their flags to
 `strata launch`, promise a source build will support an unknown model, or describe a source-only command as an
 installed-app command. If a required backend or artifact is missing, say exactly what is missing.
-
-On **this fork**, the source clone is the fork itself - the `memory-core` branch is the route with the built-in
-memory system and the reason modes (its setup writes the memory block, the slot keys and the DavidAU families by
-itself, §5b), and it serves on port **8005** where mainline uses 8080/8095:
-
-```sh
-git clone -b memory-core https://github.com/TheHubUser4860938/Strata-Mnemosyne.git
-```

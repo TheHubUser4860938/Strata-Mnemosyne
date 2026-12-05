@@ -437,7 +437,7 @@ class Quants(unittest.TestCase):
                 menu = cat.contexts_for(FAM, b)
                 self.assertIn(524288, menu, b)                                              # 512K
                 self.assertEqual(menu, qwen4_fit.contexts_for(b), b)                              # one maximum per source: 1M for the GGUF builds, 512K for the .strata builds
-                self.assertEqual(1048576 in menu, b in F.GGUF_BUILDS, b)
+                self.assertEqual(1048576 in menu, b in F.GGUF_BUILDS, b)                    # 1M for the GGUF builds; the .strata tiers stop at 512K with the released engines (qwen4_family.ENGINE_FEATURE_MIN)
                 self.assertEqual(cat.model_name_of(FAM, b), "qwen4-35b-a3b-" + b.lower())
                 self.assertEqual(cat.model_folder(Path(d), FAM, b), Path(d) / "models" / FAM)   # one folder for every build: the shared shard 2 and picture reader are found
             self.assertEqual(S.context_label(524288), "512K")
@@ -464,9 +464,9 @@ class Quants(unittest.TestCase):
             with self.subTest(build=b), tempfile.TemporaryDirectory() as td:
                 td = Path(td)
                 trunk = td / F.gguf_trunk_view(b)
-                for name in (trunk.name, F.LOOP_FILE, F.GGUF_FILES["shard2"][0]):
+                for name in (trunk.name, F.LOOP_FILE, F.gguf_files(b)["shard2"][0]):
                     (td / name).write_bytes(b"x")
-                base = {**BASE, "model_name": F.model_key(b), "args": ["--native", str(trunk), "--native-dense-gguf", str(trunk), "--ple-gguf", str(td / F.GGUF_FILES["shard2"][0]), "--kv", "int8",
+                base = {**BASE, "model_name": F.model_key(b), "args": ["--native", str(trunk), "--native-dense-gguf", str(trunk), "--ple-gguf", str(td / F.gguf_files(b)["shard2"][0]), "--kv", "int8",
                                                                       "--max-context", "131072", "--spec", "2"]}
                 for ctx in (524288, 1048576):
                     chosen = S.LaunchSettings(family=FAM, model=b, port=8123, context=ctx, loop="on")
@@ -489,9 +489,9 @@ class Quants(unittest.TestCase):
                 for name in (model.name, F.LOOP_FILE):
                     (td / name).write_bytes(b"x")
                 base = {**BASE, "model_name": F.model_key(b), "args": ["--native", str(model), "--ctx", "32768"]}
-                for ctx in (524288, 1048576):                   # one maximum per source: a 1M ask is written as 512K for a .strata build
+                for ctx in (524288, 1048576):                   # one maximum per source: the .strata tiers stop at 512K with the released engines (qwen4_fit.max_context_for)
                     chosen = S.LaunchSettings(family=FAM, model=b, port=8123, context=ctx, loop="on")
-                    self.assertEqual(value(R.apply_choices(base, chosen)["args"], "--max-ctx"), "524288", b)
+                    self.assertEqual(value(R.apply_choices(base, chosen)["args"], "--max-ctx"), str(min(ctx, qwen4_fit.max_context_for(b))), b)
                     cfg = R.derive_config(base, chosen, bool_flags=tune_knobs.BOOL_FLAGS, log="x.log")
                     self.assertEqual(cfg[F.LOOP_CONFIG_KEY], str(td / F.LOOP_FILE), b)
 
