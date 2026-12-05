@@ -301,7 +301,7 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
             size = None
         table_gb = size / 1e9 if size else 28.8
         fits = ram >= MODELS[model]["ram_gb"] + table_gb + 16
-        ple_io_user = {"ram": "ram", "ssd": "direct"}.get(a.ple_io)   # --ple-io: the person's, kept in user_args
+        ple_io_user = {"ram": "ram", "ssd": "direct"}.get(getattr(a, "ple_io", None))   # --ple-io: the person's, kept in user_args (a Namespace that predates the flag reads as "nothing chosen", the engine's default)
         if ple_io_user is None and not a.yes and not CONTROL and fits:
             # the silent RAM choice (0.1.39) becomes a question (the owner, 2026-10-23: "have it ask whether
             # you want the PLE table to stream from NVMe or RAM"): the engine's own default leads, RAM is the
