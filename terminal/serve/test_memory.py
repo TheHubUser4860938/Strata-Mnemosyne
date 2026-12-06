@@ -1282,6 +1282,44 @@ class Cartridge(unittest.TestCase):
         self.assertEqual(cart["state"], "seeded")
         self.assertEqual(cart["facts"], 1)
 
+    def test_the_standing_file_is_keyed_to_the_model_and_port(self):
+        # The NVMe-wear law (the owner, 2026-12-06): the slot vault is shared by every run config on
+        # the box, and one content-hashed name meant every model swap OVERWROTE one file - a 773 MB
+        # write per boot on the live cart. The name now carries the pin (model + port) the bytes were
+        # seeded for, so each engine restores its own warm file and gc spares its sibling's.
+        st, body = self.ask("first question")
+        self.assertEqual(st, 200, body)
+        applied = self.svc.cartridges.applied
+        self.assertTrue(applied.startswith(f"MEM-CRG-qwen3.8-flash-next-{self.port}-"),
+                        f"the name says which model and server it stands on: {applied}")
+        # the box's second engine (the Qwen4 on :8006) seeds its own file in the SAME vault
+        self.svc.model = "qwen4-35b-a3b-ud-q8_k_xl"
+        self.svc.bound_port = self.port + 1
+        self.svc.cartridges = Cartridges(self.svc, {"enabled": True, "class_prefixes": ["USR"],
+                                                     "max_chars": 400})
+        st, body = self.ask("second question")
+        self.assertEqual(st, 200, body)
+        files = sorted(f for f in os.listdir(self.slots.name) if f.startswith("MEM-CRG-"))
+        self.assertEqual(len(files), 2, f"both pins keep their own cart: {files}")
+        self.assertIn(self.svc.cartridges.applied, files)
+        self.assertIn(applied, files, "the first engine's file survived the second engine's gc")
+
+    def test_a_legacy_unkeyed_cart_is_adopted_by_rename(self):
+        # The migration must not move data: a vault that holds the pre-2026-12-06 name for these
+        # exact bytes gives it up to the keyed name by os.rename, so the first boot after the
+        # change restores (save 0) instead of paying a full re-seed.
+        probe = Cartridges(self.svc, {"enabled": True, "class_prefixes": ["USR"], "max_chars": 400})
+        probe.build()                                     # the same deterministic standing bytes
+        legacy = os.path.join(self.slots.name, f"MEM-CRG-{probe.content_hash}.bin")
+        with open(legacy, "wb") as f:
+            f.write(b"MOCKSESSION:legacy")
+        st, body = self.ask("first question")
+        self.assertEqual(st, 200, body)
+        self.assertEqual(self.calls, {"save": 0, "restore": 1}, "adopted, not re-seeded")
+        self.assertEqual(self.svc.cartridges.state, "loaded")
+        self.assertEqual(sorted(os.listdir(self.slots.name)), [self.svc.cartridges.applied],
+                         "the old name is gone, renamed into the keyed one - no second file")
+
     def test_min_reseed_s_zero_means_zero(self):
         # `cfg.get("min_reseed_s") or 600` read a configured 0 as MISSING, because 0 is falsy - so the
         # window the comment above it says "0 disables it" could not be disabled at all. The fix

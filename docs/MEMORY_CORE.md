@@ -512,10 +512,13 @@ FIRST, ahead of the volatile recall block - measured the hard way, reuse died at
 the block led. The standing set is the store's own graduation: rows of the configured shelves
 (`class_prefixes`, default USR + DEC), confidence descending then id ascending - never by hits,
 because hits drift and the file is only valid for its exact bytes. The content hash is the
-filename (`MEM-CRG-<sha8>.bin`, one per standing set, the rest GC'd); the engine validates the
-pin inside the file (model, engine version, rope, geometry), so an upgrade costs one re-seed,
-never a stale read. Facts beyond `max_chars` keep riding the tier-3 block: a small budget costs
-standing status, never knowledge. Every failure path leaves the request completely normal - the
+filename's tail and the model plus port is its head (`MEM-CRG-<pin>-<sha8>.bin`, one per standing
+set per engine, the rest GC'd per prefix), so two models sharing one vault keep two warm files and
+a swap restores instead of re-seeding (the owner's NVMe-wear law, 2026-12-06: measured on this box,
+one standing cart is 773,271,240 bytes - 773 MB per swap was the cost of one shared name); the
+engine validates the pin inside the file (model, engine version, rope, geometry), so an upgrade
+costs one re-seed, never a stale read. Facts beyond `max_chars` keep riding the tier-3 block: a
+small budget costs standing status, never knowledge. Every failure path leaves the request completely normal - the
 cartridge adds speed and never risk. `GET /memory` grows a `cartridges` view (shelves, facts,
 left-for-block, file, bytes, state); `POST {"op": "cartridge"}` re-seeds now, 400 when off.
 

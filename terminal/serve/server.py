@@ -5391,6 +5391,8 @@ class Service:
         self.keep_awake = None                        # #1727 (opt-in): serve.keepawake.KeepAwake, the config's "prevent_sleep"
         self.fifo = threading.Lock()
         self.slot_save_path = None                    # --slot-save-path: /slots/0?action=save|restore (off when None)
+        self.bound_port = None                        # the port serve() bound (set at the bind, 2026-12-06;
+                                                      # part of the standing cart's name: model + server)
         self.slot_retain = 0                          # slot_retain N: a save prunes to the N newest (0 = keep all)
         self.memory = None                            # memory-core fork: serve/memory.py store (off unless configured)
         self.cartridges = None                        # memory-core M3b: tier-2 standing cartridge (off unless configured)
@@ -8545,8 +8547,24 @@ class Cartridges:
         self.text, self.n_facts, self.n_left = "", 0, 0
         self.standing, self.soul_chars = "", 0            # the seeded prefix: soul + facts, one string
         self.file, self.applied, self.bytes = None, None, 0
+        self.content_hash = ""                            # the standing bytes' own sha8, the name's tail
         self.state = "pending"
         self.lock = threading.Lock()
+
+    def pin_key(self) -> str:
+        """Which model and server this cart's bytes were seeded FOR, as a filename-safe slug.
+
+        The engine validates the pin INSIDE the file (model fingerprint, engine version, rope
+        config, geometry) and refuses a foreign one - law 3 above. The name key is what lets each
+        pin keep its OWN file in a shared vault, so a model swap RESTORES its cart from disk
+        instead of re-seeding over a single shared name: one 773 MB write per (model, port) per
+        content change, not one per boot (the owner's NVMe-wear law, 2026-12-06 - the same
+        question that bore `facts: false` on 2026-10-24). The key is read in build(), on the
+        request path, because `bound_port` only exists after serve() binds (13609); caching it in
+        __init__ would key every cart to port 0."""
+        model = re.sub(r"[^A-Za-z0-9._-]+", "-", str(getattr(self.svc, "model", "") or "model"))
+        model = model.strip("-.")[:24].strip("-.")
+        return f"{model}-{int(getattr(self.svc, "bound_port", 0) or 0)}"
 
     def build(self):
         # Two modes (owner law, 2026-10-24 night - see the facts/files comment in __init__):
@@ -8561,17 +8579,22 @@ class Cartridges:
                                                                                    self.max_chars)
             self.sources = ["soul.md"] if soul else []
             if not self.text:                    # no standing facts: the soul rides separately,
-                self.standing, self.file = "", None     # the pre-cart bytes, exactly
+                self.standing, self.file, self.content_hash = "", None, ""  # the pre-cart bytes, exactly
                 return
         else:
             self.text, names = self.read_files()
             self.sources = (["soul.md"] if soul else []) + names
             self.n_facts, self.n_left = len(self.sources), 0
             if not self.text and not soul:       # nothing to stand: no soul, no readable file
-                self.standing, self.file = "", None
+                self.standing, self.file, self.content_hash = "", None, ""
                 return
         self.standing = soul + "\n\n" + self.text if (soul and self.text) else (soul or self.text)
-        self.file = "MEM-CRG-" + hashlib.sha256(self.standing.encode()).hexdigest()[:8] + ".bin"
+        # The name is TWO hashes: the model+server the bytes were seeded for (pin_key, 2026-12-06),
+        # then the bytes' own sha8. The tail keeps the 2026-10-24 law - a rotation means a hand
+        # moved a source file - and the head is what lets two engines share one vault without
+        # overwriting each other's cart (the NVMe-wear law).
+        self.content_hash = hashlib.sha256(self.standing.encode()).hexdigest()[:8]
+        self.file = f"MEM-CRG-{self.pin_key()}-{self.content_hash}.bin"
 
     def read_files(self):
         """Static-mode text: the configured files joined in order with a blank line between.
@@ -8692,6 +8715,20 @@ class Cartridges:
             except Exception:                                     # noqa: BLE001 - the request reports real load failures
                 return
             path = os.path.join(svc.slot_save_path, self.file)
+            if not os.path.exists(path) and self.content_hash:
+                # The keying migration (2026-12-06): a vault that holds the OLD unkeyed name for
+                # these exact bytes gives it up to the keyed name by rename - a rename moves no
+                # data bytes, so the first boot after the change costs the owning model ZERO
+                # re-seeds, and the engine's own pin check (law 3) still decides whether the
+                # bytes fit this engine. A lost race is noise: the seed below stands.
+                legacy = os.path.join(svc.slot_save_path, f"MEM-CRG-{self.content_hash}.bin")
+                if os.path.exists(legacy):
+                    try:
+                        os.rename(legacy, path)
+                        print(f"[strata] cartridge: adopted {os.path.basename(legacy)} as "
+                              f"{self.file} (rename, no re-seed)", flush=True)
+                    except OSError:
+                        pass
             if os.path.exists(path):
                 code, r = svc.slot_action("0", "restore", self.file)
                 if code == 200:
@@ -8737,11 +8774,15 @@ class Cartridges:
         self.gc()
 
     def gc(self):
-        """One cartridge file per content hash; yesterday's standing set is dead weight once the
-        text moved - the store, not the file, is the archive (pin-rotation re-seeds from it)."""
+        """One cartridge file per (pin, content hash); yesterday's standing set is dead weight once
+        the text moved - the store, not the file, is the archive (pin-rotation re-seeds from it).
+        The sweep is scoped to THIS pin's prefix (2026-12-06): a second engine serving a second
+        model from the same vault keeps its own warm cart on disk, and each model swap restores
+        its file instead of paying a 773 MB re-seed."""
+        prefix = f"MEM-CRG-{self.pin_key()}-"
         try:
             for f in sorted(os.listdir(self.svc.slot_save_path)):
-                if f.startswith("MEM-CRG-") and f.endswith(".bin") and f != self.applied:
+                if f.startswith(prefix) and f.endswith(".bin") and f != self.applied:
                     os.remove(os.path.join(self.svc.slot_save_path, f))
         except OSError:
             pass
@@ -8829,6 +8870,10 @@ class Cartridges:
         return {"shelves": self.prefixes, "max_chars": self.max_chars, "facts": self.n_facts,
                 "left_for_block": self.n_left, "file": self.applied, "bytes": self.bytes,
                 "state": self.state, "soul_chars": self.soul_chars, "files": files,
+                # WHICH ENGINE the applied bytes were seeded for (2026-12-06): the vault is shared,
+                # so the page says what stands HERE rather than leaving the keyed filename to
+                # decode. Read live from the same fields pin_key() hashes.
+                "pin": self.pin_key(),
                 # the vault is LISTED to 24 (newest first); the page says "24 of N" rather than
                 # letting a venue day's shelf read like its whole contents (audit 2026-11-07)
                 "files_total": len(files) if not files else self.vault_total,
@@ -12407,6 +12452,12 @@ def serve(svc: Service, host="127.0.0.1", port=8005) -> ThreadingHTTPServer:
     svc.start_telemetry()
     httpd = Server((host, port), make_handler(svc))
     httpd.svc = svc
+    # The port the OS actually assigned (--port 0) is part of the cartridge's name (2026-12-06: the
+    # standing file is keyed to model + server, so two engines sharing one vault each restore their
+    # own cart instead of overwriting one 773 MB file per boot). Setting it HERE - at the bind, not
+    # only in main() after serve() returns - is what lets anything that calls serve() (the test
+    # harness, a future embedder) see the same pin the cart's name carries.
+    svc.bound_port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd
 
@@ -13408,7 +13459,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             _url = _rr if _rr.startswith("http") else None
             svc.memory.rerank_ask = ask_url(
                 (lambda _u=_url: _u
-                 or f"http://127.0.0.1:{getattr(svc, 'bound_port', 8000)}"
+                 or f"http://127.0.0.1:{int(getattr(svc, 'bound_port', 0) or 8000)}"
                     "/v1/chat/completions"),
                 model=str(mcfg.get("rerank_model") or ""),
                 max_tokens=int(mcfg.get("rerank_max_tokens") or 60),
