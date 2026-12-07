@@ -330,10 +330,10 @@ top-k per verify row, where vLLM's `index_share_for_mtp_iteration` reuses the an
 need serial windows (`--batch-groups 1`), where a draft-carrying window holds 8 rows: at 16 slots every row is a
 slot's token, so nothing is left to draft with - the reason `--batch-mtp` reads the same there.
 
-## 14. The eight GGUF quants and the n-gram table you pick (owner, 2026-12-04)
+## 14. The nine GGUF quants and the n-gram table you pick (owner, 2026-12-04)
 
 `strata launch --family qwen4-35b-a3b` offers three `.strata` builds (Compact, Balanced, Ultra, Strata's own
-quantization on `strata-q4-lite`) and eight GGUF quants on `strata`, all through the same install flow: the experts
+quantization on `strata-q4-lite`) and nine GGUF quants on `strata`, all through the same install flow: the experts
 shard, one n-gram table, the picture reader, and a trunk view plus pack prepared at install.
 
 | quant | who publishes it | experts shard | ships with this table | the card that holds the trunk |
@@ -345,6 +345,7 @@ shard, one n-gram table, the picture reader, and a trunk view plus pack prepared
 | UD-Q3_K_XL | SC117 (abliterated) | 19.4 GB | IQ4_NL | 18 GB |
 | UD-Q4_K_M | SC117 (abliterated) | 23.7 GB | IQ4_NL | 22 GB |
 | UD-Q5_K_XL | SC117 (abliterated) | 27.8 GB | Q5_1 | 26 GB |
+| UD-Q6_K_XL | Unsloth | 30.5 GB | Q8_0 | 48 GB |
 | UD-Q8_K_XL | SC117 (abliterated) | 40.5 GB | Q8_0 | 38 GB |
 
 SC117's files are a tensor transplant of the abliterated model onto Unsloth's quants (Unsloth's imatrix, Apache 2.0,
