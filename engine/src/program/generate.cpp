@@ -10338,7 +10338,12 @@ int main(int argc, char** argv) {
         const auto& lay = strata::kernels::cpu::expert_layout();
         const int asked = o.expert_cache;
         const uint64_t budget = (uint64_t) asked * nibble_max_slot_bytes();
-        size_t free_room = free_b > ((size_t) o.vram_reserve_mib << 20) ? free_b - ((size_t) o.vram_reserve_mib << 20) : 0;
+        // The same keep-back the shared-cache sizing uses: the reserve plus what the load allocates after
+        // the cache (the draft head, the prompt path's own buffers).  Leaving those out spends the room
+        // they need and makes the post-write check below shrink a pool that was sized to fit.
+        const size_t keep_b = ((size_t) o.vram_reserve_mib << 20) + (size_t) pipe_first +
+                              (auto_cache && post_cache_extra_b > 0 ? (size_t) post_cache_extra_b : 0);
+        size_t free_room = free_b > keep_b ? free_b - keep_b : 0;
         const uint64_t cap = std::min<uint64_t>(budget, (uint64_t) free_room);
         uint64_t sum = 0;
         for (int64_t l = 0; l < g.n_layers; ++l)
@@ -10501,9 +10506,11 @@ int main(int argc, char** argv) {
         auto shrink_to = [&](int64_t keep_bytes) -> bool {
             if (keep_bytes <= 0) { o.expert_cache = 0; sized_slots.clear(); return false; }
             if (per_layer_bytes > 0) {
-                // Cutting the list short would put one layer's blob in the next layer's range.
-                const auto& lay = strata::kernels::cpu::expert_layout();
-                int64_t q = keep_bytes / (int64_t) per_layer_bytes;
+                // Cutting the list short would put one layer's blob in the next layer's range.  `per_layer_bytes`
+                // is the whole pool (all layers), so scale the current per-layer quota by keep/pool: keeping
+                // keep/pool as the quota itself is a fraction (0.96 here) and truncated to 0, wiping the cache.
+                const int64_t quota_now = (int64_t) (sized_slots.size() / (size_t) g.n_layers);
+                int64_t q = (int64_t) ((keep_bytes * quota_now) / (int64_t) per_layer_bytes);
                 if (q > g.n_expert) q = g.n_expert;
                 sized_slots.clear();
                 if (q <= 0) { o.expert_cache = 0; return false; }
