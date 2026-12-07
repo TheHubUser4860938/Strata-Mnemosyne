@@ -147,6 +147,18 @@ HIGH_EFFORT = EFFORT_TEXT["xhigh"]
 LOW_EFFORT = EFFORT_TEXT["low"]
 
 
+#: (high-effort sentence, low-effort replacement) pairs that #728's recovery splices into the first system
+#: message.  The first pair is the Flash-Next template's sentence; the Qwen4 pairs are what this box's
+#: Qwen4-35B-A3B chat_template.jinja writes verbatim ('Reasoning effort is set to ' + effort + '.', effort
+#: one of xhigh/high/low/off).  #8215: matching only the Flash-Next sentence made recovery a silent no-op on
+#: Qwen4 — its looping reasoning ran to the budget with nothing lowered.
+EFFORT_REPLACEMENTS = (
+    (HIGH_EFFORT, LOW_EFFORT),
+    ("Reasoning effort is set to xhigh.", "Reasoning effort is set to low."),
+    ("Reasoning effort is set to high.", "Reasoning effort is set to low."),
+)
+
+
 LOOP_CHECK_EVERY = 512           # output tokens between two looks at the reasoning (at a clean parser boundary)
 
 
@@ -190,20 +202,22 @@ def reasoning_repeat_coverage(text):
 
 
 def focused_recovery_prompt(tok, ids, generated):
-    """The prompt's ids with the xhigh effort sentence of the first system message replaced by the low one, then
-    every token generated so far.  A splice of token ids: the prompt is never decoded and encoded again, so a literal
-    `</think>` or vision marker in it (#537, #554) stays what it was.  None when the sentence is not there as whole
-    tokens in the first system message (a user's text never counts).  No answer or end-of-thinking is inserted."""
+    """The prompt's ids with the first system message's known high-effort sentence replaced by the low one
+    (EFFORT_REPLACEMENTS: the Flash-Next and Qwen4 template forms, #8215), then every token generated so far.
+    A splice of token ids: the prompt is never decoded and encoded again, so a literal `</think>` or vision
+    marker in it (#537, #554) stays what it was.  None when no known effort sentence is there as whole tokens
+    in the first system message (a user's text never counts).  No answer or end-of-thinking is inserted."""
     end = tok.encode(IM_END, parse_special=True)
     if len(end) != 1 or end[0] not in ids:
         return None
     head = ids[:ids.index(end[0])]
     if not tok.decode(head).startswith("<|im_start|>system\n"):
         return None
-    old, new = tok.encode(HIGH_EFFORT, parse_special=False), tok.encode(LOW_EFFORT, parse_special=False)
-    for i in range(len(head) - len(old) + 1):
-        if head[i:i + len(old)] == old:
-            return ids[:i] + new + ids[i + len(old):] + list(generated)
+    for old_text, new_text in EFFORT_REPLACEMENTS:
+        old, new = tok.encode(old_text, parse_special=False), tok.encode(new_text, parse_special=False)
+        for i in range(len(head) - len(old) + 1):
+            if head[i:i + len(old)] == old:
+                return ids[:i] + new + ids[i + len(old):] + list(generated)
     return None
 
 

@@ -1,4 +1,6 @@
 """CPU-only regression for opt-in reasoning recovery: python -m unittest serve.test_reasoning_loop_recovery."""
+import contextlib
+import io
 import threading
 import unittest
 from serve.server import (Service, ByteTokenizer, MockEngine, HIGH_EFFORT,
@@ -46,6 +48,45 @@ class ReasoningLoopRecovery(unittest.TestCase):
     def test_user_instruction_is_never_rewritten(self):
         ids = self.tok.encode('<|im_start|>user\n' + HIGH_EFFORT, parse_special=True)
         self.assertIsNone(focused_recovery_prompt(self.tok, ids, []))
+
+    def test_qwen4_effort_sentences_are_lowered(self):
+        """#8215: the Qwen4 chat_template.jinja writes 'Reasoning effort is set to <effort>.' verbatim —
+        recovery must recognize both its high forms and splice the low one in their place."""
+        for high in ("Reasoning effort is set to high.", "Reasoning effort is set to xhigh."):
+            with self.subTest(high=high):
+                ids = self.tok.encode('<|im_start|>system\n' + high +
+                    '<|im_end|>\n<|im_start|>user\nSolve this unchanged task<|im_end|>\n'
+                    '<|im_start|>assistant\n<think>\n', parse_special=True)
+                generated = self.tok.encode('checking the steps', parse_special=False)
+                prompt = focused_recovery_prompt(self.tok, ids, generated)
+                self.assertIsNotNone(prompt)
+                decoded = self.tok.decode(prompt)
+                self.assertIn('Reasoning effort is set to low.', decoded)
+                self.assertNotIn(high, decoded)
+                self.assertIn('Solve this unchanged task', decoded)
+                self.assertEqual(prompt[-len(generated):], generated)
+
+    def test_a_qwen4_prompt_already_at_low_has_nothing_to_lower(self):
+        ids = self.tok.encode('<|im_start|>system\nReasoning effort is set to low.'
+            '<|im_end|>\n<|im_start|>user\nSolve this unchanged task<|im_end|>\n'
+            '<|im_start|>assistant\n<think>\n', parse_special=True)
+        self.assertIsNone(focused_recovery_prompt(self.tok, ids, []))
+
+    def test_a_loop_with_no_known_sentence_logs_once_and_runs_on(self):
+        """#8215: a template whose system message holds no known effort sentence must not resume silently —
+        the reply runs to its end and the skip is said exactly once."""
+        ids = self.tok.encode('<|im_start|>system\nYou are helpful.<|im_end|>\n'
+            '<|im_start|>user\nSolve this unchanged task<|im_end|>\n'
+            '<|im_start|>assistant\n<think>\n', parse_special=True)
+        engine = RecordingEngine(self.tok, [self.loop * 3])
+        service = Service(engine, self.tok, None)
+        service.answer_room = False
+        service.reasoning_loop_recovery = "recover"
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            list(service.run(ids, True, [], 6000, {}, threading.Event()))
+        self.assertEqual(len(engine.calls), 1)               # no resume: nothing to lower
+        self.assertEqual(buf.getvalue().count("recovery skipped"), 1)
 
     def test_preserves_task_and_exact_generated_tokens(self):
         generated = self.tok.encode('中文 partially checked code', parse_special=False)
