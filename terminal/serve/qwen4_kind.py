@@ -19,7 +19,7 @@ from pathlib import Path
 ARCH = "qwen4exp_q4_lite"
 REFERENCE = "component:strata-q4-lite"
 #: run config keys this module turns into flags: removed from the config the generic start sees
-CONFIG_KEYS = ("qwen4_mtp", "qwen4_mtp_mode", "qwen4_loop")
+CONFIG_KEYS = ("qwen4_mtp", "qwen4_mtp_mode", "qwen4_loop", "qwen4_loop_mtp")
 SPLIT_MARK = "_qwen4_split"           # set on the copy the generic path gets, so it is not unpacked twice
 _PROBES: dict = {}
 
@@ -111,6 +111,16 @@ def draft_layer_off(cfg: dict) -> bool:
     return draft_layer.is_off(cfg) or str((cfg or {}).get(qwen4_family.MTP_MODE_KEY) or "").lower() == "off"
 
 
+def keep_mtp_with_loop(cfg: dict) -> bool:
+    """Opt-in (the owner's call, 2026-12-05): run the draft layer ALONGSIDE the Loop.  The default drop stays
+    byte-identical — Q4-LOOP has not run the MTP drafter together with --loop-adapter on this engine — so
+    `"qwen4_loop_mtp": true` is the test harness for that unqualified pair.  Unmeasured: acceptance under the
+    Loop is unknown; the verify window still decides every emitted token, so a bad combination costs speed,
+    never correctness."""
+    v = (cfg or {}).get("qwen4_loop_mtp")
+    return v is True or str(v).lower() in ("1", "on", "true", "yes")
+
+
 def mmproj_gone(cfg: dict) -> bool:
     """The run config's picture file (the "vision" section's mmproj) is named but not on the disk."""
     section = (cfg or {}).get("vision")
@@ -173,7 +183,8 @@ def extra_args(cfg: dict, base_args: list, exe: str | None = None, *, announce: 
             print(f"[strata] Qwen4-35B-A3B: {qwen4_family.STRATA_COMING_NOTE}", flush=True)
         mtp = None
     loop_file = cfg.get(qwen4_family.LOOP_CONFIG_KEY)
-    if qwen4_family.loop_drops_mtp(build, be, loop_file and Path(str(loop_file)).is_file() and loop_file):       # the GGUF build's Loop is on: no --mtp (Q4-LOOP has not run the drafter with the Loop on this engine yet)
+    if qwen4_family.loop_drops_mtp(build, be, loop_file and Path(str(loop_file)).is_file() and loop_file) \
+            and not keep_mtp_with_loop(cfg):       # the GGUF build's Loop is on: no --mtp (Q4-LOOP has not run the drafter with the Loop on this engine yet) — except the "qwen4_loop_mtp" opt-in, which runs the unqualified pair on purpose
         had = "--mtp" in args or bool(mtp)
         args = _without(args, ("--mtp", "--spec", "--spec-min-p")) + qwen4_family.GGUF_PLAIN_SPEC
         mtp = None

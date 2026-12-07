@@ -48,7 +48,7 @@ class Which(unittest.TestCase):
 
     def test_the_family_module_and_serve_agree(self):
         self.assertEqual((K.ARCH, K.REFERENCE), (F.ARCH, "component:" + F.COMPONENT))
-        self.assertEqual(set(K.CONFIG_KEYS), {F.MTP_CONFIG_KEY, F.MTP_MODE_KEY, F.LOOP_CONFIG_KEY})
+        self.assertEqual(set(K.CONFIG_KEYS), {F.MTP_CONFIG_KEY, F.MTP_MODE_KEY, F.LOOP_CONFIG_KEY, "qwen4_loop_mtp"})
 
 
 class Sidecars(unittest.TestCase):
@@ -145,6 +145,24 @@ class Sidecars(unittest.TestCase):
         with mock.patch.dict(F.LOOP_READY, {("gguf", "hip"): False}), with_info({"arch": "x", "images": "1"}):      # coming (hip): Loop is stripped and MTP is not touched
             hip = server.engine_args({**both, "backend": "hip"}, EXE, announce=False)
         self.assertNotIn("--loop-adapter", hip)
+
+    @mock.patch.dict(F.LOOP_READY, ALL_READY)
+    def test_qwen4_loop_mtp_keeps_the_draft_layer_alongside_the_loop(self):
+        # the owner's opt-in (2026-12-05): the unqualified Loop+MTP pair runs on purpose, and says nothing about a drop
+        both = self.cfg(args=[*GGUF["args"], "--mtp", str(self.mtp), "--spec", "3", "--spec-min-p", "0.5"],
+                        **{F.MTP_CONFIG_KEY: str(self.mtp), F.LOOP_CONFIG_KEY: str(self.loop), "qwen4_loop_mtp": True})
+        with with_info({"arch": "x", "images": "1"}), mock.patch("builtins.print") as pr:
+            args = server.engine_args(both, EXE, announce=True)
+        i = args.index("--mtp")
+        self.assertEqual(args[i:i + 6], ["--mtp", str(self.mtp), "--spec", "3", "--spec-min-p", "0.5"])
+        self.assertEqual(args.count("--loop-adapter"), 1)
+        self.assertEqual(args.count("--loop-passes"), 1)
+        self.assertEqual(args.count("--spec"), 1)
+        self.assertEqual(sum(F.LOOP_MTP_NOTE in str(c) for c in pr.call_args_list), 0)
+        # without the opt-in key the default drop is unchanged (the test above), and a false opt-in drops too
+        with with_info({"arch": "x", "images": "1"}):
+            off = server.engine_args({**both, "qwen4_loop_mtp": False}, EXE, announce=False)
+        self.assertNotIn("--mtp", off)
 
     @mock.patch.dict(F.LOOP_READY, ALL_READY)
     def test_no_engine_argv_ever_has_loop_direct_t1_through_the_real_engine_args_path(self):
