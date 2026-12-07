@@ -30,7 +30,7 @@ MISSING_MTP_NOTE = "the draft layer is not complete on this computer (a file is 
 MAC_NO_DRAFT_NOTE = "Drafting is not available for this build on a Mac yet; the model runs without it."
 MISSING_MMPROJ_NOTE = "the picture reader's file is missing, so the model runs without picture reading; turn Read pictures on to download it again"
 MISSING_REQUIRED_NOTE = "a prepared file ({}) is missing: the model cannot start until it is prepared again (Load the model from the Models page, or run `strata install --model <build>`)"
-LOOP_OFF_NOTE = ("Loop (2 steps) is off for this run config: its model is none of the Qwen4-35B-A3B builds (its model_name and its model file name no build), so the Loop flags are left out. "
+LOOP_OFF_NOTE = ("Loop (3 steps) is off for this run config: its model is none of the Qwen4-35B-A3B builds (its model_name and its model file name no build), so the Loop flags are left out. "
                  "Keep the model_name as qwen4-35b-a3b-<build>, or the model file name setup made")
 NO_MTP_NOTE = "Qwen4-35B-A3B: this engine does not take the MTP sidecar (mtp=0 in its --info --kv line), so it starts without it"
 

@@ -58,9 +58,9 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const selectedFamily = families.find(f => f.family === family || f.sizes.some(size => size.sourceFamily === family)) ?? families[0], selectedSize = selectedFamily?.sizes.find(s => s.id === size) ?? selectedFamily?.sizes[0];
     const isHy4Selected = isNativeStrataFamily(selectedFamily?.family);        // Hy4-Flash, Inkling-2-Mini or Ling-3.2-Air: a native program, none of the Flash-Next options
     const isLingSelected = selectedFamily?.family === LING_FAMILY, ling = isLingSelected ? selectedSize?.ling32 ?? null : null;
-    const isQ4Selected = selectedFamily?.family === QWEN4_FAMILY, q4 = isQ4Selected ? selectedSize?.qwen4 ?? null : null, q4Own = isQ4Selected && !selectedSize?.custom, q4LoopReady = q4Own && qwen4LoopReady(selectedSize?.model, q4?.backend), q4Kv = isQ4Selected ? qwen4KvPick(selectedSize?.model, q4?.backend, kv, q4?.kv_choices, q4?.kv) : kv;        // Qwen4-35B-A3B: Loop (2 steps) is for Strata's own quantization only
+    const isQ4Selected = selectedFamily?.family === QWEN4_FAMILY, q4 = isQ4Selected ? selectedSize?.qwen4 ?? null : null, q4Own = isQ4Selected && !selectedSize?.custom, q4LoopReady = q4Own && qwen4LoopReady(selectedSize?.model, q4?.backend), q4Kv = isQ4Selected ? qwen4KvPick(selectedSize?.model, q4?.backend, kv, q4?.kv_choices, q4?.kv) : kv;        // Qwen4-35B-A3B: Loop (3 steps) is for Strata's own quantization only
     const q4NoEngine = !!q4 && q4.engine_exists === false;
-    // Drafting for Qwen4 and Ling: their draft layer (MTP). Qwen4: off while the engine has none for this build, or while Loop (2 steps) is on (qwen4_family.loop_drops_mtp: a Mac tier keeps it)
+    // Drafting for Qwen4 and Ling: their draft layer (MTP). Qwen4: off while the engine has none for this build, or while Loop (3 steps) is on (qwen4_family.loop_drops_mtp: a Mac tier keeps it)
     const q4MtpReady = !!q4 && qwen4MtpReady(selectedSize?.model, undefined, q4.backend), q4MtpPaused = q4MtpReady && q4Own && q4LoopReady && q4Loop === 'on' && (isQwen4GgufBuild(selectedSize?.model) || q4?.backend !== 'metal');
     const draftLayerShown = (!!q4 && q4.engine_exists !== false) || (!!ling && ling.engine_exists !== false && !ling.mac), draftLayerLocked = !!q4 && (!q4MtpReady || q4MtpPaused);
     const draftLayerValue = !!q4 && draftLayerLocked ? 'off' : lingMtp, draftLayerWords: Record<string, string> = { auto: 'Auto (recommended)', on: 'MTP', off: 'Off' };
@@ -386,9 +386,9 @@ export function NativeProgress({ job, label }: {
         {error ? <ErrorNotice message={error}/> : null}
     </section>;
 }
-/** Qwen Qwen4-35B-A3B on the Models page: the one choice no other model has, Loop (2 steps), with an info icon after its label.  Nothing else is written under the model (no memory plan, fit or format notes);
+/** Qwen Qwen4-35B-A3B on the Models page: the one choice no other model has, Loop (3 steps), with an info icon after its label.  Nothing else is written under the model (no memory plan, fit or format notes);
  *  the draft layer is the Drafting dropdown above.  Loop is offered for Strata's own quantization only and is off unless chosen. */
-export const LOOP_INFO = "Looped transformer loops over each word twice. Performance will be slower but the quality of response will be higher with much less thinking.";
+export const LOOP_INFO = "Looped transformer loops over each word three times. Performance will be slower but the quality of response will be higher with much less thinking.";
 function LoopInfo() {
     const [anchor, setAnchor] = useState<HTMLElement | null>(null);
     const close = () => setAnchor(null);
@@ -398,6 +398,6 @@ function LoopInfo() {
     </>;
 }
 function Qwen4Plan({ selectedModel, q4, loop, onLoop, loopOffered, disabled }: { q4: NonNullable<CatalogVersion['qwen4']>; loop: string; onLoop: (v: string) => void; loopOffered: boolean; selectedModel?: string; disabled: boolean }) {
-    const loopReady = qwen4LoopReady(selectedModel, q4.backend);        // Loop (2 steps) per build and backend: qwen4_family.LOOP_READY, mirrored in lib/qwen4.ts
-    return loopOffered && q4.engine_exists !== false ? <div className="native-qwen4-plan"><div className="native-choice__row"><div className="native-choice__col"><span className="native-choice__label">{tr("Loop (2 steps)")}<LoopInfo/></span><Select ariaLabel={tr("Loop (2 steps)")} value={loopReady ? loop : 'off'} disabled={disabled || !loopReady} options={[{ value: 'off', label: tr("Off") }, { value: 'on', label: tr("On") }]} onChange={v => onLoop(String(v))}/></div></div></div> : null;
+    const loopReady = qwen4LoopReady(selectedModel, q4.backend);        // Loop (3 steps) per build and backend: qwen4_family.LOOP_READY, mirrored in lib/qwen4.ts
+    return loopOffered && q4.engine_exists !== false ? <div className="native-qwen4-plan"><div className="native-choice__row"><div className="native-choice__col"><span className="native-choice__label">{tr("Loop (3 steps)")}<LoopInfo/></span><Select ariaLabel={tr("Loop (3 steps)")} value={loopReady ? loop : 'off'} disabled={disabled || !loopReady} options={[{ value: 'off', label: tr("Off") }, { value: 'on', label: tr("On") }]} onChange={v => onLoop(String(v))}/></div></div></div> : null;
 }

@@ -1,4 +1,4 @@
-// 0.2.26 Qwen4-35B-A3B in the app: the strings of its Models-page panel (memory plan, platform notes, draft layer, Loop (2 steps)), its settings fields (Effort by default, Draft layer,
+// 0.2.26 Qwen4-35B-A3B in the app: the strings of its Models-page panel (memory plan, platform notes, draft layer, Loop (3 steps)), its settings fields (Effort by default, Draft layer,
 // Loop) and the X-High effort level, in the gtui-<lang>.json family (idempotent: a key already there is kept). node scripts/add-qwen4-strings.mjs
 // No speed figure is in any of them.
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -19,18 +19,18 @@ const add = {
     q410: 'The draft layer file (0.4 GB) is downloaded once, then the model loads with it.',
     q411: 'Auto: the draft layer is used only where it speeds answers up on this PC; the engine checks when it starts. The file is 0.4 GB.',
     q412: 'The draft layer guesses several words ahead to answer faster. It is a 0.4 GB file.',
-    q413: 'Loop (2 steps)',
-    q414: 'Loop (2 steps): thinks each word twice. Slower, a bit more accurate. It has no effect while Effort is Off.',
-    q415: 'Loop (2 steps): thinks each word twice. Slower, a bit more accurate. Its 147 MB file is downloaded once, then the model loads with it. It has no effect while Effort is Off.',
-    q416: 'Loop (2 steps): thinks each word twice. Slower, a bit more accurate. Off by default. Needs a 147 MB file that the Download step fetches when Loop is on. It has no effect while Effort is Off.',
+    q413: 'Loop (3 steps)',
+    q414: 'Loop (3 steps): thinks each word twice. Slower, a bit more accurate. It has no effect while Effort is Off.',
+    q415: 'Loop (3 steps): thinks each word twice. Slower, a bit more accurate. Its 147 MB file is downloaded once, then the model loads with it. It has no effect while Effort is Off.',
+    q416: 'Loop (3 steps): thinks each word twice. Slower, a bit more accurate. Off by default. Needs a 147 MB file that the Download step fetches when Loop is on. It has no effect while Effort is Off.',
     q417: 'Effort by default',
     q418: 'How hard Qwen4-35B-A3B thinks when a request says nothing (the Reasoning menu of a chat does). Off answers straight away; Low, High and X-High think first, longer each step: slower, better on hard questions.',
     q419: 'X-High',
     q420: 'Auto: the engine loads the MTP draft layer only where it speeds answers up on this PC (it checks when it starts). On forces it, Off never loads it. The file is 0.4 GB.',
     q421: 'Ultra',
     q422: 'Unsloth’s GGUF build, supported by the community. Setup prepares it for the engine, which takes a few minutes.',
-    q423: 'Loop (2 steps) - coming soon',
-    q424: 'Coming soon: Loop (2 steps) needs engine support that is not in this release yet. It stays off for now.',
+    q423: 'Loop (3 steps) - coming soon',
+    q424: 'Coming soon: Loop (3 steps) needs engine support that is not in this release yet. It stays off for now.',
   },
   de: {
     q401: 'Speicherplan: Das ganze Modell passt in den Grafikspeicher; die PLE-Tabelle ({0}) liegt im RAM.',

@@ -168,7 +168,7 @@ def add_parsers(sp: argparse._SubParsersAction) -> list[argparse.ArgumentParser]
                    help="Qwen4-35B-A3B only: how hard it thinks before it answers. high is the default; low and xhigh think less and more, all show the thinking as reasoning_content; off answers at once. "
                         "--thinking on means high, --thinking off means off. A request can still ask for another level (reasoning_effort)")
     g.add_argument("--loop", type=_choice("a Loop setting", S.LOOP_MODES), metavar="on|off",
-                   help="Qwen4-35B-A3B only, Strata's own builds: Loop (2 steps). " + qwen4_family.LOOP_WORDS.replace("%", "%%"))
+                   help="Qwen4-35B-A3B only, Strata's own builds: Loop (3 steps). " + qwen4_family.LOOP_WORDS.replace("%", "%%"))
     g.add_argument("--ple", type=_choice("a PLE table", S.PLE_MODES), metavar="q4|q8|iq4_nl|q5_1|q8_0|bf16",
                    help="Qwen4-35B-A3B only: the n-gram table the model reads beside its weights. The .strata builds (Compact, Balanced, Ultra) take q4 (11.5 GB, the default) or q8 (21.8 GB, chosen "
                         "by itself when the RAM holds it). The GGUF quants (UD-Q4_K_XL, the UD-IQ*/UD-*_K_* sizes, SC117's abliterated ones) take a table from Unsloth's engram folder: iq4_nl (11.5 GB, "

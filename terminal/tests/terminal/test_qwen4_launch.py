@@ -424,7 +424,7 @@ class GgufBuild(unittest.TestCase):
 
 
 class Quants(unittest.TestCase):
-    """The three Unsloth GGUF quants (UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS) in `strata launch`: one flow, and the TUI offers the same Loop (2 steps) and 512K / 1M context as the app's table for the
+    """The three Unsloth GGUF quants (UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS) in `strata launch`: one flow, and the TUI offers the same Loop (3 steps) and 512K / 1M context as the app's table for the
     .strata builds AND the GGUF builds (the app's side is app/host/tests/qwen4-family.test.mjs)."""
     ALL = ("Compact", "Balanced", "Ultra") + F.GGUF_BUILDS
     CARD = [{"vendor": "nvidia", "arch": 89, "vram_gb": 24}]
@@ -449,7 +449,7 @@ class Quants(unittest.TestCase):
                 out = S.check_qwen4(S.LaunchSettings(family=FAM, model=b, loop="on", context=1048576), vram_gb=48, ram_gb=128, vendor=backend_vendor, unified=backend_vendor == "apple",
                                     cards=[{"vendor": backend_vendor, "arch": 89, "vram_gb": 48}])
                 texts = [n.text for n in out]
-                self.assertIn(F.LOOP_HELP, texts, (b, backend_vendor))                       # Loop (2 steps) is offered, not "coming soon"
+                self.assertIn(F.LOOP_HELP, texts, (b, backend_vendor))                       # Loop (3 steps) is offered, not "coming soon"
                 self.assertFalse(any("coming" in t.lower() and "Loop" in t for t in texts), (b, backend_vendor, texts))
                 self.assertTrue(F.loop_ready(b, "metal" if backend_vendor == "apple" else "cuda"), b)
             self.assertFalse(any(n.level == "error" for n in out), b)
@@ -647,7 +647,7 @@ class Unchanged(unittest.TestCase):
 
 
 class LoopComing(unittest.TestCase):
-    """Loop (2 steps) is shown as coming until qwen4_family.LOOP_READY says the engine supports it for the model's source (strata | gguf) and the backend (cuda | hip | metal)."""
+    """Loop (3 steps) is shown as coming until qwen4_family.LOOP_READY says the engine supports it for the model's source (strata | gguf) and the backend (cuda | hip | metal)."""
 
     GGUF_CUDA = {(s, b): (s, b) == ("gguf", "cuda") for s in ("strata", "gguf") for b in ("cuda", "hip", "metal")}   # the whole table, only gguf/cuda ready
 

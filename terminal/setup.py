@@ -12661,7 +12661,7 @@ def qwen4_effort(a) -> str:
 
 
 def qwen4_loop_wanted(a, build=None, backend=None) -> bool:
-    """Loop (2 steps: the model runs each word twice): `--loop on|off`, off unless asked (qwen4_family.DEFAULT_LOOP).  Its file is fetched only when it is on, and it counts only where the engine
+    """Loop (3 steps: the model runs each word three times): `--loop on|off`, off unless asked (qwen4_family.DEFAULT_LOOP).  Its file is fetched only when it is on, and it counts only where the engine
     supports it for this build and backend (qwen4_family.LOOP_READY)."""
     word = getattr(a, "loop", None)
     if word == "on" and not qwen4_family.loop_ready(build, backend):
@@ -12850,7 +12850,7 @@ def install_qwen4_metal(a, family, fam, gpu, port, adopted, *, model, ctx, tag, 
     """Steps 2-7 for a .strata tier (Compact / Balanced / Ultra) on a Mac (Metal): the files from the configured source or the folder, the tier's dense half converted to a qwen4exp GGUF beside the
     .strata (strata_control/qwen4_family.py METAL_*, Q4-METAL's chain), and the run config for the Metal engine `strata` of the component strata-q4-lite (the .strata experts are read in place, so the file
     stays where it is).  The draft layer (MTP) is on by default (`--spec 2 --mtp <rt>`); pictures are on by default too (Vision.strata converted to the mmproj, the "vision" section of the config);
-    Loop (2 steps) is off unless asked (`--loop on`): its file is then fetched and the flags written (the Metal `strata` takes them; the draft layer stays on with it)."""
+    Loop (3 steps) is off unless asked (`--loop on`): its file is then fetched and the flags written (the Metal `strata` takes them; the draft layer stays on with it)."""
     adv = qwen4_fit.advise(None, ram_gib, unified=True, ctx=ctx, build=model, ple=ple_asked, vision=False, mtp=mtp_mode != "off", loop=loop_on, backend="metal", kv=kv)
     ple = ple_asked or adv["ple"]
     say()
@@ -14803,7 +14803,7 @@ def main() -> int:
     ap.add_argument("--thinking", choices=list(ling32_family.THINKING), metavar="on|off",
                     help="Ling-3.2-Air and Qwen4-35B-A3B only: whether it thinks before it answers (default: off; a request can ask the other way). For Qwen4-35B-A3B on = --effort high, off = --effort off")
     ap.add_argument("--loop", choices=("on", "off"), metavar="on|off",
-                    help="Qwen4-35B-A3B only: Loop (2 steps). " + qwen4_family.LOOP_WORDS.replace("%", "%%"))
+                    help="Qwen4-35B-A3B only: Loop (3 steps). " + qwen4_family.LOOP_WORDS.replace("%", "%%"))
     ap.add_argument("--effort", choices=list(qwen4_family.EFFORTS), metavar="off|low|high|xhigh",
                     help="Qwen4-35B-A3B only: how much it thinks before it answers (default: " + qwen4_family.DEFAULT_EFFORT + ", the model's own; a request can ask the other way)")
     ap.add_argument("--ple", type=str.lower, choices=[k.lower() for k in (*qwen4_family.PLE_KINDS, *qwen4_family.GGUF_PLE_KINDS)], metavar="q4|q8|iq4_nl|q5_1|q8_0|bf16",

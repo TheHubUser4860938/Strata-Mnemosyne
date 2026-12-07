@@ -1,4 +1,4 @@
-// The owner's rule for the Models page card of Qwen4-35B-A3B: Conversation context, Drafting and Computer use, plus Loop (2 steps) with its info popover, and no explanatory paragraphs
+// The owner's rule for the Models page card of Qwen4-35B-A3B: Conversation context, Drafting and Computer use, plus Loop (3 steps) with its info popover, and no explanatory paragraphs
 // (no "Memory plan", no fit note, no tier note, no draft-layer sentence).  Q4-UD reported the Memory-plan paragraph again on int-0227 before the hotfix GUI commits (887b5f65ff, 3c38880af4) were merged;
 // this pins the card so it cannot come back: Qwen4Plan renders the Loop select only, and every paragraph the card can show is excluded for Qwen4 (or belongs to another family).
 import test from 'node:test';

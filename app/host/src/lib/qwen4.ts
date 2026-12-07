@@ -4,7 +4,7 @@
  */
 export const QWEN4_FAMILY = 'qwen4-35b-a3b';
 /** THE Loop table (qwen4_family.py LOOP_READY; server/qwen4.mjs mirrors it too; tests/qwen4-family.test.mjs parses the Python dict and pins the three together): is Loop supported for a source of the model ("strata" = the .strata
- *  builds, "gguf" = UD-Q4_K_XL) on a backend of the engine? Keyed 'source/backend'. False = "Loop (2 steps) - coming soon", disabled. */
+ *  builds, "gguf" = UD-Q4_K_XL) on a backend of the engine? Keyed 'source/backend'. False = "Loop (3 steps) - coming soon", disabled. */
 export const QWEN4_LOOP_READY: Readonly<Record<string, boolean>> = Object.freeze({ 'strata/cuda': true, 'strata/hip': true, 'strata/metal': true, 'gguf/cuda': true, 'gguf/hip': false, 'gguf/metal': true });
 /** Does the engine support Loop for this build on this backend (no backend means cuda; an unknown build or backend is false)? */
 export const qwen4LoopReady = (build?: string | null, backend?: string | null, table: Readonly<Record<string, boolean>> = QWEN4_LOOP_READY): boolean => {
@@ -82,7 +82,7 @@ export const QWEN4_EFFORT_MENU = ['Off', 'Low', 'High', 'X-High'];
 export const QWEN4_DEFAULT_EFFORT_MENU = 'High';   // the model's own default (qwen4_family.DEFAULT_EFFORT)
 /** The saved-setting words of the same four levels, as the settings screen shows them (run config key "effort"). */
 export const QWEN4_EFFORT_CHOICES: { value: string; label: string }[] = [{ value: 'off', label: 'Off' }, { value: 'low', label: 'Low' }, { value: 'high', label: 'High' }, { value: 'xhigh', label: 'X-High' }];
-/** Which native-engine setting rows a model shows: the thinking default, the draft layer and the expert skip of Ling (`isLing`), the effort and the draft layer of Qwen4 (`isQwen4`), and Loop (2 steps) only
+/** Which native-engine setting rows a model shows: the thinking default, the draft layer and the expert skip of Ling (`isLing`), the effort and the draft layer of Qwen4 (`isQwen4`), and Loop (3 steps) only
  *  for Qwen4 with Strata's own quantization (`ownQuant4`); every other row is shown to everyone. Every other family sees none of these. */
 export function nativeFieldShown(id: string, who: { isLing: boolean; isQwen4: boolean; ownQuant4: boolean }): boolean {
   if (id === 'thinking' || id === 'ling_mtp' || id === 'ling_skip') return who.isLing;

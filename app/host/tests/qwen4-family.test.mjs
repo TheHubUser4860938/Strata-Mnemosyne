@@ -1,5 +1,5 @@
 // 0.2.26: Qwen Qwen4-35B-A3B in the app, the fourth native `.strata` family (arch qwen4exp_q4_lite, engine component strata-q4-lite): the shared predicate, the host's Load/install rules, the Models rows,
-// the fit rule, the four effort levels, the draft layer choice, Loop (2 steps) and the strings of the panel.
+// the fit rule, the four effort levels, the draft layer choice, Loop (3 steps) and the strings of the panel.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -88,7 +88,7 @@ test('the Python side and the screens agree: builds, fit table, effort levels, L
   assert.equal(/GGUF_BUILD = "([\w-]+)"/.exec(family)[1], QWEN4_GGUF_BUILD, 'the fourth build');
   assert.equal(/GGUF_TITLE = "([^"]+)"/.exec(family)[1], QWEN4_GGUF_TITLE);
   assert.match(family, /LOOP_HELP = LOOP_WORDS\s*$/m, 'the Loop help line is the one sentence of the info popover');
-  assert.equal(/LOOP_WORDS = "([^"]+)"/.exec(family)[1], 'Looped transformer loops over each word twice. Performance will be slower but the quality of response will be higher with much less thinking.');
+  assert.equal(/LOOP_WORDS = "([^"]+)"/.exec(family)[1], 'Looped transformer loops over each word three times. Performance will be slower but the quality of response will be higher with much less thinking.');
   assert.equal(/ARCH = "(\w+)"/.exec(family)[1], QWEN4_ARCH);
   assert.equal(/COMPONENT = "([\w-]+)"/.exec(family)[1], QWEN4_COMPONENT);
   // the rule: Compact for 12 to 16 GB, Balanced for 24 GB, Ultra for 32 GB and more
@@ -226,7 +226,7 @@ test('the Draft layer choice (MTP): off is the switch false, on forces the sidec
   assert.match(src('server/native-control.mjs'), /values\.q4_mtp=qwen4MtpChoice\(config\)/);
 });
 
-test('Loop (2 steps) is off by default and is the key plus the two flags, or neither', () => {
+test('Loop (3 steps) is off by default and is the key plus the two flags, or neither', () => {
   assert.equal(qwen4LoopChoice(q4Cfg), 'off');
   assert.equal(qwen4LoopChoice({}), 'off');
   const on = qwen4WithLoop(q4Cfg, 'on', '/m/Qwen4-35B-A3B-Loop.safetensors', true);       // the engine supports Loop: the switch's on behaviour
@@ -354,7 +354,7 @@ test('Unsloth UD-Q4_K_XL (the default GGUF pick) sits after the three, is never 
   // the Loop popover sentence is in every language (q440), the old Loop descriptions (q414-q416) and every paragraph string of the page are gone
   const dir = join(root, 'src', 'locales');
   const en = JSON.parse(readFileSync(join(dir, 'gtui-en.json'), 'utf8'));
-  assert.equal(en.q440, 'Looped transformer loops over each word twice. Performance will be slower but the quality of response will be higher with much less thinking.');
+  assert.equal(en.q440, 'Looped transformer loops over each word three times. Performance will be slower but the quality of response will be higher with much less thinking.');
   for (const l of ['de', 'fr', 'es', 'ru', 'pt', 'zh', 'ja', 'ko', 'he']) {
     const c = JSON.parse(readFileSync(join(dir, `gtui-${l}.json`), 'utf8'));
     assert.ok(typeof c.q440 === 'string' && c.q440.length > 20 && c.q440 !== en.q440, `${l} q440 is translated`);
@@ -367,7 +367,7 @@ test('Unsloth UD-Q4_K_XL (the default GGUF pick) sits after the three, is never 
   assert.ok(src('server/native-settings.mjs').includes(en.q440), 'the settings hint of Loop is the same sentence');
 });
 
-test('Loop (2 steps) is "coming" per model source and backend: one table, the Python, the server and the screens agree, and on writes nothing where it is not ready', async () => {
+test('Loop (3 steps) is "coming" per model source and backend: one table, the Python, the server and the screens agree, and on writes nothing where it is not ready', async () => {
   const family = py('qwen4_family.py');
   const python = /LOOP_READY = \{([^}]*)\}/.exec(family)[1];
   const table = Object.fromEntries([...python.matchAll(/\("(\w+)", "(\w+)"\):\s*(True|False)/g)].map(m => [`${m[1]}/${m[2]}`, m[3] === 'True']));
@@ -428,7 +428,7 @@ test('Loop (2 steps) is "coming" per model source and backend: one table, the Py
   assert.match(models, /loopReady = qwen4LoopReady\(selectedModel, q4\.backend\)/);
   assert.match(models, /disabled=\{disabled \|\| !loopReady\}/);
   assert.match(models, /<span className="native-choice__label">\{tr\("Loop \(2 steps\)"\)\}<LoopInfo\/><\/span>/, 'the label has the info icon');
-  assert.match(models, /export const LOOP_INFO = "Looped transformer loops over each word twice\. Performance will be slower but the quality of response will be higher with much less thinking\.";/, 'the popover says exactly this');
+  assert.match(models, /export const LOOP_INFO = "Looped transformer loops over each word three times\. Performance will be slower but the quality of response will be higher with much less thinking\.";/, 'the popover says exactly this');
   assert.match(src('src/components/VersionMemoryTooltip.tsx'), /role="tooltip"/);
   assert.match(models, /q4LoopReady && q4Loop !== \(installed\?\.q4Loop \?\? 'off'\)/);
   const settings = src('src/components/NativeSettings.tsx');
@@ -627,8 +627,8 @@ test('the twelve GGUF quants (Unsloth four, SC117 abliterated five, ISTA-DASLab 
     assert.equal(qwen4BuildOfConfig({ args: cfg.args }), b, `${b}: from the trunk view when the name is missing`);
     for (const lib of [{ ready: qwen4LoopReady, src: qwen4LoopSource, mtp: qwen4MtpReady, vision: qwen4VisionReady, kvc: qwen4KvChoices, kvd: qwen4KvDefault }, { ready: screen.qwen4LoopReady, src: null, mtp: screen.qwen4MtpReady, vision: screen.qwen4VisionReady, kvc: screen.qwen4KvChoices, kvd: screen.qwen4KvDefault }]) {
       if (lib.src) assert.equal(lib.src(b), 'gguf', b);
-      assert.equal(lib.ready(b, 'cuda'), true, `${b} Loop (2 steps) on CUDA`);
-      assert.equal(lib.ready(b, 'metal'), true, `${b} Loop (2 steps) on Metal`);
+      assert.equal(lib.ready(b, 'cuda'), true, `${b} Loop (3 steps) on CUDA`);
+      assert.equal(lib.ready(b, 'metal'), true, `${b} Loop (3 steps) on Metal`);
       assert.equal(lib.ready(b, 'hip'), false, `${b} Loop on HIP is coming`);
       assert.equal(lib.mtp(b, undefined, 'cuda'), true, b);
       assert.equal(lib.vision(b, undefined, 'cuda'), true, b);
@@ -637,7 +637,7 @@ test('the twelve GGUF quants (Unsloth four, SC117 abliterated five, ISTA-DASLab 
     }
     assert.equal(qwen4LoopReadyFor(cfg), true, b);
     const on = qwen4WithLoop(cfg, 'on', '/m/Qwen4-35B-A3B-Loop.safetensors', true);
-    assert.deepEqual(on.args.slice(-6), ['--loop-adapter', '/m/Qwen4-35B-A3B-Loop.safetensors', '--loop-passes', '3', '--loop-coda', 'universal'], `${b}: Loop (2 steps) writes the engine's flags`);
+    assert.deepEqual(on.args.slice(-6), ['--loop-adapter', '/m/Qwen4-35B-A3B-Loop.safetensors', '--loop-passes', '3', '--loop-coda', 'universal'], `${b}: Loop (3 steps) writes the engine's flags`);
     assert.deepEqual(qwen4WithLoop(on, 'off', null).args, cfg.args, `${b}: off takes them away`);
   }
   // the app's list: the three, then the quants in Python order, then a person's own
@@ -652,7 +652,7 @@ test('the twelve GGUF quants (Unsloth four, SC117 abliterated five, ISTA-DASLab 
   assert.match(models, /isQwen4GgufBuild/);
 });
 
-test('the app\'s table offers 512K and 1M context and Loop (2 steps) for the .strata builds AND the three GGUF builds (the same menu as `strata launch`)', async () => {
+test('the app\'s table offers 512K and 1M context and Loop (3 steps) for the .strata builds AND the three GGUF builds (the same menu as `strata launch`)', async () => {
   const fit = py('qwen4_fit.py'), screen = await bundle('./src/lib/qwen4');
   const python = /^CONTEXTS = \[([^\]]*)\]/m.exec(fit)[1].split(',').map(n => Number(n.trim()));
   assert.deepEqual(python, [8192, 32768, 65536, 131072, 262144, 524288, 1048576]);
@@ -670,7 +670,7 @@ test('the app\'s table offers 512K and 1M context and Loop (2 steps) for the .st
   // the Loop row is shown for every build of the family that is not a person's own file (q4Own), and its ready state is the table's per build and backend
   assert.match(models, /q4Own = isQ4Selected && !selectedSize\?\.custom/);
   for (const b of QWEN4_ALL_BUILDS) {
-    assert.equal(screen.qwen4LoopReady(b, 'cuda'), true, `${b}: Loop (2 steps) is offered and ready on CUDA`);
+    assert.equal(screen.qwen4LoopReady(b, 'cuda'), true, `${b}: Loop (3 steps) is offered and ready on CUDA`);
     assert.equal(qwen4LoopReady(b, 'cuda'), true, `${b} (server)`);
   }
 });

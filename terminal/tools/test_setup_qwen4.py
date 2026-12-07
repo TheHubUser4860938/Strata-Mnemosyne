@@ -89,7 +89,7 @@ class Table(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("argument --model: invalid choice", r.stderr)
         self.assertIn("--loop", subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--help"], capture_output=True, text=True, timeout=120).stdout)
-        self.assertIn("Looped transformer loops over each word twice", " ".join(subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--help"], capture_output=True, text=True, timeout=120).stdout.split()))
+        self.assertIn("Looped transformer loops over each word three times", " ".join(subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--help"], capture_output=True, text=True, timeout=120).stdout.split()))
 
 
 class Offered(unittest.TestCase):
@@ -878,7 +878,7 @@ class GgufBuild(unittest.TestCase):
             for b in qwen4_family.GGUF_BUILDS:
                 row = s.qwen4_fit_row(b, 64.0, [{"vendor": "nvidia", "vram_gb": 24.0, "arch": "86", "usable": True}])
                 self.assertFalse(row["recommended"], b)
-                self.assertTrue(row["loop_available"] and row["mtp_available"], b)                           # Loop (2 steps) and the draft layer offered on CUDA, as for UD-Q4_K_XL
+                self.assertTrue(row["loop_available"] and row["mtp_available"], b)                           # Loop (3 steps) and the draft layer offered on CUDA, as for UD-Q4_K_XL
                 self.assertEqual(row["kv_default"], "int8", b)
                 self.assertEqual(row["contexts"][-2:], [524288, 1048576], b)                                 # 512K and 1M in the app's table
                 self.assertEqual(row["contexts"], qwen4_fit.CONTEXTS)

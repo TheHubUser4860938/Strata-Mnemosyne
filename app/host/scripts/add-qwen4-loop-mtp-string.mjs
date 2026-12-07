@@ -1,11 +1,11 @@
-// q436: the one line the Models panel and the Terminal say next to the draft layer (MTP) while Loop (2 steps) is on (qwen4_family.py LOOP_MTP_NOTE).
+// q436: the one line the Models panel and the Terminal say next to the draft layer (MTP) while Loop (3 steps) is on (qwen4_family.py LOOP_MTP_NOTE).
 // Adds it to the ten gtui catalogs; a catalog that already has q436 is left alone.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const dir = join(import.meta.dirname, '..', 'src', 'locales');
 const words = {
-  en: 'The draft layer is off while Loop (2 steps) is on.',
+  en: 'The draft layer is off while Loop (3 steps) is on.',
   de: 'Die Entwurfsebene ist aus, solange Loop (2 Schritte) an ist.',
   es: 'La capa de borrador está desactivada mientras Loop (2 pasos) está activado.',
   fr: 'La couche de brouillon est désactivée tant que Loop (2 étapes) est activé.',

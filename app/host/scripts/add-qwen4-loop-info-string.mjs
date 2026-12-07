@@ -1,4 +1,4 @@
-// q440: the popover after "Loop (2 steps)" on the Models page (Qwen4-35B-A3B only; NativeModels.tsx LOOP_INFO).
+// q440: the popover after "Loop (3 steps)" on the Models page (Qwen4-35B-A3B only; NativeModels.tsx LOOP_INFO).
 // Adds it to the ten gtui catalogs; a catalog that already has q440 is left alone.  node scripts/add-qwen4-loop-info-string.mjs
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
