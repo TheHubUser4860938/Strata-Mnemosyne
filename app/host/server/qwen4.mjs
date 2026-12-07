@@ -19,12 +19,13 @@ export const QWEN4_MODELS = ['Compact', 'Balanced', 'Ultra'];
 /** Unsloth's GGUF builds (owner, 2026-12-04: "all quants able to be picked"; qwen4_family.GGUF_BUILDS, the first is the default pick GGUF_BUILD), run by the same engine with the same flow for every quant. Never the recommended
  *  build, no PLE file of their own (shard 2 holds the table), the picture reader is mmproj-BF16.gguf; the host reads `--vision` and `--loop` from the args exactly as for the other builds. The model's name in a run config is
  *  qwen4-35b-a3b-ud-q4_k_xl / -ud-iq4_xs / -ud-iq3_xxs. */
-export const QWEN4_GGUF_BUILDS = Object.freeze(['UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL']);
+export const QWEN4_GGUF_BUILDS = Object.freeze(['UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S']);
 export const QWEN4_GGUF_BUILD = QWEN4_GGUF_BUILDS[0];
 export const QWEN4_GGUF_TITLES = Object.freeze({
   'UD-Q4_K_XL': 'UD-Q4_K_XL (Unsloth GGUF)', 'UD-IQ4_XS': 'UD-IQ4_XS (Unsloth GGUF)', 'UD-IQ3_XXS': 'UD-IQ3_XXS (Unsloth GGUF)',
   'UD-Q2_K_XL': 'UD-Q2_K_XL (abliterated GGUF)', 'UD-Q3_K_XL': 'UD-Q3_K_XL (abliterated GGUF)', 'UD-Q4_K_M': 'UD-Q4_K_M (abliterated GGUF)',
-  'UD-Q5_K_XL': 'UD-Q5_K_XL (abliterated GGUF)', 'UD-Q6_K_XL': 'UD-Q6_K_XL (Unsloth GGUF)', 'UD-Q8_K_XL': 'UD-Q8_K_XL (abliterated GGUF)'
+  'UD-Q5_K_XL': 'UD-Q5_K_XL (abliterated GGUF)', 'UD-Q6_K_XL': 'UD-Q6_K_XL (Unsloth GGUF)', 'UD-Q8_K_XL': 'UD-Q8_K_XL (abliterated GGUF)',
+  'GSQ-RCO-IQ2_S': 'GSQ-RCO-IQ2_S (ISTA-DASLab GGUF)', 'GSQ-RCO-IQ3_XXS': 'GSQ-RCO-IQ3_XXS (ISTA-DASLab GGUF)', 'GSQ-RCO-IQ3_S': 'GSQ-RCO-IQ3_S (ISTA-DASLab GGUF)'
 });
 export const QWEN4_GGUF_TITLE = QWEN4_GGUF_TITLES[QWEN4_GGUF_BUILD];
 export const QWEN4_ALL_BUILDS = [...QWEN4_MODELS, ...QWEN4_GGUF_BUILDS];
@@ -42,11 +43,12 @@ export const qwen4MtpChoice = config => config?.mtp === false ? 'off' : (config?
 export const qwen4MtpPatch = choice => choice === 'off' ? { mtp: false } : choice === 'on' ? { mtp: true, [QWEN4_MTP_MODE_KEY]: 'on' } : { mtp: null, [QWEN4_MTP_MODE_KEY]: null };
 /** Loop (2 steps), OFF by default (owner): the model's recurrent-depth adapter, a 147 MB file (terminal/strata_control/qwen4_family.py LOOP_FILE, LOOP_CONFIG_KEY, ENGINE_FILE_FLAGS["loop"],
  *  ENGINE_LOOP_STEPS_FLAG, ENGINE_LOOP_CODA_FLAG, ENGINE_LOOP_DIRECT_FLAG, LOOP_STEPS). Shown only for Qwen4-35B-A3B with Strata's own quantization. ON = the run config's `qwen4_loop` holds the file's path and
- *  the engine's arguments carry `--loop-adapter FILE --loop-passes 2 --loop-coda universal|compact` (Q4-LOOP's real flags; the coda is compact ONLY for the Compact build); OFF = none of them.
+ *  the engine's arguments carry `--loop-adapter FILE --loop-passes 3 --loop-coda universal|compact` (Q4-LOOP's real flags, the passes being the alesha-v3 adapter's trained depth T_max 3
+ *  (qwen4_family.LOOP_STEPS, the fork's 7efe0d7d3); the coda is compact ONLY for the Compact build); OFF = none of them.
  *  The flag names are in this ONE table (and tests/qwen4-family.test.mjs pins them to qwen4_family.py). */
 export const QWEN4_LOOP_FILE = 'Qwen4-35B-A3B-Loop.safetensors';
 export const QWEN4_LOOP_KEY = 'qwen4_loop';
-export const QWEN4_LOOP_STEPS = 2;
+export const QWEN4_LOOP_STEPS = 3;
 export const QWEN4_LOOP_DIRECT_KEY = 'loop_direct_t1';      // qwen4_family.LOOP_DIRECT_CONFIG_KEY
 export const QWEN4_LOOP_FLAGS = Object.freeze({ file: '--loop-adapter', steps: '--loop-passes', coda: '--loop-coda', direct: '--loop-direct-t1' });
 /** The standalone strata-q4-lite engine's own Loop spelling (the .strata builds): `--loop 2 --loop-file PATH`. */
@@ -90,11 +92,11 @@ export const qwen4LoopSource = build => isQwen4GgufBuild(build) ? 'gguf' : 'stra
 export const qwen4LoopReady = (build, backend, table = QWEN4_LOOP_READY) => (['compact', 'balanced', 'ultra'].includes(String(build ?? '').toLowerCase()) || isQwen4GgufBuild(build)) && table[`${qwen4LoopSource(build)}/${String(backend || 'cuda').toLowerCase()}`] === true;
 /** The build name of a saved run config: from its model name (qwen4-35b-a3b-<build>), else from the model file it names (Qwen4-35B-A3B-<Build>.strata, or a .gguf trunk = UD-Q4_K_XL), else null. */
 export function qwen4BuildOfConfig(config) {
-  const named = /^qwen4-35b-a3b-(compact|balanced|ultra|ud-[\w]+)$/i.exec(String(config?.model_name ?? ''));
+  const named = /^qwen4-35b-a3b-(compact|balanced|ultra|ud-[\w]+|gsq-rco-iq2_s|gsq-rco-iq3_xxs|gsq-rco-iq3_s)$/i.exec(String(config?.model_name ?? ''));
   if (named) return { compact: 'Compact', balanced: 'Balanced', ultra: 'Ultra' }[named[1].toLowerCase()] ?? qwen4GgufBuildOf(named[1]);
   const file = String(qwen4ModelArg(config) ?? ''), strata = /Qwen4-35B-A3B-(Compact|Balanced|Ultra)\.strata$/i.exec(file);
   if (strata) return strata[1][0].toUpperCase() + strata[1].slice(1).toLowerCase();
-  const trunk = /trunk40-(UD-[\w-]+)\.gguf$/i.exec(file);                 // the trunk view of a quant other than the default (qwen4_family.gguf_trunk_view): one per GGUF quant, eight of them
+  const trunk = /trunk40-(UD-[\w-]+|GSQ-RCO-IQ2_S|GSQ-RCO-IQ3_XXS|GSQ-RCO-IQ3_S)\.gguf$/i.exec(file);                 // the trunk view of a quant other than the default (qwen4_family.gguf_trunk_view): one per GGUF quant, eleven of them
   return /\.gguf$/i.test(file) ? (trunk ? qwen4GgufBuildOf(trunk[1]) : QWEN4_GGUF_BUILD) : null;
 }
 /** Loop is supported for the build and backend this run config names. */
@@ -215,6 +217,9 @@ export const qwen4EffortWord = level => {
 };
 /** The effort a saved Qwen4 run config says (key "effort"): one of the four ids, the default (high) when absent or unknown. */
 export const qwen4EffortChoice = config => qwen4EffortWord(config?.[QWEN4_EFFORT_KEY]);
+/** What saving the Effort setting writes into a run config: the level in `effort` and the plain switch beside it (setup and `strata launch` write the pair the same way). serve reads `thinking: "off"` as
+ *  stronger than any `effort`, so an Effort saved as High must not leave an earlier `thinking: "off"` behind. null (the setting cleared) removes both. */
+export const qwen4EffortPatch = level => level === null || level === undefined ? { [QWEN4_EFFORT_KEY]: null, thinking: null } : (word => ({ [QWEN4_EFFORT_KEY]: word, thinking: word === 'off' ? 'off' : 'on' }))(qwen4EffortWord(level));
 /** Parallel requests on the .strata builds (strata-q4-lite --parallel N; mirrors qwen4_family.PARALLEL_*, the host test pins them).  0.2.27: the engine takes it (QWEN4_STRATA_READY.parallel).  The menu goes to 64, the DEFAULT is capped
  *  at 16 (a speed choice); the default is Q4-CORE's measured rule N0 = clamp(1 + floor((V - W - 0.625) / S(C)), 1, 16) (qwen4ParallelDefault).  Loop on = one request at a time. */
 export const QWEN4_PARALLEL_CHOICES = Object.freeze([1, 2, 4, 8, 16, 32, 64]);

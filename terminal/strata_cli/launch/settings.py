@@ -582,8 +582,8 @@ def check_qwen4(s: LaunchSettings, *, vram_gb: float | None, ram_gb: float | Non
 
 
 def _check_qwen4_gguf(s: LaunchSettings, *, vram_gb, ram_gb, disk_free_gb=None, unified=False, vendor=None, cards=None) -> list[Notice]:
-    """Qwen4-35B-A3B's GGUF builds (Unsloth's UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS and Q6, plus SC117's five abliterated re-quants; community-supported; the same engine, one rule for all nine): the card's
-    engine row, the K/V word, the table a `--ple` word chooses (the quant's own file, or a rung from Unsloth's engram folder: iq4_nl, q5_1, q8_0, bf16), and the Loop help.  Numbers are qwen4_fit's GGUF_* table."""
+    """Qwen4-35B-A3B's GGUF builds (Unsloth's UD-* quants, SC117's abliterated re-quants, and ISTA-DASLab's GSQ-RCO-*; community-supported; the same engine, one rule for all twelve): the card's engine row
+    (no memory paragraph: the owner's rule), the K/V word, the table a `--ple` word chooses (the quant's own file, or a rung from Unsloth's engram folder: iq4_nl, q5_1, q8_0, bf16), and the Loop help.  Numbers are qwen4_fit's GGUF_* table."""
     out: list[Notice] = []
     try:
         from strata_control import qwen4_family, qwen4_fit
@@ -598,6 +598,9 @@ def _check_qwen4_gguf(s: LaunchSettings, *, vram_gb, ram_gb, disk_free_gb=None, 
     except Exception:                                         # noqa: BLE001 - a plan that cannot be worked out stays silent rather than wrong
         return out
     v = str(vendor or "").lower()
+    why_hidden = qwen4_family.gsq_hidden(build, gbe)          # a GSQ-RCO build (ISTA-DASLab's GGUFs): only where the engine has the kernels for its expert types (NVIDIA / AMD, engine 0.1.76 or newer)
+    if why_hidden:
+        out.append(Notice("warn", why_hidden + ".", "Choose another build."))
     if s.kv:                                                  # the K/V word: one plain line when this build / card does not take it (on a Mac: int8 is the only format)
         _, kv_note = qwen4_family.kv_word(s.kv, build, gbe)
         if kv_note:
