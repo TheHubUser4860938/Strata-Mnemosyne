@@ -91,11 +91,11 @@
       "attach_mode": "anchor",
       "facts": false,
       "files": [
-       "terminal/persona/agent.md",
-       "terminal/persona/skill.md",
-       "terminal/persona/user.md",
-       "terminal/persona/always.md",
-       "terminal/persona/owner-voice.md"
+       "persona/agent.md",
+       "persona/skill.md",
+       "persona/user.md",
+       "persona/always.md",
+       "persona/owner-voice.md"
       ],
       "minted": true
      },
@@ -118,8 +118,14 @@
      "expose_step": 0.05,
      "expose_cap": 3,
      "block_harvest": true,
-     "graph_weight": 0.45,
-     "graph_seeds": 8
+     "graph_weight": 0.8,
+     "graph_seeds": 8,
+     "graph_sim_k": 8,
+     "evidence_chars": 160,
+     "evidence_budget": 600,
+     "stale_demote": 0.15,
+     "fusion": "interleave",
+     "payload_style": "compact"
     },
     "slot_save_path": "<ROOT>/data/sessions",
     "slot_retain": 6,
@@ -171,10 +177,6 @@
     "[ok] KV streaming on: the context's KV cache lives in RAM (1.8 GB), more experts fit in VRAM",
     "[ok] RAM budget: 56 GiB (less the KV cache's RAM)",
     "[ok] expert cache: 18270 slots (not auto): this GPU shares the RAM with the 56 GiB budget, so setup leaves 24 GB of the RAM for the OS and the desktop (#1715). --expert-cache N in the config's args sets it",
-    "memory embedder model.onnx:   0.01 / 0.13 GB (6%)",
-    "[ok] memory embedder model.onnx downloaded",
-    "memory embedder tokenizer.json:   0.00 / 0.00 GB (100%)",
-    "[ok] memory embedder tokenizer.json downloaded",
     "warning: --expert-cache 18270 is a fixed size. On Windows, a size that leaves almost no VRAM free has run up to 7x slower (#780 #781); a smaller number, or auto, leaves the driver room"
    ]
   },

@@ -51,6 +51,11 @@ class ProbeLib:
             "vision_threads": lambda logical=None: 8,
             "is_gb10": lambda g: m.key == "dgx_spark",
             "engine_exe": lambda eng: str(eng / self.EXE),
+            # memory-core: setup's config path fetches the memory store's ONNX embedder (setup.fetch_embedder,
+            # called by strata_control/setup_config.py), and the real fetch reaches huggingface.co: every cell of
+            # the matrix that runs setup paid one download, and the net policy counted it.  The bytes are in no
+            # golden (the store runs lexical without them), so the simulated machine says they are already there.
+            "fetch_embedder": lambda root, data=None: True,
         }
 
     def __getattr__(self, name):

@@ -97,11 +97,11 @@
       "attach_mode": "anchor",
       "facts": false,
       "files": [
-       "terminal/persona/agent.md",
-       "terminal/persona/skill.md",
-       "terminal/persona/user.md",
-       "terminal/persona/always.md",
-       "terminal/persona/owner-voice.md"
+       "persona/agent.md",
+       "persona/skill.md",
+       "persona/user.md",
+       "persona/always.md",
+       "persona/owner-voice.md"
       ],
       "minted": true
      },
@@ -124,8 +124,14 @@
      "expose_step": 0.05,
      "expose_cap": 3,
      "block_harvest": true,
-     "graph_weight": 0.45,
-     "graph_seeds": 8
+     "graph_weight": 0.8,
+     "graph_seeds": 8,
+     "graph_sim_k": 8,
+     "evidence_chars": 160,
+     "evidence_budget": 600,
+     "stale_demote": 0.15,
+     "fusion": "interleave",
+     "payload_style": "compact"
     },
     "slot_save_path": "<ROOT>/data/sessions",
     "slot_retain": 6,
@@ -190,11 +196,7 @@
     "[ok] prompt chunk 32,768 (--prefill auto:32768), the draft layer as 4-bit copies (--mtp-q4 all) and one norm per hyper-connection stream in it (--mtp-hnorm stream): measured faster on this part, the answers are unchanged",
     "Tip: for English or code only, --draft-vocab en measured +3.1% decode on this part (the default keeps Chinese, Japanese and Korean drafts).",
     "[ok] 128 GB of RAM: the 29 GB n-gram table is kept in RAM (--ple-io ram), so a new prompt does not wait for its rows from the SSD (a 4K prompt about 18% sooner on a fast card); remove --ple-io ram from the config's args to read it from the SSD instead",
-    "[ok] KV streaming on: the context's KV cache lives in RAM (1.8 GB), more experts fit in VRAM",
-    "memory embedder model.onnx:   0.01 / 0.13 GB (6%)",
-    "[ok] memory embedder model.onnx downloaded",
-    "memory embedder tokenizer.json:   0.00 / 0.00 GB (100%)",
-    "[ok] memory embedder tokenizer.json downloaded"
+    "[ok] KV streaming on: the context's KV cache lives in RAM (1.8 GB), more experts fit in VRAM"
    ]
   },
   "launch": {
