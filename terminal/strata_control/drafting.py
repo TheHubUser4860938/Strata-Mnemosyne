@@ -816,6 +816,9 @@ def engine_reads_selector_q4(exe: str | os.PathLike[str] | None) -> bool:
     if not exe:
         return False
     try:
+        from strata_control import engine_component as ec
+        if ec.is_reference(str(exe)):        # a run config names the component, not a path (this box's `exe`: "component:strata-q4-lite")
+            exe = ec.resolve_reference(str(exe)) or exe
         path = Path(exe)
         stat = path.stat()
     except (OSError, ValueError):

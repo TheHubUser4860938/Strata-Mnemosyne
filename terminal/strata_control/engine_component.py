@@ -1401,6 +1401,28 @@ def is_reference(value: object) -> bool:
     return isinstance(value, str) and value.startswith(REFERENCE_PREFIX)
 
 
+def resolve_reference(value: object, *, root: Path | None = None, backend: str | None = None) -> Path | None:
+    """The binary a component reference names - `component:strata-q4-lite` -> that shape lane's installed `strata` -
+    or None when nothing answers it (no lane, an unknown component, a package that fails its quick check).
+    This is the PROBE resolve: the package is looked at, not hashed.  `expand` is the start path and hashes every
+    file of the engine it hands over; a capability probe runs many times per start and pays the quick check.
+    memory-core (2026-12-08): upstream v0.2.29 calls this by name in two places -
+    strata_control/drafting.py:engine_reads_qwen4_dflash2 and serve/qwen4_kind.py:_resolve_exe_path - and defines it
+    nowhere (checked at the tag and at main), so a run config whose `exe` is a component reference and whose
+    `drafting` is dflash2 died with AttributeError: module ... has no attribute 'resolve_reference'.  A plain path
+    answers None: the caller keeps the text it already has."""
+    text = value if isinstance(value, str) else str(value)
+    if not is_reference(text):
+        return None
+    try:
+        found = expand(text, {"backend": backend} if backend else None, root=root, full=False)
+    except EngineMissing:                                   # EngineIntegrityError is one of these
+        return None
+    except ComponentProblem:
+        return None
+    return Path(found) if found else None
+
+
 #: A shape's component can hold more than one program (strata-q4-lite: `strata` for the GGUF build, `strata-q4-lite` for the .strata builds). A run config names the one it wants after the
 #: component: "component:strata-q4-lite/strata-q4-lite". Without the suffix the reference is the component's own program (the manifest's exe), exactly as before.
 PROGRAM_SEP = "/"
