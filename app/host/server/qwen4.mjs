@@ -37,10 +37,10 @@ export const QWEN4_MTP_KEY = 'qwen4_mtp';
 export const QWEN4_MTP_MODE_KEY = 'qwen4_mtp_mode';
 export const QWEN4_MTP_MODES = ['auto', 'on', 'off'];
 export const QWEN4_MTP_FILE = 'Qwen4-35B-A3B-MTP.strata';
-/** The Draft layer choice of a saved Qwen4 run config as the menu says it: off (the app's own switch, mtp false), on (forced) or auto. */
-export const qwen4MtpChoice = config => config?.mtp === false ? 'off' : (config?.mtp === true || config?.[QWEN4_MTP_MODE_KEY] === 'on') ? 'on' : 'auto';
-/** What to write into a run config for a choice: off = the app's switch false, on = switch true and mode on, auto = neither (the engine decides). */
-export const qwen4MtpPatch = choice => choice === 'off' ? { mtp: false } : choice === 'on' ? { mtp: true, [QWEN4_MTP_MODE_KEY]: 'on' } : { mtp: null, [QWEN4_MTP_MODE_KEY]: null };
+/** The Draft layer choice of a saved Qwen4 run config as the menu says it: off (the app's own switch, mtp false), dflash2, on (forced) or auto. */
+export const qwen4MtpChoice = config => config?.mtp === false ? 'off' : String(config?.drafting ?? '').toLowerCase() === 'dflash2' ? 'dflash2' : (config?.mtp === true || config?.[QWEN4_MTP_MODE_KEY] === 'on') ? 'on' : 'auto';
+/** What to write into a run config for a choice: off = the app's switch false, on = switch true and mode on, dflash2 = opt-in DFlash2 drafter, auto = neither (the engine decides). */
+export const qwen4MtpPatch = choice => choice === 'off' ? { mtp: false } : choice === 'on' ? { mtp: true, [QWEN4_MTP_MODE_KEY]: 'on' } : choice === 'dflash2' ? { drafting: 'dflash2', mtp: null, [QWEN4_MTP_MODE_KEY]: null } : { mtp: null, [QWEN4_MTP_MODE_KEY]: null };
 /** Loop (3 steps), OFF by default (owner): the model's recurrent-depth adapter, a 147 MB file (terminal/strata_control/qwen4_family.py LOOP_FILE, LOOP_CONFIG_KEY, ENGINE_FILE_FLAGS["loop"],
  *  ENGINE_LOOP_STEPS_FLAG, ENGINE_LOOP_CODA_FLAG, ENGINE_LOOP_DIRECT_FLAG, LOOP_STEPS). Shown only for Qwen4-35B-A3B with Strata's own quantization. ON = the run config's `qwen4_loop` holds the file's path and
  *  the engine's arguments carry `--loop-adapter FILE --loop-passes 3 --loop-coda universal|compact` (Q4-LOOP's real flags, the passes being the alesha-v3 adapter's trained depth T_max 3
@@ -68,7 +68,12 @@ export const QWEN4_STRATA_METAL_READY = Object.freeze({ mtp: true, vision: true,
 /** The draft layer / pictures for a build on a backend: the GGUF build yes everywhere; a .strata tier by the standalone host's table (QWEN4_STRATA_READY), or on Metal by QWEN4_STRATA_METAL_READY. */
 const qwen4StrataTable = (backend, table, metalTable) => String(backend ?? '').toLowerCase() === 'metal' ? metalTable : table;
 export const qwen4MtpReady = (build, table = QWEN4_STRATA_READY, backend = undefined, metalTable = QWEN4_STRATA_METAL_READY) => isQwen4GgufBuild(build) ? true : ['compact', 'balanced', 'ultra'].includes(String(build ?? '').toLowerCase()) && qwen4StrataTable(backend, table, metalTable).mtp === true;
-export const qwen4VisionReady = (build, table = QWEN4_STRATA_READY, backend = undefined, metalTable = QWEN4_STRATA_METAL_READY) => isQwen4GgufBuild(build) ? true : ['compact', 'balanced', 'ultra'].includes(String(build ?? '').toLowerCase()) && qwen4StrataTable(backend, table, metalTable).vision === true;
+/** Where a .strata tier READS pictures on the standalone host AND the app turns it on (0.2.29): CUDA only. CUDA was measured (RTX 5070, strata-q4-lite 0.1.76, Compact: pictures answered, decode unchanged until a picture is read; Control passes
+ *  --vision-reserve-mib 0 on a card that cannot hold build + reader, qwen4_kind._with_vision_reserve). HIP reads pictures too, but the engine reserves card memory for the reader at START and Control sets no reserve flag there: an RX 7900 XT 20 GB, Ultra,
+ *  rx7900 0.1.76 keeps 78.8% of the experts on the card instead of 97.3% and decodes 22.9 tok/s instead of 70.3, before any picture is sent. So HIP behaves as in 0.2.28 (no Read pictures offered, no --vision) until Control gives it the same reserve rule.
+ *  The table above stays the default for a Control that does not say; Control's own word (the catalog row's `images`) is `engineReady`. */
+export const QWEN4_STRATA_VISION_BACKENDS = Object.freeze({ cuda: true, hip: false });
+export const qwen4VisionReady = (build, table = QWEN4_STRATA_READY, backend = undefined, metalTable = QWEN4_STRATA_METAL_READY, engineReady = undefined) => isQwen4GgufBuild(build) ? true : ['compact', 'balanced', 'ultra'].includes(String(build ?? '').toLowerCase()) && (qwen4StrataTable(backend, table, metalTable).vision === true || (engineReady === true && QWEN4_STRATA_VISION_BACKENDS[String(backend || 'cuda').toLowerCase()] === true));
 export const QWEN4_STRATA_COMING_LABEL = 'Draft layer (MTP) - coming with the engine';
 export const QWEN4_STRATA_COMING_NOTE = 'Coming with the engine: the draft layer (MTP) and picture reading are not in the engine for this build yet. They stay off for now.';
 /** The K/V cache format (mirrors qwen4_family.py KV_CHOICES / KV_DEFAULT / KV_READY / KV_BACKENDS and src/lib/qwen4.ts; the host test pins the three): which formats a build takes and which it starts with. */
@@ -103,7 +108,7 @@ export function qwen4BuildOfConfig(config) {
 export const qwen4LoopReadyFor = (config, table = QWEN4_LOOP_READY) => qwen4LoopReady(qwen4BuildOfConfig(config), config?.backend, table);
 /** The sidecar and the picture reader are supported for the build this run config names. */
 export const qwen4MtpReadyFor = (config, table = QWEN4_STRATA_READY) => qwen4MtpReady(qwen4BuildOfConfig(config), table, config?.backend);
-export const qwen4VisionReadyFor = (config, table = QWEN4_STRATA_READY) => qwen4VisionReady(qwen4BuildOfConfig(config), table, config?.backend);
+export const qwen4VisionReadyFor = (config, table = QWEN4_STRATA_READY, engineReady = undefined) => qwen4VisionReady(qwen4BuildOfConfig(config), table, config?.backend, QWEN4_STRATA_METAL_READY, engineReady);
 export const QWEN4_LOOP_COMING_LABEL = 'Loop (3 steps) - coming soon';
 export const QWEN4_LOOP_COMING_NOTE = 'Coming soon: Loop (3 steps) needs engine support that is not in this release yet. It stays off for now.';
 /** The Loop choice of a saved run config as the menu says it: on when the key names a file, else off. */
