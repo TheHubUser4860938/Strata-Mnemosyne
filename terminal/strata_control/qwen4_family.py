@@ -188,7 +188,18 @@ LOOP_FILE = "Qwen4-35B-A3B-Loop.safetensors"
 DEFAULT_LOOP = False
 LOOP_STEPS = 3
 LOOP_CONFIG_KEY = "qwen4_loop"          # the run config's path of the Loop file when Loop is on (absent = off)
-LOOP_WORDS = "Looped transformer loops over each word three times. Performance will be slower but the quality of response will be higher with much less thinking."      # the one sentence of the Loop info popover in the app
+_LOOP_SENTENCE = "Looped transformer loops over each word {n} times. Performance will be slower but the quality of response will be higher with much less thinking."
+_NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}      # the engine's --loop-passes range is 1..8
+LOOP_WORDS = _LOOP_SENTENCE.format(n="three")      # the one sentence of the Loop info popover in the app
+
+
+def loop_words(passes: int) -> str:
+    """The Loop info sentence for `passes` core passes: LOOP_WORDS's sentence with the count spelled out for whatever
+    the start actually sends (a user_args `--loop-passes` override), so the popover is never wrong about the number.
+    An unknown count falls back to the digit."""
+    return _LOOP_SENTENCE.format(n=_NUMBER_WORDS.get(int(passes), str(int(passes))))
+
+
 #: the Loop file's format is strata_dual_coda_loop_v1 with bypass_effort_off = true: when Effort is Off the engine bypasses the loop, so the option has no effect there (Q4-LOOP sends the flags)
 LOOP_BYPASS_EFFORT_OFF = True
 LOOP_HELP = LOOP_WORDS

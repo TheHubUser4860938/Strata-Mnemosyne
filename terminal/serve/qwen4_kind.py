@@ -270,7 +270,11 @@ def extra_args(cfg: dict, base_args: list, exe: str | None = None, *, announce: 
             if pair[0] not in args:
                 args += pair
         if announce:
-            print(f"[strata] Qwen4-35B-A3B: {qwen4_family.LOOP_WORDS}", flush=True)
+            try:
+                _n = int(args[args.index(qwen4_family.ENGINE_LOOP_STEPS_FLAG) + 1])
+            except (ValueError, IndexError):
+                _n = qwen4_family.LOOP_STEPS
+            print(f"[strata] Qwen4-35B-A3B: {qwen4_family.loop_words(_n)}", flush=True)
     return with_windows_vram_rule(cfg, args, announce=announce)
 
 
