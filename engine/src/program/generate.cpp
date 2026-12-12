@@ -22,6 +22,7 @@
 #include "strata/platform/io_priority.hpp"
 #include "strata/core/adapt_async_default.hpp"
 #include "strata/core/arch_defaults.hpp"
+#include "strata/core/router_runtime.hpp"
 #include "strata/core/prompt_checkpoint_grid.hpp"
 #include "strata/core/reader_room.hpp"
 #include "strata/core/residency_trim.hpp"
@@ -827,6 +828,8 @@ struct Options {
     bool native_rope = false;         // pinned text-only CUDA rotary arithmetic
     bool native_ple_postops = false;  // pinned PLE postprojection arithmetic
     bool native_router = false;       // pinned fused 512-expert top-10 router
+    int active_experts = 0;           ///< --active-experts N: the runtime top-k (0 = the model's k_train; explicit 4..16)
+    std::string router_norm_cal;      ///< --router-norm-cal none|token_alpha: the Eq.4 denominator selector; empty = auto (token_alpha when active != k_train)
     bool cpu_oracle_q8_0 = false;      // pinned x86 activation scales/codes at both expert stages
     std::string native_head_gguf;      // native output.weight experiment; same model shard as the pack
     std::vector<std::string> native_dense_gguf; // repeat for native GDN/QSA projection shards
@@ -4227,7 +4230,23 @@ int main(int argc, char** argv) {
         // The chain continues here in a second statement: one chain of 120+ `else if` passed MSVC's limit of 128
         // nested blocks (C1061).  The order of the tests and what each does are unchanged.
         if (!parsed) {
-        if (a == "--expert-cache") {
+        if (a == "--active-experts") {
+            const int v = std::atoi(next("--active-experts"));
+            if (v != 0 && (v < 4 || v > 16)) {
+                std::fprintf(stderr, "strata generate: --active-experts %d is out of range: 0 = the model's k_train, or 4..16\n", v);
+                return 2;
+            }
+            o.active_experts = v;
+        }
+        else if (a == "--router-norm-cal") {
+            const std::string v = next("--router-norm-cal");
+            if (v != "none" && v != "token_alpha") {
+                std::fprintf(stderr, "strata generate: --router-norm-cal must be none or token_alpha, got '%s'\n", v.c_str());
+                return 2;
+            }
+            o.router_norm_cal = v;
+        }
+        else if (a == "--expert-cache") {
             const std::string v = next("--expert-cache");
             o.expert_cache = (v == "auto") ? -1 : std::atoi(v.c_str());
         }
@@ -6637,6 +6656,29 @@ int main(int argc, char** argv) {
     // the stages' dense weights are trimmed to their own layers: asked for (an explicit split), or by the walk; under `auto` they load after the split search (late_weights)
     const bool later_trim = stage_trim || (walk_trim && !split_auto && !split_at.empty());
 
+    // --active-experts / --router-norm-cal (feat/q4lite-k16-eq4): resolve the runtime top-k and the normalization
+    // against the model's k_train - K is the model file's expert_used_count under --native-preset, else the compiled
+    // geometry's (verify's init checks the model's against it).  0 = k_train keeps the default run on the byte-identical
+    // kernels; an explicit r != k_train auto-selects the Eq.4 denominator (the sum of the top-k_train exponentials)
+    // unless --router-norm-cal names one.  Set here, before the graph captures below, like the native_* switches.
+    {
+        const int k_train = (int) K;
+        if (k_train > 16) {
+            std::fprintf(stderr, "strata generate: the model's top-k (%d) exceeds the maximum --active-experts supports (16)\n", k_train);
+            return 1;
+        }
+        int active = o.active_experts;
+        if (active == 0) active = k_train;
+        const bool norm_alpha = o.router_norm_cal.empty() ? (active != k_train) : (o.router_norm_cal == "token_alpha");
+        strata::core::set_router_topk_runtime(active, norm_alpha ? 1 : 0);
+        std::fprintf(stderr, "strata generate: router: k_train=%d active_experts=%d router_norm_cal=%s%s\n",
+                     k_train, active, norm_alpha ? "token_alpha" : "none", o.router_norm_cal.empty() ? " (auto)" : "");
+        if (strata::core::tail_skip_rank() > 0 && (active != k_train || norm_alpha)) {
+            std::fprintf(stderr, "strata generate: STRATA_ROUTE_TAIL_SKIP=%d is OFF for this run: --active-experts %d / --router-norm-cal %s changes the selected set or the weight mass, and the rank cutoff assumes the trained top-k\n",
+                         strata::core::tail_skip_rank(), active, norm_alpha ? "token_alpha" : "none");
+            strata::core::set_tail_skip_rank(0);
+        }
+    }
     strata::kernels::gr_set_fp32_activations(o.gr_fp32_activations);
     strata::kernels::gr_set_native_mmvf(o.gr_native_mmvf);
     // Plan v0.3 P3: the fused hyper-connection read rides the native (FP32-activation) contract; the per-stage
