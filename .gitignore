@@ -192,3 +192,6 @@ apps/
 
 # scratch folder of local audit scripts (never committed)
 _tmp_audit/
+
+# benchmark output: strata_bench.py and cli.py write ./bench/results by design
+/bench/

@@ -44,7 +44,7 @@ for _p in (str(ROOT), str(ROOT / "serve")):
         sys.path.insert(0, _p)
 
 from strata_control.datafolder import data_dir                     # noqa: E402
-from serve.memory import MemoryService, class_name                 # noqa: E402
+from serve.memory import MemoryService, SHELF_BAR, class_name      # noqa: E402
 
 CANON = ("MEM", "OPS", "HW", "AI", "TECH", "DEC", "USR", "POL", "EVAL", "DOC", "STR",
          "FIC", "FILL", "SCI", "BIO", "PHYS", "HUM", "HEALTH")
@@ -95,7 +95,7 @@ def census(svc):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--dir", default=str(data_dir(ROOT) / "memory-eval"))
+    ap.add_argument("--dir", default=str("/tank/store/memory-eval"))
     ap.add_argument("--bar", type=int, default=SHELF_BAR,
                     help="rows a cutter needs to earn its drawer (the store's own number)")
     ap.add_argument("--tops", action="store_true", help="run the tops pass (needs the box)")
@@ -131,7 +131,7 @@ def main() -> int:
         svc.close()
         return 0
 
-    out = Path(a.out or str(data_dir(ROOT) / "bench" /
+    out = Path(a.out or str("/tank/store/bench" /
                             f"m4-shelftidy-{time.strftime('%Y-%m-%d')}.jsonl"))
     out.parent.mkdir(parents=True, exist_ok=True)
     print(f"store: {sum(shelves.values()):,} classified rows on {len(shelves)} shelves; "

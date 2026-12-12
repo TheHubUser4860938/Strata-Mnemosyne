@@ -855,12 +855,11 @@ BUILD_ABOUT = {
     "UD-Q5_K_XL": "SC117's abliterated UD-Q5_K_XL GGUF of the model (community-supported): more quality than a 24 GB card holds, so part streams from RAM; prepared for the engine at install",
     "UD-Q6_K_XL": "Unsloth's UD-Q6_K_XL GGUF of the model (community-supported): near-lossless, the highest quality below Q8; prepared for the engine at install",
     "UD-Q8_K_XL": "SC117's abliterated UD-Q8_K_XL GGUF of the model (community-supported): the best of the abliterated range, for a card of 32 GB and more; prepared for the engine at install",
-    "UD-Q5_K_XL": "Unsloth's UD-Q5_K_XL GGUF of the model (community-supported); prepared for the engine at install",
-    "UD-Q6_K_XL": "Unsloth's UD-Q6_K_XL GGUF of the model (community-supported); prepared for the engine at install",
-    "UD-Q8_K_XL": "Unsloth's UD-Q8_K_XL GGUF of the model (community-supported); prepared for the engine at install",
     "GSQ-RCO-IQ2_S": "ISTA-DASLab's GSQ-RCO IQ2_S GGUF of the model, 2.75 bits per weight (community-supported): the smallest, for 16 GB cards; has its own draft layer; prepared for the engine at install",
     "GSQ-RCO-IQ3_XXS": "ISTA-DASLab's GSQ-RCO IQ3_XXS GGUF of the model, 3.25 bits per weight (community-supported): the best quality of ISTA's small builds; has its own draft layer; prepared for the engine at install",
     "GSQ-RCO-IQ3_S": "ISTA-DASLab's GSQ-RCO IQ3_S GGUF of the model, 3.50 bits per weight (community-supported): the largest of ISTA's builds, for 24 GB cards or more; has its own draft layer; prepared for the engine at install",
+    "GSQ-RCO-IQ2_S-abliterated": "SC117's abliterated GSQ-RCO IQ2_S GGUF of the model, 2.75 bits per weight (community-supported): the smallest, for 16 GB cards; has its own draft layer; prepared for the engine at install",
+    "GSQ-RCO-IQ3_XXS-abliterated": "SC117's abliterated GSQ-RCO IQ3_XXS GGUF of the model, 3.25 bits per weight (community-supported): the small-middle abliterated GSQ size; has its own draft layer; prepared for the engine at install",
     "Compact": "the smallest build: for a 12 to 16 GB graphics card, or a Mac or PC with limited memory",
     "Balanced": "the middle build: for a 24 GB graphics card",
     "Ultra": "the best quality: for a card of 32 GB or more",
@@ -871,11 +870,11 @@ BUILD_ABOUT = {
 #: ONE table.  The files: the model in two shards (shard 2 holds the PLE table, per_layer_token_embd 11.5 GB IQ4_NL, which the engine reads with --ple-gguf), the MTP sidecar
 #: MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf (setup builds the engine's rt file from it with tools/mtp_qwen4_rt.py) and mmproj-BF16.gguf for pictures.  Install runs tools/qwen4_split_gguf.py (it writes a
 #: 40-block trunk view, trunk40.gguf) and then iq_pack.  Engine argv: --native trunk40.gguf --native-dense-gguf trunk40.gguf --ple-gguf <shard 2>, plus --mtp <rt> --spec 4.
-GGUF_BUILDS = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S")   # Unsloth's three quants and Q6, then SC117's five abliterated re-quants of the same model, smallest first (owner, 2026-12-04: "all quants able to be picked", then "add these to the setup"; 0.2.27: "Q5, Q6, Q8 so people have a choice"), then (lane ISTA, 0.1.76) ISTA-DASLab's three GSQ-RCO GGUFs: GSQ_BUILDS; the first is the default pick
+GGUF_BUILDS = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated")   # Unsloth's three quants and Q6, then SC117's five abliterated re-quants of the same model, smallest first (owner, 2026-12-04: "all quants able to be picked", then "add these to the setup"; 0.2.27: "Q5, Q6, Q8 so people have a choice"), then (lane ISTA, 0.1.76) ISTA-DASLab's three GSQ-RCO GGUFs, then (2026-12-12, owner: "one more abliterated family") SC117's two abliterated GSQ-RCO GGUFs: GSQ_BUILDS; the first is the default pick
 #: 0.1.76 (lane ISTA): ISTA-DASLab's GSQ-RCO GGUFs, appended after the nine: their own repo, the PLE table of Unsloth's Q8_0 shard (same bytes as ISTA's ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf), the draft layer
 #: is the block blk.40 inside the file.  Offered on NVIDIA and AMD only (the engine types they hold: IQ1_S/IQ1_M gate/up, IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S gate/up and down) and only with an engine that has the
 #: kernels (ENGINE_FEATURE_MIN["gsq_rco"]).  The Control's default build, the order of the nine and the default `--spec 3` are unchanged.
-GSQ_BUILDS = GGUF_BUILDS[9:]                                  # the three GSQ-RCO builds, appended after the nine
+GSQ_BUILDS = GGUF_BUILDS[9:]                                  # the GSQ-RCO builds, appended after the nine
 GGUF_BUILD = "UD-Q4_K_XL"                                     # the default GGUF build (the old single name: every caller that names no quant means this one)
 GGUF_TITLE = "UD-Q4_K_XL (Unsloth GGUF)"
 ALL_BUILDS = BUILDS + GGUF_BUILDS
@@ -888,6 +887,10 @@ GSQ_REPO = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
 GSQ_REVISION = "57c1c9fe6aeb68330d48cbe970f17e514896ba88"      # the repo head, pinned 2026-12-08 (lane ISTA): Qwen's new draft layer is in the three files (mtp_patch below)
 ABLITERATED_REPO = "SC117/Qwen4-35B-A3B-abliterated-UD-GGUF"
 ABLITERATED_REVISION = "942ae5d837c70aae73c96784a60344ad59aa4065"     # the repo head, pinned 2026-12-04 against each shard's LFS oid
+#: SC117's abliterated GSQ-RCO re-encode (2026-12-12, owner: "one more abliterated family"): ISTA's GSQ-RCO tensors with SC117's abliteration transplanted (833/911 tensors untouched per SC117's README),
+#: Qwen's 2026-12-07 MTP draft layer patched in place (blk.40, 30/30 tensors).  IQ2_S and IQ3_XXS only — the repo holds no other quant.
+ABLGSQ_REPO = "SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF"
+ABLGSQ_REVISION = "a2172b7ef252d1e0a0b533fe8dfb5d57c03cbc6f"     # the repo head, pinned 2026-12-12 against each shard's LFS oid
 
 # ---- THE PLE table as a choice (owner, 2026-12-04: "ask what size ple table they want to install alongside it ... they can be swapped out as wanted to increase the quality") ----
 #: The model's per-layer n-gram embedding (`per_layer_token_embd.weight`, 128 x 160,003,584 = 20.5B values) is the second file of every quant, and Unsloth publishes the SAME table at four
@@ -980,6 +983,22 @@ GGUF_QUANTS = {
                       "shard1": ("Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf", 16_613_949_728, "4177fa7433d4f4d98a079d2520ae85316151ed883b2a2f2fd1ab05d18c2d73c6"),
                       "remote": "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
                       "mtp_patch": {"offset": 16_127_157_536, "old_sha256": "8f6eca998b30c253110c9916abcdc6d3ce659e771036feed1d918c92e92beb6e"}},
+     # SC117's abliterated GSQ-RCO pair (2026-12-12, owner: "one more abliterated family").  Same row keys as ISTA's: mtp_in_file (blk.40 patched in place 2026-12-07, SC117's README), the PLE table of
+     # Unsloth's Q8_0 shard + the BF16 extra (SC117's README verifies the tables interchange across these repos: "llama-server accepts it directly via --ple with zero load warnings"), no mtp_patch (fresh
+     # files, no earlier revision to upgrade).  Shard-1 sizes are byte-identical to ISTA's rows (the transplant re-encodes 78 tensors in place), so the fit numbers mirror ISTA's R9700 rows; run_env
+     # mirrors ISTA's per-quant STRATA_SPEC_COST decision (positive on IQ2_S, mixed on IQ3_XXS: not re-measured on SC117's files).
+     "GSQ-RCO-IQ2_S-abliterated": {"title": "GSQ-RCO-IQ2_S-abliterated (abliterated GSQ-RCO GGUF)", "source": "SC117", "hint": "abliterated: SC117's re-encode of ISTA's GSQ-RCO IQ2_S, 2.75 bits per weight, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 14.0, "extra_gb": 15.5,
+                       "trunk_view": 12_899_605_824, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 2.75,
+                       "repo": ABLGSQ_REPO, "revision": ABLGSQ_REVISION, "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
+                       "split_args": [], "run_env": {"STRATA_SPEC_COST": "1"}, "backends": ("cuda", "hip"), "ple_extra": ("BF16",), "credit": "abliterated from IST Austria's GSQ-RCO",
+                       "shard1": ("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-abliterated-00001-of-00002.gguf", 13_386_391_840, "e3a5937bda38d3fed42c6897b32abb40c56faf837e9403c5be98881319bd0c38"),
+                       "remote": "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-abliterated-00001-of-00002.gguf"},
+     "GSQ-RCO-IQ3_XXS-abliterated": {"title": "GSQ-RCO-IQ3_XXS-abliterated (abliterated GSQ-RCO GGUF)", "source": "SC117", "hint": "abliterated: SC117's re-encode of ISTA's GSQ-RCO IQ3_XXS, 3.25 bits per weight, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 16.0, "extra_gb": 17.5,
+                       "trunk_view": 15_051_128_128, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 3.25,
+                       "repo": ABLGSQ_REPO, "revision": ABLGSQ_REVISION, "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
+                       "split_args": [], "backends": ("cuda", "hip"), "ple_extra": ("BF16",), "credit": "abliterated from IST Austria's GSQ-RCO",
+                       "shard1": ("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf", 15_537_914_144, "8c10000e08a4c97def0fdddf0aeda3bb9c801c832eb256d56aee03c0b5e4b4f3"),
+                       "remote": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf"},
 }
 #: the PLE tables an ISTA build also reads (row key "ple_extra"): name -> (bytes, sha256, the path in ISTA's repo).  The engine takes BF16 (engine/src/kernels/ngram.cpp kPleFormats); Strata never downloads it.
 GGUF_PLE_EXTRA = {"BF16": ("Qwen4-35B-A3B-ngram-BF16.gguf", 40_960_917_696, "7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49", "ngram/Qwen4-35B-A3B-ngram-BF16.gguf")}
@@ -1376,8 +1395,9 @@ def gguf_url(role: str, build=None, ple=None) -> str:
     folder, a GSQ-RCO file's repo root), and a bundled table that is not the quant's own file from Unsloth's shared shard."""
     remote = gguf_remote(build, ple).get(role, gguf_files(build, ple)[role][0])
     repo, rev = gguf_source(build, role)                                   # shard 1: the row's own repo; the PLE table and the picture reader: Unsloth's
-    if role == "shard2" and GGUF_QUANTS[_quant(build)].get("shard2"):
-        repo, rev = gguf_repo(build), gguf_revision(build)                 # SC117's Q5_K_XL / Q8_K_XL ship a table of their own (Q5_1, Q8_0) in their own repo
+    q = _quant(build)
+    if role == "shard2" and (GGUF_QUANTS[q].get("shard2") or GGUF_QUANTS[q].get("shard2_remote")):
+        repo, rev = gguf_repo(q), gguf_revision(q)                         # the table ships in the quant's OWN repo: SC117's Q5_K_XL / Q8_K_XL have a shard2 tuple of their own (Q5_1, Q8_0), and SC117's UD rows name their own folder's byte-identical table in shard2_remote (the unsloth address of those paths 404s; found 2026-12-12)
     if remote.startswith("engram/"):
         repo, rev = GGUF_REPO, GGUF_REVISION                                # a swapped rung is Unsloth's engram file for every build
     return f"https://huggingface.co/{repo}/resolve/{rev or 'main'}/{remote}"
@@ -1441,7 +1461,8 @@ def gguf_title(build=None) -> str:
 def gguf_about(build=None) -> str:
     q = _quant(build)
     if q in GSQ_BUILDS:
-        return f"ISTA-DASLab's {q.replace('GSQ-RCO-', 'GSQ-RCO ')} GGUF of the model, {GGUF_QUANTS[q]['credit']}, community-supported (the same engine reads it, with the draft layer that is in the file); setup prepares it for the engine, which takes a few minutes"
+        who = "SC117's abliterated" if GGUF_QUANTS[q].get("source") == "SC117" else "ISTA-DASLab's"
+        return f"{who} {q.replace('GSQ-RCO-', 'GSQ-RCO ')} GGUF of the model, {GGUF_QUANTS[q]['credit']}, community-supported (the same engine reads it, with the draft layer that is in the file); setup prepares it for the engine, which takes a few minutes"
     return f"{gguf_vendor(q)}'s {q} GGUF of the model, community-supported (the same engine reads it); setup prepares it for the engine, which takes a few minutes"
 
 

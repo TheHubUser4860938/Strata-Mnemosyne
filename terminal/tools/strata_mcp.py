@@ -641,6 +641,9 @@ class Strata:
         if self.qwen4_visible():                        # Qwen Qwen4-35B-A3B (setup.py QWEN4_FAMILIES): the engine of the shape q4_lite (strata-q4-lite); unreleased until data/qwen4-sources.json says so
             for f, d in (getattr(s, "QWEN4_FAMILIES", None) or {}).items():
                 out[f] = {"title": d["title"], "about": d.get("about"), "tag": d["tag"], "license": d.get("license"), "vision": bool(d.get("vision", True)), "own_path": True, "qwen4": True}
+        if self.swift_qwen4_visible():                  # ukisai's Swift-Qwen4-35B-A3B GGUFs (setup.py SWIFT_FAMILIES): the same engine, its own repos; listed while data/swift-qwen4-sources.json says so
+            for f, d in (getattr(s, "SWIFT_FAMILIES", None) or {}).items():
+                out[f] = {"title": d["title"], "about": d.get("about"), "tag": d["tag"], "license": d.get("license"), "vision": bool(d.get("vision", True)), "own_path": True, "swift_qwen4": True}
         return out
 
     def qwen4_visible(self) -> bool:
@@ -652,6 +655,17 @@ class Strata:
                 return True
             return bool(qwen4_family.local_files(self.data_dir() / "models" / qwen4_family.FAMILY))
         except Exception:                               # noqa: BLE001 - the list never fails on this
+            return False
+
+    def swift_qwen4_visible(self) -> bool:
+        """Is Swift-Qwen4-35B-A3B (ukisai's GGUFs) in the model list: released (strata_control/swift_qwen4_family.py, data/swift-qwen4-sources.json), a source set by hand,
+        STRATA_SWIFT_QWEN4_SHOW=1, or a model file already in the data folder's models folder."""
+        try:
+            from strata_control import swift_qwen4_family
+            if os.environ.get(swift_qwen4_family.SHOW_ENV) == "1" or swift_qwen4_family.released() or swift_qwen4_family.sources():
+                return True
+            return bool(swift_qwen4_family.local_files(self.data_dir() / "models" / swift_qwen4_family.FAMILY))
+        except Exception:                                # noqa: BLE001 - the list never fails on this
             return False
 
     def ling32_visible(self) -> bool:
@@ -908,6 +922,35 @@ class Strata:
         have = qwen4_family.local_files(folder)
         return round(sum(qwen4_family.size_of(n) / 1e9 for n in names if n not in have), 1)
 
+    def swift_qwen4_size(self, family, model) -> dict | None:
+        """One Swift-Qwen4-35B-A3B GGUF build as a model-table row (the qwen4_size GGUF branch's shapes over swift_qwen4_fit): the download is the two shards (the second holds the
+        PLE table) and the picture reader; no drafter file (a GSQ-RCO build's draft layer is inside shard 1, the standard builds have none)."""
+        d = (getattr(self.setup_module(), "SWIFT_FAMILIES", None) or {}).get(family)
+        if not d or model not in d["models"]:
+            return None
+        from strata_control import swift_qwen4_family as SF, swift_qwen4_fit as F
+        return {"about": d["models"][model]["about"],
+                "download_gb": round((SF.gguf_files(model)["shard1"][1] + SF.gguf_files(model)["shard2"][1] + SF.gguf_mmproj(model)[1]) / 1e9, 1),
+                "ram_gb": d["models"][model]["ram_gb"], "arena_gb": round(F.gguf_trunk_bytes(model) / 1e9, 1),
+                "vision": SF.DEFAULT_VISION, "engine": None, "families": (family,), "context_fit": None, "swift_qwen4": True,
+                "footprint_gb": round((F.gguf_trunk_bytes(model) + F.gguf_ple_bytes(model)) / 1e9, 1), "format": "gguf", "label": SF.gguf_title(model)}
+
+    def swift_qwen4_fit_row(self, build, ram, usable, *, ctx=None) -> dict | None:
+        """Where a Swift build lives on this PC (swift_qwen4_fit.gguf_plan): the mode, the placement and the context menu — the same facts qwen4_fit_row gives for the qwen4 family's
+        GGUF builds (the engine is the same)."""
+        try:
+            from strata_control import qwen4_family, swift_qwen4_family as SF, swift_qwen4_fit as F
+            backend = self.qwen4_backend(usable)
+            unified = any(g.get("uma") for g in usable)
+            vram = max((float(g.get("vram_gb") or g.get("usable_gb") or 0) for g in usable), default=0.0) or None
+            need, ram_need, mode = F.gguf_plan(None if unified else vram, float(ram or 0.0), unified=unified, ctx=ctx or qwen4_fit.DEFAULT_CONTEXT, kv="int8", build=build)
+            return {"mode": mode, "backend": backend, "placement": {"vram_gb": round(need, 2), "ram_gb": round(ram_need, 2)},
+                    "contexts": F.contexts_for(build), "kv": "int8", "kv_choices": qwen4_family.kv_choices(build, backend), "kv_default": "int8",
+                    "mtp_available": SF.gguf_mtp_in_file(build), "loop_available": False, "expert_slots": F.gguf_expert_slots(None if unified else vram),
+                    "expert_slots_total": F.GGUF_EXPERT_SLOTS_TOTAL, "quant_hint": SF.GGUF_QUANTS[build].get("hint"), "format": "gguf", "label": SF.gguf_title(build)}
+        except Exception:                                # noqa: BLE001 - a row is an estimate, never a crash
+            return None
+
     def qwen4_fit_row(self, build, ram, usable, ctx: int | None = None, vision: bool = True, loop: bool = False, kv: str | None = None) -> dict | None:
         """Where Qwen4-35B-A3B `build` lives on this PC (strata_control/qwen4_fit.py): whole on the card, card + RAM, one memory pool, or too little memory; which PLE table (Q4 / Q8) the rule picks,
         whether `build` is the recommended one, and the engine-pick row of the card (how far the model was run on it).  None when the RAM is not known."""
@@ -1052,6 +1095,8 @@ class Strata:
             return self.ling32_size(family, model)
         if not d and family in (getattr(self.setup_module(), "QWEN4_FAMILIES", None) or {}):
             return self.qwen4_size(family, model)
+        if not d and family in (getattr(self.setup_module(), "SWIFT_FAMILIES", None) or {}):
+            return self.swift_qwen4_size(family, model)
         if not d or model not in d["models"]:
             return None
         size_gb = d["sha256"][d["file"].format(q=model)][0] / 1e9
@@ -2101,17 +2146,21 @@ class Strata:
         card_room = fit_label.card_room_gb(usable)
         have = {c.stem[len("strata-"):] for c in self.configs()}
         q4_offered = None                                # Qwen4: the builds this PC's engine package can run (the .strata tiers only where it holds strata-q4-lite: not on Intel Arc yet); None = all
+        swift_offered = None                            # Swift-Qwen4-35B-A3B: the same gate over swift_qwen4_family.offered_builds (the GSQ-RCO builds only on NVIDIA and AMD)
         if ram is not None and usable:
             try:
-                from strata_control import qwen4_family
+                from strata_control import qwen4_family, swift_qwen4_family
                 q4_offered = qwen4_family.offered_builds(self.qwen4_backend(usable), ram_gb=ram)
+                swift_offered = swift_qwen4_family.offered_builds(self.qwen4_backend(usable))
             except Exception:                            # noqa: BLE001 - the catalog never fails on this
-                q4_offered = None
+                q4_offered = swift_offered = None
         out = []
         for f, fd in sorted(families.items(), key=lambda kv: bool(kv[1].get("feed"))):      # the signed feed's models after the built-in ones (False sorts first, the order is kept)
             sizes = []
             for m in self.sizes_of(models, f):
                 if q4_offered is not None and f == "qwen4-35b-a3b" and m not in q4_offered:
+                    continue
+                if swift_offered is not None and f == "swift-qwen4-35b-a3b" and m not in swift_offered:
                     continue
                 own = self.own_size(f, m)
                 d = own or models[m]
@@ -2130,10 +2179,15 @@ class Strata:
                 ink = None
                 ling = None
                 q4 = None
+                sw = None
                 if d.get("qwen4"):                            # Qwen Qwen4-35B-A3B: the build rule and the engine-pick table (strata_control/qwen4_fit.py)
                     memory_gb, fit_gb = d["footprint_gb"], d["footprint_gb"]
                     q4 = self.qwen4_fit_row(m, ram, usable)
                     verdict = None if q4 is None else self._qwen4_verdict(q4, d["footprint_gb"], ram, card_room)
+                elif d.get("swift_qwen4"):                    # ukisai's Swift-Qwen4-35B-A3B GGUFs: the same engine, swift_qwen4_fit's rule
+                    memory_gb, fit_gb = d["footprint_gb"], d["footprint_gb"]
+                    sw = self.swift_qwen4_fit_row(m, ram, usable)
+                    verdict = None if sw is None else self._qwen4_verdict(sw, d["footprint_gb"], ram, card_room)
                 elif d.get("ling32"):                           # inclusionAI Ling-3.2-Air: the engine's memory-tier planner (strata_control/ling32_fit.py)
                     memory_gb, fit_gb = d["footprint_gb"], d["footprint_gb"]
                     ling = self.ling32_fit_row(m, ram, usable)       # pictures on, the default
@@ -2152,7 +2206,7 @@ class Strata:
                               **({"hy4": hy4} if hy4 else {}),
                               **({"inkling": ink} if ink else {}),
                               **({"ling32": ling} if ling else {}),
-                              **({"qwen4": q4} if q4 else {}), **self.qwen4_program_row(m, (q4 or {}).get("backend")),
+                              **({"qwen4": q4} if q4 else {}), **({"swift_qwen4": sw} if sw else {}), **self.qwen4_program_row(m, (q4 or {}).get("backend")),
                               **({"format": d["format"]} if d.get("format") else {}),
                               **({"gpu_vendor": d["gpu_vendor"], "label": d["label"]} if d.get("gpu_vendor") else {}),
                               **({"offered": False} if d.get("offered") is False else {}),

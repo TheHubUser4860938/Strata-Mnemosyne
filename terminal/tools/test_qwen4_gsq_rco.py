@@ -19,8 +19,9 @@ sys.path.insert(1, str(HERE.parent))
 import setup  # noqa: E402
 from strata_control import model_scan, prepared_files, qwen4_family as F, qwen4_fit  # noqa: E402
 
-UD = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL")
+UD = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL")
 GSQ = ("GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S")
+ABLGSQ = ("GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated")   # SC117's abliterated GSQ-RCO pair, 2026-12-12
 HEX64, HEX40 = re.compile(r"^[0-9a-f]{64}$"), re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -31,26 +32,36 @@ def engine(version):
 
 class Rows(unittest.TestCase):
     def test_the_builds_are_appended_after_the_six_and_nothing_before_them_moved(self):
-        self.assertEqual(F.GGUF_BUILDS, UD + GSQ)
-        self.assertEqual(F.GSQ_BUILDS, GSQ)
+        self.assertEqual(F.GGUF_BUILDS, UD + GSQ + ABLGSQ)
+        self.assertEqual(F.GSQ_BUILDS, GSQ + ABLGSQ)
         self.assertEqual((F.GGUF_BUILD, F.DEFAULT_BUILD), ("UD-Q4_K_XL", "Compact"))
-        self.assertEqual(F.ALL_BUILDS, F.BUILDS + UD + GSQ)
+        self.assertEqual(F.ALL_BUILDS, F.BUILDS + UD + GSQ + ABLGSQ)
         self.assertEqual(qwen4_fit.GGUF_QUANT_NAMES, F.GGUF_BUILDS)
 
     def test_every_row_is_pinned(self):
-        for b in GSQ:
+        for b in GSQ + ABLGSQ:
             row = F.GGUF_QUANTS[b]
             name, size, sha = row["shard1"]
             self.assertTrue(name.startswith("Qwen4-35B-A3B-GSQ-RCO-") and name.endswith("-00001-of-00002.gguf"), name)
             self.assertGreater(size, 10 ** 10)
             self.assertRegex(sha, HEX64)
             self.assertRegex(row["revision"], HEX40)
-            self.assertEqual(row["repo"], "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF")
+            self.assertEqual(row["repo"], "SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF" if b in ABLGSQ else "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF")
             self.assertEqual(row["remote"], name)
             self.assertIsNone(row["top1"])              # not measured: never invented
             self.assertEqual(row["split_args"], [])      # IQ1_S is read natively; the one-line switch is here
             self.assertEqual(tuple(row["backends"]), ("cuda", "hip"))
             self.assertEqual(row["ple"], "Q8_0")
+
+    def test_the_abliterated_rows_are_pinned(self):
+        # SC117's repo a2172b7e (2026-12-12): shard-1 sizes identical to ISTA's rows (the transplant re-encodes 78 tensors in place), oids from the repo tree
+        self.assertEqual(F.GGUF_QUANTS["GSQ-RCO-IQ2_S-abliterated"]["shard1"], ("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-abliterated-00001-of-00002.gguf", 13_386_391_840, "e3a5937bda38d3fed42c6897b32abb40c56faf837e9403c5be98881319bd0c38"))
+        self.assertEqual(F.GGUF_QUANTS["GSQ-RCO-IQ3_XXS-abliterated"]["shard1"], ("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf", 15_537_914_144, "8c10000e08a4c97def0fdddf0aeda3bb9c801c832eb256d56aee03c0b5e4b4f3"))
+        for b in ABLGSQ:
+            row = F.GGUF_QUANTS[b]
+            self.assertEqual(row["revision"], "a2172b7ef252d1e0a0b533fe8dfb5d57c03cbc6f")
+            self.assertTrue(row["mtp_in_file"])            # blk.40 patched in place 2026-12-07 (SC117's README)
+            self.assertNotIn("mtp_patch", row)             # no earlier revision of these files to upgrade from
 
     def test_the_sizes_are_the_hub_files(self):
         self.assertEqual(F.GGUF_QUANTS["GSQ-RCO-IQ2_S"]["shard1"][1], 13_386_391_840)
@@ -61,7 +72,7 @@ class Rows(unittest.TestCase):
 
     def test_the_table_is_ISTAs_ngram_q8_0_file_byte_for_byte(self):
         # ISTA's ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf (21,760,487,616 B, sha 537fac73...) is Unsloth's UD-Q6_K_XL shard 2: one pinned file serves both, no new download variant
-        for b in GSQ:
+        for b in GSQ + ABLGSQ:
             name, size, sha = F.gguf_files(b)["shard2"]
             self.assertEqual((size, sha), (21_760_487_616, "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"))
             self.assertEqual(F.gguf_files(b)["mmproj"], F.GGUF_FILES["mmproj"])          # the picture reader is the existing role, unchanged
@@ -95,9 +106,10 @@ class Rows(unittest.TestCase):
         self.assertEqual(qwen4_fit.gguf_mtp_bytes("UD-Q4_K_XL"), 923 * 2 ** 20)
         self.assertEqual(qwen4_fit.gguf_mtp_fetch_bytes("UD-Q4_K_XL"), 1_717_000_000)
         for b in UD:
-            self.assertEqual(F.gguf_source(b), (F.GGUF_REPO, F.GGUF_REVISION))
+            abliterated = F.gguf_vendor(b) == "SC117"                          # UD-Q5_K_XL and UD-Q8_K_XL are SC117's re-quants (2026-12-04), Q2/Q3/Q4_K_M too: their sources are SC117's repo, HF-only
+            self.assertEqual(F.gguf_source(b), (F.ABLITERATED_REPO, F.ABLITERATED_REVISION) if abliterated else (F.GGUF_REPO, F.GGUF_REVISION))
             self.assertEqual(F.gguf_remote(b)["shard1"], b + "/" + F.GGUF_QUANTS[b]["shard1"][0])
-            self.assertTrue(setup.qwen4_gguf_on_modelscope(b))
+            self.assertEqual(setup.qwen4_gguf_on_modelscope(b), not abliterated)
 
 
 class Offering(unittest.TestCase):
@@ -446,8 +458,8 @@ class Notices(unittest.TestCase):
             self.assertFalse(any("not offered" in n.text for n in S._check_qwen4_gguf(s, vram_gb=24.0, ram_gb=64.0, vendor="nvidia")))
 
 
-WITH_COST = ("GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_S")                # the rows with "run_env": STRATA_SPEC_COST=1 was positive on both (R9700 and RTX 5090) and mixed on IQ3_XXS
-WITHOUT_COST = UD + ("GSQ-RCO-IQ3_XXS",)
+WITH_COST = ("GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated")                # the rows with "run_env": STRATA_SPEC_COST=1 was positive on both (R9700 and RTX 5090) and mixed on IQ3_XXS; the abliterated IQ2_S mirrors ISTA's decision (same tensors, 2026-12-12)
+WITHOUT_COST = UD + ("GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_XXS-abliterated")
 
 
 class RunEnv(unittest.TestCase):

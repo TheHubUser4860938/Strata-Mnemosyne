@@ -3436,7 +3436,7 @@ class StrataEngine:
                 # by the next one.  The control lines (and the admission's slot) stay quarantined until it does.
                 self._quarantine_control(undrained, born, lines_q, slot if undrained == "BADM" else None, holding)
                 holding, handed = False, True
-                if slot is not None and undrained == "DONE" and same:
+                if slot is not None and undrained == "DONE" and self.gen == born:
                     # #4451 bookkeeping: the DONE quarantine hands off the control lines but not the slot - its
                     # busy is freed at BDONE - so clear the slot's own record here: the Monitor shows the slot
                     # empty and the LRU sees this request as the one that used it last.
