@@ -198,3 +198,6 @@ _tmp_audit/
 
 # research notes: on the box, not in git (owner, 2026-12-12)
 /terminal/spikes/memory_systems/*.md
+
+# spike run-state: ops state on the box, carries conversation facts (owner, 2026-12-12: PII)
+/terminal/spikes/cartridge/state/
