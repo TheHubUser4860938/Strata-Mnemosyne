@@ -10,6 +10,7 @@
 // near-ties (where a float difference decides).  It also asserts that the 2**-14 CLAMP CANNOT TRIGGER for this
 // model's geometry - see below - so the absence of a clamp test is a proven fact rather than an omission.
 #include "strata/kernels/router_top10.hpp"
+#include "strata/kernels/native_router.hpp"
 #include "strata/core/router_runtime.hpp"
 
 #include <cuda_runtime.h>
@@ -134,11 +135,12 @@ void reference_eq4(const float* logits, int n_expert, int k_runtime, int k_train
     }
 }
 
-// One Eq.4 case: the atomics generate.cpp's resolve sets, then the kernel (router_top10, or router_top10_variant
-// when variant >= 0), against reference_eq4.  The emitted mass is sum_top_kr / sum_top_kt - not 1 except at
-// k_runtime == k_train - so this reports the mass range instead of |sum-1|.
+// One Eq.4 case: the atomics generate.cpp's resolve sets, then the kernel (router_top10, router_top10_variant when
+// variant >= 0, or native_router_topk_logits when native), against reference_eq4.  The emitted mass is
+// sum_top_kr / sum_top_kt - not 1 except at k_runtime == k_train - so this reports the mass range instead of
+// |sum-1|.
 int run_case_eq4(const char* name, const std::vector<float>& logits, int n_tokens, int n_expert, int k_runtime,
-                 int k_train, double tol, int variant) {
+                 int k_train, double tol, int variant, int native = 0) {
     std::vector<int> h_ids((size_t) n_tokens * k_runtime);
     std::vector<float> h_w((size_t) n_tokens * k_runtime);
     std::vector<int> r_ids((size_t) n_tokens * k_runtime);
@@ -155,12 +157,26 @@ int run_case_eq4(const char* name, const std::vector<float>& logits, int n_token
     check(cudaMalloc(&d_ids, h_ids.size() * sizeof(int)), "malloc ids");
     check(cudaMalloc(&d_w, h_w.size() * sizeof(float)), "malloc w");
     check(cudaMemcpy(d_l, logits.data(), logits.size() * sizeof(float), cudaMemcpyHostToDevice), "copy");
+    cudaStream_t nstream = nullptr;
+#ifdef STRATA_Q4_OPT
+    if (native && cudaStreamCreate(&nstream) != cudaSuccess) {
+        std::fprintf(stderr, "  %-26s *** cudaStreamCreate failed ***\n", name);
+        return 1;
+    }
+#endif
     strata::core::set_router_topk_runtime(k_runtime, 1, k_train);
     bool ran = true;
+#ifdef STRATA_Q4_OPT
+    if (native) strata::kernels::native_router_topk_logits(d_l, d_ids, d_w, n_tokens, nstream);
+    else
+#endif
     if (variant >= 0) ran = strata::kernels::router_top10_variant(d_l, n_tokens, n_expert, k_runtime, d_ids, d_w,
                                                                   nullptr, variant);
     else strata::kernels::router_top10(d_l, n_tokens, n_expert, k_runtime, d_ids, d_w, nullptr);
     strata::core::set_router_topk_runtime(0, 0, 0);
+#ifdef STRATA_Q4_OPT
+    if (nstream) cudaStreamDestroy(nstream);
+#endif
     if (!ran) {
         std::fprintf(stderr, "  %-26s *** router_top10_variant(%d) refused the case ***\n", name, variant);
         cudaFree(d_l); cudaFree(d_ids); cudaFree(d_w);
@@ -248,24 +264,29 @@ int main(int argc, char** argv) {
     // ---- Eq.4 (--router-norm-cal token_alpha, arXiv:2612.13386): the denominator is the sum of the top-k_train
     // probabilities.  k_runtime < k_train shrinks the emitted mass (the paper's norm-overshoot correction),
     // k_runtime > k_train grows it past 1 (trained scale, more experts), k_runtime == k_train is a no-op.  256x8
-    // is the q4_lite shape and 512x10 the Flash-Next one; the kernel is geometry-free and both arms run the same
-    // portable kernel.  The all-equal arms pin the exact masses (0.5 and 2.0) and the tie rule under the
-    // k_sel = max(k_runtime, k_train) selection loop; the variant arm runs the fast kernel's Eq.4 path.
+    // is the q4_lite shape and 512x10 the Flash-Next one; the portable arms are geometry-free, and the two
+    // native-router arms run q4's fused logits router (route_topk_logits).  The all-equal arms pin the exact
+    // masses (0.5 and 2.0) and the tie rule under the m = max(k_runtime, k_train) selection loop; the
+    // fast-kernel arm runs the portable fast kernel's Eq.4 path.
     int bad_eq4 = 0;
     {
         struct Eq4Case {
-            int ne, kt, kr, dist, variant;
+            int ne, kt, kr, dist, variant, native;
             const char* tag;
         };
         const Eq4Case cases[] = {
-            {256, 8, 4, 0, -1, "eq4 q4 256x8->4 random"},
-            {256, 8, 16, 0, -1, "eq4 q4 256x8->16 random"},
-            {256, 8, 4, 1, -1, "eq4 q4 256x8->4 all-equal"},
-            {256, 8, 16, 1, -1, "eq4 q4 256x8->16 all-equal"},
-            {256, 8, 8, 0, -1, "eq4 q4 256x8->8 no-op"},
-            {512, 10, 16, 0, -1, "eq4 fn 512x10->16 random"},
-            {256, 8, 16, 2, -1, "eq4 q4 256x8->16 dominant"},
-            {256, 8, 16, 0, 1, "eq4 q4 256x8->16 fast-kernel"},
+            {256, 8, 4, 0, -1, 0, "eq4 q4 256x8->4 random"},
+            {256, 8, 16, 0, -1, 0, "eq4 q4 256x8->16 random"},
+            {256, 8, 4, 1, -1, 0, "eq4 q4 256x8->4 all-equal"},
+            {256, 8, 16, 1, -1, 0, "eq4 q4 256x8->16 all-equal"},
+            {256, 8, 8, 0, -1, 0, "eq4 q4 256x8->8 no-op"},
+            {512, 10, 16, 0, -1, 0, "eq4 fn 512x10->16 random"},
+            {256, 8, 16, 2, -1, 0, "eq4 q4 256x8->16 dominant"},
+            {256, 8, 16, 0, 1, 0, "eq4 q4 256x8->16 fast-kernel"},
+#ifdef STRATA_Q4_OPT
+            {256, 8, 16, 0, -1, 1, "eq4 q4 256x8->16 native-router"},
+            {256, 8, 4, 1, -1, 1, "eq4 q4 256x8->4 all-equal native"},
+#endif
         };
         for (const Eq4Case& cs : cases) {
             std::vector<float> v((size_t) NT * cs.ne);
@@ -276,13 +297,13 @@ int main(int argc, char** argv) {
             } else {
                 for (int t = 0; t < NT; ++t) v[(size_t) t * cs.ne + (t % cs.ne)] = 20.0f;
             }
-            bad_eq4 += run_case_eq4(cs.tag, v, NT, cs.ne, cs.kr, cs.kt, 1e-5, cs.variant);
+            bad_eq4 += run_case_eq4(cs.tag, v, NT, cs.ne, cs.kr, cs.kt, 1e-5, cs.variant, cs.native);
         }
     }
 
     std::printf("\nrouter_top10: %d failures over 4 distributions x %d tokens x %d experts, top-%d\n", bad, NT, NE,
                 K);
-    std::printf("router_top10 eq4: %d failures over 8 arms\n", bad_eq4);
+    std::printf("router_top10 eq4: %d failures over the Eq.4 arms\n", bad_eq4);
     if (bad || bad_eq4) return 1;
     if (selftest) std::printf("router_top10_parity OK\n");
     return 0;

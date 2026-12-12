@@ -21,6 +21,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 #include "strata/kernels/native_router.hpp"
+#include "strata/core/router_runtime.hpp"
 #include <cuda_runtime.h>
 #include <atomic>
 #include <cfloat>
@@ -209,16 +210,21 @@ __global__ void route_topk(const float* __restrict__ logits, int32_t* __restrict
 // qwen4-opt (alesha-pro/Strata 0d42d69f1a): the 256 / 8 router of the q4_lite shape without the full softmax.  Top-K on the logits (exp is monotonic, the 1 / sum
 // over all experts cancels in the renormalisation), then the softmax of the K selected logits only: 8 expf instead of 256.  The same experts as route_topk, the
 // weights within fp32 rounding of it.  A separate kernel: route_topk (Qwen3.6, the Coder) keeps its bits.
+// --active-experts (feat/q4lite-k16-eq4): K is the runtime top-k (4..16, the launcher instantiates the range) and
+// kt the model's k_train under --router-norm-cal token_alpha (Eq.4 of arXiv:2612.13386): the denominator is the
+// sum of the top-kt weights, so the kernel selects m = max(K, kt) ranks and emits only K.  kt == 0 keeps the
+// selected-sum renormalisation; m <= 16 because both the flag and k_train are guarded to 16.
 template <int NE, int K>
 __launch_bounds__(256, 1)
 __global__ void route_topk_logits(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
-                                  int n_tok) {
+                                  int n_tok, int kt) {
     static_assert(NE % 32 == 0 && K <= 32, "experts in whole warps, at most 32 picks");
     constexpr int V = NE / 32;
     const int tk = (int) blockIdx.x * 8 + (int) threadIdx.y;
     if (tk >= n_tok) return;
     logits += (size_t) tk * NE; ids += (size_t) tk * K; weights += (size_t) tk * K;
     const int lane = threadIdx.x;
+    const int m = K > kt ? K : kt;          // Eq.4: the ranks selected are max(K, kt); the emitted are K
     float values[V];
 #pragma unroll
     for (int i = 0; i < V; ++i) {
@@ -227,8 +233,7 @@ __global__ void route_topk_logits(const float* __restrict__ logits, int32_t* __r
     }
     float sel_logit = -FLT_MAX;
     float top0_logit = -FLT_MAX;
-#pragma unroll
-    for (int rank = 0; rank < K; ++rank) {
+    for (int rank = 0; rank < m; ++rank) {   // runtime bound: m <= 16; the per-rank warp reductions dominate, not the loop
         float best = values[0];
         int expert = lane;
 #pragma unroll
@@ -247,15 +252,17 @@ __global__ void route_topk_logits(const float* __restrict__ logits, int32_t* __r
             for (int i = 0; i < V; ++i) {
                 if (lane + i * 32 == expert) values[i] = -INFINITY;   // unrolled register mask: no dynamic values[expert / 32] local-memory spill
             }
-            ids[rank] = expert;
+            if (rank < K) ids[rank] = expert;   // Eq.4: ranks K..m-1 feed the denominator only
         }
         if (rank == lane) sel_logit = best;
     }
-    const float w_raw = (lane < K) ? expf(sel_logit - top0_logit) : 0.0f;
+    const float w_raw = (lane < m) ? expf(sel_logit - top0_logit) : 0.0f;
     float selected_sum = w_raw;
 #pragma unroll
     for (int mask = 16; mask; mask >>= 1) selected_sum += __shfl_xor_sync(0xffffffffu, selected_sum, mask, 32);
-    selected_sum = max(selected_sum, 6.103515625e-5f);
+    float den = 0.0f;
+    for (int i = 0; i < kt; ++i) den += __shfl_sync(0xffffffffu, w_raw, i);   // the top-kt weights (kt <= m)
+    selected_sum = max(kt > 0 ? den : selected_sum, 6.103515625e-5f);
     if (lane < K) weights[lane] = w_raw / selected_sum;
 }
 #endif
@@ -305,11 +312,35 @@ void native_router_topk(const float* logits, int32_t* ids, float* weights, int n
 }
 #ifdef STRATA_Q4_OPT
 void native_router_topk_logits(const float* logits, int32_t* ids, float* weights, int n_tok, void* stream) {
-    if (!stream || n_tok < 1 || !valid(logits, (size_t) n_tok * 256 * 4) || !valid(ids, (size_t) n_tok * 8 * 4) ||
-        !valid(weights, (size_t) n_tok * 8 * 4))
-        throw std::invalid_argument("native_router_topk_logits: a stream and aligned [n,256] / [n,8] buffers");
-    route_topk_logits<256, 8><<<(unsigned) ((n_tok + 7) / 8), dim3(32, n_tok < 8 ? n_tok : 8), 0, static_cast<cudaStream_t>(stream)>>>(
-        logits, ids, weights, n_tok);
+    // --active-experts (feat/q4lite-k16-eq4): k is the runtime top-k (generate.cpp's resolve sets it; every caller
+    // holds buffers of that stride), kt the model's k_train under --router-norm-cal token_alpha.  The kernel is
+    // instantiated for the whole 4..16 range the flag admits.
+    const int k = strata::core::router_topk_runtime();
+    const int kt = strata::core::router_norm_runtime() != 0 ? strata::core::router_ktrain() : 0;
+    if (!stream || n_tok < 1 || k < 4 || k > 16 || (kt > 0 && kt > 16)
+        || !valid(logits, (size_t) n_tok * 256 * 4) || !valid(ids, (size_t) n_tok * k * 4)
+        || !valid(weights, (size_t) n_tok * k * 4))
+        throw std::invalid_argument(
+            "native_router_topk_logits: a stream, a runtime k in 4..16 and aligned [n,256] / [n,k] buffers");
+    const dim3 block(32, n_tok < 8 ? n_tok : 8);
+    const dim3 grid((unsigned) ((n_tok + 7) / 8));
+    cudaStream_t s = static_cast<cudaStream_t>(stream);
+    switch (k) {
+        case 4:  route_topk_logits<256, 4><<<grid, block, 0, s>>>(logits, ids, weights, n_tok, kt); break;
+        case 5:  route_topk_logits<256, 5><<<grid, block, 0, s>>>(logits, ids, weights, n_tok, kt); break;
+        case 6:  route_topk_logits<256, 6><<<grid, block, 0, s>>>(logits, ids, weights, n_tok, kt); break;
+        case 7:  route_topk_logits<256, 7><<<grid, block, 0, s>>>(logits, ids, weights, n_tok, kt); break;
+        case 8:  route_topk_logits<256, 8><<<grid, block, 0, s>>>(logits, ids, weights, n_tok, kt); break;
+        case 9:  route_topk_logits<256, 9><<<grid, block, 0, s>>>(logits, ids, weights, n_tok, kt); break;
+        case 10: route_topk_logits<256, 10><<<grid, block, 0, s>>>(logits, ids, weights, n_tok, kt); break;
+        case 11: route_topk_logits<256, 11><<<grid, block, 0, s>>>(logits, ids, weights, n_tok, kt); break;
+        case 12: route_topk_logits<256, 12><<<grid, block, 0, s>>>(logits, ids, weights, n_tok, kt); break;
+        case 13: route_topk_logits<256, 13><<<grid, block, 0, s>>>(logits, ids, weights, n_tok, kt); break;
+        case 14: route_topk_logits<256, 14><<<grid, block, 0, s>>>(logits, ids, weights, n_tok, kt); break;
+        case 15: route_topk_logits<256, 15><<<grid, block, 0, s>>>(logits, ids, weights, n_tok, kt); break;
+        case 16: route_topk_logits<256, 16><<<grid, block, 0, s>>>(logits, ids, weights, n_tok, kt); break;
+        default: throw std::invalid_argument("native_router_topk_logits: unreachable k");
+    }
     const auto error = cudaGetLastError();
     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
 }
