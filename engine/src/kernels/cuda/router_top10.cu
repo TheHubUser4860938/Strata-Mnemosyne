@@ -53,6 +53,7 @@
 //     version was O(k*n) with a serial `exp` inside.
 #include "strata/kernels/router_top10.hpp"
 #include "strata/core/nv8211.hpp"
+#include "strata/core/router_runtime.hpp"
 
 #include <cuda_runtime.h>
 
@@ -65,10 +66,27 @@ namespace {
 
 constexpr int RT_MAX_THREADS = 512;
 
+// --active-experts / --router-norm-cal (Eq.4 of arXiv:2612.13386 "Watch Your Norms"): when the norm is on, the
+// kernels select k_sel = max(k, k_train) ranks so the denominator can sum the top-k_train probabilities (the
+// trained-scale renormalisation), and emit only the first k.  kt is the rank the denominator stops at; 0 leaves
+// every kernel on ggml's selected-sum renormalisation.  generate.cpp's resolve sets both atomics before any
+// launch; an unset k_train (0) also leaves the norm off, so the tests' direct calls are untouched.
+inline void eq4_split(int k, int& k_sel, int& kt) {
+    k_sel = k;
+    kt = 0;
+    if (strata::core::router_norm_runtime() != 0) {
+        const int kt_raw = strata::core::router_ktrain();
+        if (kt_raw > 0) {
+            k_sel = k > kt_raw ? k : kt_raw;
+            kt = k_sel < kt_raw ? k_sel : kt_raw;
+        }
+    }
+}
+
 /// One BLOCK per token, so the reductions have somewhere to happen.  `n_tokens` is 1 in decode; the grid keeps
 /// the batch case working without a second code path.
 __global__ void router_top10_kernel(const float* __restrict__ logits, int n_tokens, int n_expert, int k,
-                                    int* __restrict__ ids, float* __restrict__ weights) {
+                                    int* __restrict__ ids, float* __restrict__ weights, int k_sel, int kt) {
     // **`s_taken` IS FIRST SO THE OTHER TWO KEEP THEIR ALIGNMENT WITHOUT AN OFFSET PARAMETER**, and `s_p`'s
     // existing `s_ex + n_expert` stays correct because it is relative to `s_ex`.  One byte per expert.
     extern __shared__ unsigned char s_raw[];
@@ -143,7 +161,10 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
     for (int e = tid; e < n_expert; e += nt) s_taken[e] = 0;
     __syncthreads();
 
-    for (int i = 0; i < k; ++i) {
+    // Eq.4 (--router-norm-cal token_alpha): the denominator's accumulator.  Only tid == 0 touches it (it is the
+    // thread that writes the ranks); every other thread's copy is dead.
+    double den = 0.0;
+    for (int i = 0; i < k_sel; ++i) {
         float bv = -INFINITY;
         int bi = n_expert;               // a sentinel that loses to every real index
         for (int e = tid; e < n_expert; e += nt) {
@@ -168,8 +189,11 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
                 if (ov > v || (ov == v && oi < ix)) { v = ov; ix = oi; }
             }
             if (tid == 0 && ix < n_expert) {
-                ids[(size_t) t * k + i] = ix;
-                weights[(size_t) t * k + i] = v;
+                if (i < k) {                       // Eq.4: ranks k..k_sel-1 feed the denominator only
+                    ids[(size_t) t * k + i] = ix;
+                    weights[(size_t) t * k + i] = v;
+                }
+                if (i < kt) den += v;
                 s_taken[ix] = 1;
             }
         }
@@ -177,11 +201,13 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
     }
     __syncthreads();
 
-    // ---- renormalise, with ggml's lower clamp.  Order preserved.
+    // ---- renormalise, with ggml's lower clamp.  Order preserved.  Eq.4 (--router-norm-cal token_alpha): the
+    // denominator is the sum of the top-k_train probabilities accumulated by the rank loop (den), not the sum of
+    // the emitted set - the trained-scale renormalisation; kt == 0 keeps ggml's.
     if (tid == 0) {
         double s = 0.0;
         for (int i = 0; i < k; ++i) s += (double) weights[(size_t) t * k + i];
-        const double sc = fmax(s, 6.103515625e-05);       // 2**-14
+        const double sc = fmax(kt > 0 ? den : s, 6.103515625e-05);       // 2**-14
         for (int i = 0; i < k; ++i)
             weights[(size_t) t * k + i] = (float) ((double) weights[(size_t) t * k + i] / sc);
     }
@@ -198,7 +224,7 @@ __global__ void router_top10_kernel(const float* __restrict__ logits, int n_toke
 constexpr int RW_PER = 8;   // n_expert <= 64 * 8
 __global__ void __launch_bounds__(64) router_top10_wave_kernel(const float* __restrict__ logits, int n_tokens,
                                                                int n_expert, int k, int* __restrict__ ids,
-                                                               float* __restrict__ weights) {
+                                                               float* __restrict__ weights, int k_sel, int kt) {
     __shared__ double s_ex[64 * RW_PER];
     __shared__ double s_sum;
     const int t = blockIdx.x;
@@ -235,7 +261,9 @@ __global__ void __launch_bounds__(64) router_top10_wave_kernel(const float* __re
         p[j] = e < n_expert ? (float) (s_ex[e] * inv) : -INFINITY;
     }
     unsigned taken = 0;
-    for (int i = 0; i < k; ++i) {
+    // Eq.4 (--router-norm-cal token_alpha): denominator accumulator, lane 0 only (see router_top10_kernel).
+    double den = 0.0;
+    for (int i = 0; i < k_sel; ++i) {
         float bv = -INFINITY;
         int bi = n_expert;
 #pragma unroll
@@ -252,12 +280,16 @@ __global__ void __launch_bounds__(64) router_top10_wave_kernel(const float* __re
         }
         if (bi >= n_expert) break;
         if ((bi & 63) == lane) taken |= 1u << (bi >> 6);
-        if (lane == 0) { ids[(size_t) t * k + i] = bi; weights[(size_t) t * k + i] = bv; }
+        if (lane == 0) {
+            if (i < k) { ids[(size_t) t * k + i] = bi; weights[(size_t) t * k + i] = bv; }
+            if (i < kt) den += bv;
+        }
     }
     if (lane == 0) {
         double s = 0.0;
         for (int i = 0; i < k; ++i) s += (double) weights[(size_t) t * k + i];
-        const double sc = fmax(s, 6.103515625e-05);       // 2**-14
+        // Eq.4: the denominator is the top-k_train sum (den), not the emitted set's; kt == 0 keeps ggml's.
+        const double sc = fmax(kt > 0 ? den : s, 6.103515625e-05);       // 2**-14
         for (int i = 0; i < k; ++i)
             weights[(size_t) t * k + i] = (float) ((double) weights[(size_t) t * k + i] / sc);
     }
@@ -282,7 +314,7 @@ __global__ void __launch_bounds__(64) router_top10_wave_kernel(const float* __re
 // kernel above.
 template <bool FORCE_SERIAL>
 __global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n_tokens, int n_expert, int k,
-                                         int* __restrict__ ids, float* __restrict__ weights) {
+                                         int* __restrict__ ids, float* __restrict__ weights, int k_sel, int kt) {
     extern __shared__ unsigned char s_raw[];
     const size_t taken_bytes = ((size_t) n_expert + 15u) & ~(size_t) 15u;
     double* s_ex = (double*) (s_raw + taken_bytes);
@@ -346,7 +378,7 @@ __global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n
     }
     float my_w = 0.0f;
     int my_id = 0, nsel = 0;
-    for (int i = 0; i < k; ++i) {
+    for (int i = 0; i < k_sel; ++i) {
         float bv = -INFINITY;
         int bi = n_expert;   // a sentinel that loses to every real index
 #pragma unroll
@@ -362,16 +394,20 @@ __global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n
         if (lane == i) { my_w = bv; my_id = bi; }
         nsel = i + 1;
     }
-    if (nsel == k) {
+    if (nsel == k_sel) {
         double s = 0.0;
         for (int i = 0; i < k; ++i) s += (double) __shfl_sync(0xffffffffu, my_w, i);
-        const double sc = fmax(s, 6.103515625e-05);       // 2**-14
+        // Eq.4 (--router-norm-cal token_alpha): the denominator is the sum of the top-k_train weights (the first
+        // kt ranks, all inside the selected set when nsel == k_sel); kt == 0 keeps ggml's selected-sum renorm.
+        double den = 0.0;
+        for (int i = 0; i < kt; ++i) den += (double) __shfl_sync(0xffffffffu, my_w, i);
+        const double sc = fmax(kt > 0 ? den : s, 6.103515625e-05);       // 2**-14
         if (lane < k) {
             ids[(size_t) t * k + lane] = my_id;
             weights[(size_t) t * k + lane] = (float) ((double) my_w / sc);
         }
     } else {   // router_top10_kernel's tail exactly: unwritten ranks keep what the buffer held and are renormalised too
-        if (lane < nsel) { ids[(size_t) t * k + lane] = my_id; weights[(size_t) t * k + lane] = my_w; }
+        if (lane < nsel && lane < k) { ids[(size_t) t * k + lane] = my_id; weights[(size_t) t * k + lane] = my_w; }
         __threadfence();
 #if !defined(__HIPCC__)
         __syncwarp();
@@ -392,18 +428,20 @@ void launch_generic(const float* logits, int n_tokens, int n_expert, int k, int*
     threads = (threads + 31) & ~31;
     const size_t taken_bytes = ((size_t) n_expert + 15u) & ~(size_t) 15u;
     const size_t smem = taken_bytes + (size_t) n_expert * sizeof(double) + (size_t) n_expert * sizeof(float);
+    int k_sel = 0, kt = 0;
+    eq4_split(k, k_sel, kt);   // Eq.4 (--router-norm-cal token_alpha): the selected-set size and the denominator rank
     if (mode == 1) {
         router_top10_fast_kernel<false><<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(
-            logits, n_tokens, n_expert, k, ids, weights);
+            logits, n_tokens, n_expert, k, ids, weights, k_sel, kt);
         return;
     }
     if (mode == 2) {
         router_top10_fast_kernel<true><<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(
-            logits, n_tokens, n_expert, k, ids, weights);
+            logits, n_tokens, n_expert, k, ids, weights, k_sel, kt);
         return;
     }
     router_top10_kernel<<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(
-        logits, n_tokens, n_expert, k, ids, weights);
+        logits, n_tokens, n_expert, k, ids, weights, k_sel, kt);
 }
 #endif
 
@@ -481,8 +519,10 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
     }
 #if defined(STRATA_HIP_GFX906)
     if (n_expert <= 64 * RW_PER && !std::getenv("STRATA_ROUTER_BLOCK")) {
+        int k_sel = 0, kt = 0;
+        eq4_split(k, k_sel, kt);   // Eq.4 (--router-norm-cal token_alpha): see launch_generic
         router_top10_wave_kernel<<<(unsigned) n_tokens, 64, 0, (cudaStream_t) stream>>>(logits, n_tokens, n_expert, k,
-                                                                                       ids, weights);
+                                                                                       ids, weights, k_sel, kt);
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) {
             std::fprintf(stderr, "router_top10 launch: %s\n", cudaGetErrorString(e));
@@ -499,8 +539,10 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
     const size_t taken_bytes = ((size_t) n_expert + 15u) & ~(size_t) 15u;
     const size_t smem =
         taken_bytes + (size_t) n_expert * sizeof(double) + (size_t) n_expert * sizeof(float);
+    int k_sel = 0, kt = 0;
+    eq4_split(k, k_sel, kt);   // Eq.4 (--router-norm-cal token_alpha): see launch_generic
     router_top10_kernel<<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(
-        logits, n_tokens, n_expert, k, ids, weights);
+        logits, n_tokens, n_expert, k, ids, weights, k_sel, kt);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
         std::fprintf(stderr, "router_top10 launch: %s\n", cudaGetErrorString(e));

@@ -17,6 +17,7 @@
 #include "strata/core/window_evict.hpp"
 #include "strata/core/expert_nibble.hpp"
 #include "strata/core/pin_budget.hpp"
+#include "strata/core/router_runtime.hpp"
 #include "strata/core/tap_plan.hpp"
 #if defined(STRATA_VERIFY_HGL)
 #include "strata/core/host_graph_launch.hpp"
@@ -1114,8 +1115,17 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         err = "verify: " + why + " (the verify window reproduces the default native decode path)";
         return false;
     }
-    if (!strata::kernels::fused_gr_supported(g.n_embd, g.hc, g.hc_lr) || ss.k != (int) strata::core::kCompiledGeometry.n_expert_used || g.ssm_state_size != 128 ||
-        g.ssm_d_conv != 4) {
+    // --active-experts (feat/q4lite-k16-eq4): the artifact-fingerprint guard stays - a GGUF whose expert_used_count
+    // differs from the compiled geometry still fails here - but an explicit runtime top-k passes: generate.cpp's
+    // resolve sets strata::core::router_topk_runtime() to the K this run's sessions were sized with, and every
+    // KU-baked kernel in the verify window is either gated to k == the compiled KU (route_and_plan_256x8, the vec4
+    // combine, the native 256x8 router) or takes k at runtime (router_top10/moe_route_window, resident_plan, the
+    // scalar combine, the doorbell pools).  verify_kernels.cu's only compiled-KU use is the resident-plan capacity,
+    // which holds for k <= 16 (kVerifyMaxT * 16 <= kResidentPlanMax on every STRATA_VERIFY_MAX_T).
+    const bool override_ok = ss.k >= 4 && ss.k <= 16 && ss.k == strata::core::router_topk_runtime();
+    if (!strata::kernels::fused_gr_supported(g.n_embd, g.hc, g.hc_lr)
+        || (ss.k != (int) strata::core::kCompiledGeometry.n_expert_used && !override_ok)
+        || g.ssm_state_size != 128 || g.ssm_d_conv != 4) {
         err = "verify: geometry differs from the artifact's";
         return false;
     }

@@ -6670,7 +6670,14 @@ int main(int argc, char** argv) {
         int active = o.active_experts;
         if (active == 0) active = k_train;
         const bool norm_alpha = o.router_norm_cal.empty() ? (active != k_train) : (o.router_norm_cal == "token_alpha");
-        strata::core::set_router_topk_runtime(active, norm_alpha ? 1 : 0);
+        strata::core::set_router_topk_runtime(active, norm_alpha ? 1 : 0, k_train);
+        // The runtime top-k IS the engine's k from here on: K feeds session_init (the moe buffers are 2*k*4 bytes),
+        // the verifier's ss.k and every kernel's ids/weights stride; g.n_expert_used is the copy the rest of start-up
+        // reads.  active == k_train (the default) makes both assignments no-ops, so the default run is untouched.
+        // (The multi-GPU split-walk's session estimate at ~6413 ran on k_train before this point - 64 bytes of
+        // difference at k=16, inside its noise; the real allocations at ~8477 see the runtime K.)
+        K = active;
+        g.n_expert_used = active;
         std::fprintf(stderr, "strata generate: router: k_train=%d active_experts=%d router_norm_cal=%s%s\n",
                      k_train, active, norm_alpha ? "token_alpha" : "none", o.router_norm_cal.empty() ? " (auto)" : "");
         if (strata::core::tail_skip_rank() > 0 && (active != k_train || norm_alpha)) {
