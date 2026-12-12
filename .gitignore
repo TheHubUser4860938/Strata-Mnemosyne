@@ -195,3 +195,6 @@ _tmp_audit/
 
 # benchmark output: strata_bench.py and cli.py write ./bench/results by design
 /bench/
+
+# research notes: on the box, not in git (owner, 2026-12-12)
+/terminal/spikes/memory_systems/*.md
