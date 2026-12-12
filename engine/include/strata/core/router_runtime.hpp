@@ -25,4 +25,22 @@ inline int router_topk_runtime() { return g_router_topk_runtime.load(std::memory
 inline int router_norm_runtime() { return g_router_norm_runtime.load(std::memory_order_relaxed); }
 inline int router_ktrain() { return g_router_ktrain.load(std::memory_order_relaxed); }
 
+// --active-experts / --router-norm-cal (Eq.4 of arXiv:2612.13386 "Watch Your Norms"): when the norm is on, the
+// kernels select k_sel = max(k, k_train) ranks so the denominator can sum the top-k_train probabilities (the
+// trained-scale renormalisation), and emit only the first k.  kt is the rank the denominator stops at; 0 leaves
+// every kernel on ggml's selected-sum renormalisation.  generate.cpp's resolve sets both atomics before any
+// launch; an unset k_train (0) also leaves the norm off, so the tests' direct calls are untouched.  Shared by the
+// decode router (kernels/cuda/router_top10.cu) and the prompt router (prefill/kernels.cu): one split, one meaning.
+inline void eq4_split(int k, int& k_sel, int& kt) {
+    k_sel = k;
+    kt = 0;
+    if (router_norm_runtime() != 0) {
+        const int kt_raw = router_ktrain();
+        if (kt_raw > 0) {
+            k_sel = k > kt_raw ? k : kt_raw;
+            kt = k_sel < kt_raw ? k_sel : kt_raw;
+        }
+    }
+}
+
 }  // namespace strata::core

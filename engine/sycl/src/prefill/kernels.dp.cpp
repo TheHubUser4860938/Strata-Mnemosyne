@@ -10,6 +10,7 @@
 #include "strata/kernels/mrope.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/kernels/router_top10.hpp"
+#include "strata/core/router_runtime.hpp"
 
 #include <algorithm>
 
@@ -1777,7 +1778,7 @@ the code, or use smaller sub-group size to avoid high register pressure.
 */
 __dpct_inline__ void route_kernel(const float *__restrict__ logits,
                                   int32_t *__restrict__ ids,
-                                  float *__restrict__ wout, int64_t T) {
+                                  float *__restrict__ wout, int64_t T, int k_sel, int kt, int k) {
     auto item_ct1 = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
     const int64_t t =
         (int64_t)item_ct1.get_group(2) * (item_ct1.get_local_range(2) >> 5) +
@@ -1802,8 +1803,8 @@ __dpct_inline__ void route_kernel(const float *__restrict__ logits,
     for (int i = 0; i < REG; ++i) {
         v[i] *= rcp; if (sycl::isnan(v[i])) v[i] = -FLT_MAX;
     }
-    float selected = 0.0f, selected_sum = 0.0f;
-    for (int rank = 0; rank < KU; ++rank) {
+    float selected = 0.0f, sel_sum = 0.0f, den = 0.0f;
+    for (int rank = 0; rank < k_sel; ++rank) {   // runtime k (feat/q4lite-k16-eq4): Eq.4 selects k_sel = max(k, k_train)
         float best = v[0];
         int ex = lane;
 #pragma unroll
@@ -1828,12 +1829,12 @@ __dpct_inline__ void route_kernel(const float *__restrict__ logits,
                 ex, m);
             if (ob > best || (ob == best && oi < ex)) { best = ob; ex = oi; }
         }
-        if ((ex & 31) == lane) { v[ex / 32] = -INFINITY; selected_sum += best; }
-        if (lane == 0) ids[t * KU + rank] = ex;
+        if ((ex & 31) == lane) { v[ex / 32] = -INFINITY; sel_sum += best; if (rank < kt) den += best; }
+        if (lane == 0 && rank < k) ids[t * k + rank] = ex;
         if (rank == lane) selected = best;
     }
-    selected_sum = sycl::fmax(warp_sum(selected_sum), 6.103515625e-5f);
-    if (lane < KU) wout[t * KU + lane] = selected / selected_sum;
+    const float selected_sum = sycl::fmax(warp_sum(kt > 0 ? den : sel_sum), 6.103515625e-5f);
+    if (lane < k) wout[t * k + lane] = selected / selected_sum;
 }
 // Strata blob: gate/up codes [1280][640 B], down codes [2560][160 B], gate/up scales [1280][40] f16, down scales [2560][10] f16
 template <bool HALF>
@@ -1933,6 +1934,30 @@ __dpct_inline__ void moe_combine_kernel(const float *__restrict__ Dm,
         const int64_t r = slot[t * KU + k];
         const float v = row_sd ? Dm[r * N + d] * row_sd[r] : Dm[r * N + d];
         s = sycl::fma((float)(w[t * KU + k]), v, s);
+    }
+    bo[i] = s + shared[i] * sigm(sg[t]);
+}
+// moe_combine_kernel with the routed count at runtime (feat/q4lite-k16-eq4; see prefill/kernels.cu): only k != KU
+// reaches it - k == KU keeps the compile-time kernels, byte-identical to the last release.  The per-element fma
+// order is moe_combine_kernel's (k ascending), so the two agree bitwise wherever both run.
+__dpct_inline__ void moe_combine_kernel_rt(const float *__restrict__ Dm,
+                                           const int32_t *__restrict__ slot,
+                                           const float *__restrict__ w,
+                                           const float *__restrict__ shared,
+                                           const float *__restrict__ sg,
+                                           float *__restrict__ bo, int64_t T, int k,
+                                           const float *__restrict__ row_sd) {
+    auto item_ct1 = sycl::ext::oneapi::this_work_item::get_nd_item<3>();
+    const int64_t i =
+        (int64_t)item_ct1.get_group(2) * item_ct1.get_local_range(2) +
+        item_ct1.get_local_id(2);
+    if (i >= T * N) return;
+    const int64_t t = i / N, d = i % N;
+    float s = 0.0f;
+    for (int kk = 0; kk < k; ++kk) {
+        const int64_t r = slot[t * k + kk];
+        const float v = row_sd ? Dm[r * N + d] * row_sd[r] : Dm[r * N + d];
+        s = sycl::fma((float)(w[t * k + kk]), v, s);
     }
     bo[i] = s + shared[i] * sigm(sg[t]);
 }
@@ -2472,7 +2497,7 @@ bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const 
 #endif
 }
 void gr_write_norm_rs(float* R, const float* bo, const float* inj, int64_t inj_ld, const float* w_norm_next, float eps,
-                      float* rs, uint16_t* xn16, int64_t T, void* stream, uint16_t* xn16_lo, int64_t ldx,
+                      float* rs, uint16_t* xn16, int64_t T, int64_t /*k*/, void* stream, uint16_t* xn16_lo, int64_t ldx,
                       bool /*f16img*/) {
     {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
@@ -2979,7 +3004,9 @@ void gdn_recurrence(float* state, const float* h, const float* gate, const float
     const int v = head && !serial ? 1 : (!serial && gdn_xe_on(stream)) ? 6 : 0;
     gdn_recurrence_variant(v, state, h, gate, beta, z, gamma, eps, y, y16, T, stream, ld16);
 }
-void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, void* stream) {
+void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, int64_t k, void* stream) {
+    int k_sel = 0, kt = 0;
+    strata::core::eq4_split((int) k, k_sel, kt);   // Eq.4 (kt > 0): select max(k, k_train), emit k, denominator = top-k_train sum
     if (n_expert == 512)
     {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
@@ -2994,7 +3021,7 @@ void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t
                 exp_props,
                 [=](sycl::nd_item<3> item_ct1)
                     [[sycl::reqd_sub_group_size(32)]] {
-                        route_kernel<16>(logits, ids, weights, T);
+                        route_kernel<16>(logits, ids, weights, T, k_sel, kt, (int) k);
                     });
     } else if (n_expert == 256)
     {
@@ -3010,10 +3037,10 @@ void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t
                 exp_props,
                 [=](sycl::nd_item<3> item_ct1)
                     [[sycl::reqd_sub_group_size(32)]] {
-                        route_kernel<8>(logits, ids, weights, T);
+                        route_kernel<8>(logits, ids, weights, T, k_sel, kt, (int) k);
                     });
     } else
-        strata::kernels::router_top10(logits, (int) T, (int) n_expert, KU, ids, weights, stream);
+        strata::kernels::router_top10(logits, (int) T, (int) n_expert, (int) k, ids, weights, stream);   // eq4_split inside
     check("route");
 }
 void blob_dequant(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* stream) {
@@ -3171,10 +3198,10 @@ void gather_rows16(const uint16_t* x16, const int32_t* src, uint16_t* dst16, int
     check("gather_rows16");
 }
 void moe_combine(const float* Dm, const int32_t* slot, const float* w, const float* shared, const float* sg, float* bo,
-                 int64_t T, void* stream, const float* row_sd) {
+                 int64_t T, int64_t k, void* stream, const float* row_sd) {
     if (T <= 0) return;
 #ifndef STRATA_W_NO_COMB
-    if (((reinterpret_cast<uintptr_t>(Dm) | reinterpret_cast<uintptr_t>(shared) | reinterpret_cast<uintptr_t>(bo)) & 15) == 0) {
+    if (k == KU && ((reinterpret_cast<uintptr_t>(Dm) | reinterpret_cast<uintptr_t>(shared) | reinterpret_cast<uintptr_t>(bo)) & 15) == 0) {
         {
             auto exp_props = sycl::ext::oneapi::experimental::properties{
                 sycl::ext::oneapi::experimental::use_root_sync};
@@ -3197,7 +3224,7 @@ void moe_combine(const float* Dm, const int32_t* slot, const float* w, const flo
         return;
     }
 #endif
-    {
+    if (k == KU) {
         auto exp_props = sycl::ext::oneapi::experimental::properties{
             sycl::ext::oneapi::experimental::use_root_sync};
 
@@ -3208,6 +3235,18 @@ void moe_combine(const float* Dm, const int32_t* slot, const float* w, const flo
                                   sycl::range(1, 1, 256)),
                 exp_props, [=](sycl::nd_item<3> item_ct1) {
                     moe_combine_kernel(Dm, slot, w, shared, sg, bo, T, row_sd);
+                });
+    } else {
+        auto exp_props = sycl::ext::oneapi::experimental::properties{
+            sycl::ext::oneapi::experimental::use_root_sync};
+
+        strata::kprof::kp(strata::q_of(stream), __FILE__, __func__, __LINE__)
+            ->template parallel_for<dpct_kernel_name<class moe_combine_kernel_rt_9b7e35>>(
+                sycl::nd_range<3>(sycl::range(1, 1, blocks_for(T * N)) *
+                                      sycl::range(1, 1, 256),
+                                  sycl::range(1, 1, 256)),
+                exp_props, [=](sycl::nd_item<3> item_ct1) {
+                    moe_combine_kernel_rt(Dm, slot, w, shared, sg, bo, T, (int) k, row_sd);
                 });
     }
     check("moe_combine");

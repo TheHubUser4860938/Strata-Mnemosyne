@@ -10,6 +10,7 @@
 #include "strata/core/emulate.hpp"
 #include "strata/core/per_device_flag.hpp"
 #include "strata/core/nv8211.hpp"
+#include "strata/core/router_runtime.hpp"
 #include "strata/core/device_error_exit.hpp"
 #include "strata/core/halo_q4.hpp"
 
@@ -31,6 +32,7 @@ namespace {
 
 constexpr int N = strata::core::kCompiledGeometry.n_embd, HC = strata::core::kCompiledGeometry.hc, D = N * HC, LR = strata::core::kCompiledGeometry.hc_lr;
 constexpr int KU = strata::core::kCompiledGeometry.n_expert_used;   // routed experts per token (10 for Flash-Next)
+constexpr int K_RT_MAX = 16;   // the --active-experts ceiling (generate.cpp validates 4..16): the tok kernel's shared row/weight arrays and the fused launchers' guard
 constexpr int64_t FFC = strata::core::kCompiledGeometry.n_ff;   // the routed (and shared) expert width: 640 for Flash-Next
 constexpr int S = strata::core::kCompiledGeometry.ssm_state_size, HK = strata::core::kCompiledGeometry.ssm_k_heads, HV = strata::core::kCompiledGeometry.ssm_v_heads, C = strata::core::kCompiledGeometry.ssm_conv_channels;
 
@@ -317,14 +319,14 @@ __global__ void __launch_bounds__(256, 4) gr_write_norm_rs_tok_kernel(
     uint16_t* __restrict__ xn16,
     uint16_t* __restrict__ xn16_lo,
     float* __restrict__ inj_out,
-    int64_t ldx, int f16img) {
+    int64_t ldx, int f16img, int k) {
     static_assert((N & 3) == 0, "gr_write_norm_rs_tok_kernel requires N % 4 == 0");
     constexpr int N4 = N / 4;
     __shared__ float sh[32];
     __shared__ __align__(16) float xs[N];
     __shared__ float s_sc[HC];
-    __shared__ int64_t s_row[FUSE_COMBINE ? KU : 1];
-    __shared__ float s_w[FUSE_COMBINE ? KU : 1];
+    __shared__ int64_t s_row[FUSE_COMBINE ? K_RT_MAX : 1];
+    __shared__ float s_w[FUSE_COMBINE ? K_RT_MAX : 1];
     __shared__ float s_sg;
     __shared__ float inj_sh[FUSE_INJ ? HC : 1][8];
 
@@ -333,9 +335,9 @@ __global__ void __launch_bounds__(256, 4) gr_write_norm_rs_tok_kernel(
 
     if (tid < HC) s_sc[tid] = 2.0f * sigm(inj[t * inj_ld + tid] / (float) HC);
     if constexpr (FUSE_COMBINE) {
-        if (tid < KU) {
-            s_row[tid] = (int64_t) slot[t * KU + tid];
-            s_w[tid] = moe_w[t * KU + tid];
+        if (tid < k) {
+            s_row[tid] = (int64_t) slot[t * k + tid];
+            s_w[tid] = moe_w[t * k + tid];
         }
         if (tid == 0) s_sg = sigm(sg[t]);
     }
@@ -363,10 +365,10 @@ __global__ void __launch_bounds__(256, 4) gr_write_norm_rs_tok_kernel(
         };
         if constexpr (GRW_PER4 <= 2) {
 #pragma unroll
-            for (int e = 0; e < KU; ++e) accum_expert(e);
+            for (int e = 0; e < k; ++e) accum_expert(e);
         } else {
 #pragma unroll 1
-            for (int e = 0; e < KU; ++e) accum_expert(e);
+            for (int e = 0; e < k; ++e) accum_expert(e);
         }
         const float g = s_sg;
         const float4* sh4 = reinterpret_cast<const float4*>(shared + t * N);
@@ -2723,7 +2725,7 @@ static bool gdn_norm_warp_ok() {
 // ---------------------------------------------------------------- MoE
 template <int REG>
 __global__ void route_kernel(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ wout,
-                             int64_t T) {
+                             int64_t T, int k_sel, int kt, int k) {
     const int64_t t = (int64_t) blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
     if (t >= T) return;
     const int lane = threadIdx.x & 31;
@@ -2741,10 +2743,9 @@ __global__ void route_kernel(const float* __restrict__ logits, int32_t* __restri
     const float rcp = 1.0f / warp_sum(sum);
 #pragma unroll
     for (int i = 0; i < REG; ++i) { v[i] *= rcp; if (isnan(v[i])) v[i] = -FLT_MAX; }
-    float selected = 0.0f, selected_sum = 0.0f;
+    float selected = 0.0f, sel_sum = 0.0f, den = 0.0f;
     int sel_id = 0;
-#pragma unroll
-    for (int rank = 0; rank < KU; ++rank) {
+    for (int rank = 0; rank < k_sel; ++rank) {   // runtime k (feat/q4lite-k16-eq4): Eq.4 selects k_sel = max(k, k_train)
         float best = v[0];
         int ex = lane;
 #pragma unroll
@@ -2760,14 +2761,15 @@ __global__ void route_kernel(const float* __restrict__ logits, int32_t* __restri
             const int idx = ex >> 5;
 #pragma unroll
             for (int i = 0; i < REG; ++i) if (i == idx) v[i] = -INFINITY;
-            selected_sum += best;
+            sel_sum += best;
+            if (rank < kt) den += best;   // Eq.4: the denominator stops at k_train (strata::core::eq4_split)
         }
         if (rank == lane) { selected = best; sel_id = ex; }
     }
-    selected_sum = fmaxf(warp_sum(selected_sum), 6.103515625e-5f);
-    if (lane < KU) {
-        ids[t * KU + lane] = sel_id;
-        wout[t * KU + lane] = selected / selected_sum;
+    const float selected_sum = fmaxf(warp_sum(kt > 0 ? den : sel_sum), 6.103515625e-5f);
+    if (lane < k) {
+        ids[t * k + lane] = sel_id;
+        wout[t * k + lane] = selected / selected_sum;
     }
 }
 // Strata blob: gate/up codes [2 F][E / 4 B], down codes [E][F / 4 B], gate/up scales [2 F][E / 64] f16, down scales [E][F / 64] f16
@@ -2859,6 +2861,24 @@ __global__ void moe_combine_kernel(const float* __restrict__ Dm, const int32_t* 
     }
     bo[i] = s + shared[i] * sigm(sg[t]);
 }
+// moe_combine_kernel with the routed count at runtime (--active-experts, feat/q4lite-k16-eq4): only k != KU reaches
+// it - k == KU keeps the compile-time kernels above, byte-identical to the last release.  The per-element fmaf order
+// is moe_combine_kernel's (k ascending), so the two agree bitwise wherever both run.
+__global__ void moe_combine_kernel_rt(const float* __restrict__ Dm, const int32_t* __restrict__ slot,
+                                      const float* __restrict__ w, const float* __restrict__ shared,
+                                      const float* __restrict__ sg, float* __restrict__ bo, int64_t T, int k,
+                                      const float* __restrict__ row_sd) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= T * N) return;
+    const int64_t t = i / N, d = i % N;
+    float s = 0.0f;
+    for (int kk = 0; kk < k; ++kk) {
+        const int64_t r = slot[t * k + kk];
+        const float v = row_sd ? Dm[r * N + d] * row_sd[r] : Dm[r * N + d];   // the product scale_down_rows stored
+        s = fmaf(w[t * k + kk], v, s);
+    }
+    bo[i] = s + shared[i] * sigm(sg[t]);
+}
 
 // W (X5): four columns per thread, one float4 load per slot; the per-element expression and the k order are unchanged
 // (bitwise equal to moe_combine_kernel). Needs 16-byte aligned Dm / shared / bo (N * 4 bytes per row is a multiple of 16).
@@ -2919,6 +2939,22 @@ __global__ void moe_combine16_kernel(const uint16_t* __restrict__ Dm, const int3
     const float g = sigm(sg[t]);
     const float4 sh = shared[i];
     bo[i] = make_float4(s.x + sh.x * g, s.y + sh.y * g, s.z + sh.z * g, s.w + sh.w * g);
+}
+// moe_combine16_kernel with the routed count at runtime (see moe_combine_kernel_rt): one half per thread, the same
+// k-ascending fmaf order widened from FP16 first.
+__global__ void moe_combine16_kernel_rt(const uint16_t* __restrict__ Dm, const int32_t* __restrict__ slot,
+                                        const float* __restrict__ w, const float* __restrict__ shared,
+                                        const float* __restrict__ sg, float* __restrict__ bo, int64_t T, int k) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= T * N) return;
+    const int64_t t = i / N, d = i % N;
+    float s = 0.0f;
+    for (int kk = 0; kk < k; ++kk) {
+        const int64_t r = slot[t * k + kk];
+        const float a = __half2float(__ushort_as_half((unsigned short) (Dm[r * N + d])));
+        s = fmaf(w[t * k + kk], a, s);
+    }
+    bo[i] = s + shared[i] * sigm(sg[t]);
 }
 __global__ void moe_shared_init_kernel(const float* __restrict__ shared, const float* __restrict__ sg,
                                        float* __restrict__ acc, int64_t T) {
@@ -3621,7 +3657,7 @@ bool pf_fuse_combine_write_on() {
 #endif
 }
 void gr_write_norm_rs(float* R, const float* bo, const float* inj, int64_t inj_ld, const float* w_norm_next, float eps,
-                      float* rs, uint16_t* xn16, int64_t T, void* stream, uint16_t* xn16_lo, int64_t ldx, bool f16img) {
+                      float* rs, uint16_t* xn16, int64_t T, int64_t k, void* stream, uint16_t* xn16_lo, int64_t ldx, bool f16img) {
     if (T <= 0) return;
     const int64_t eff_ldx = ldx ? ldx : D;
 #if !defined(__HIPCC__)
@@ -3632,7 +3668,7 @@ void gr_write_norm_rs(float* R, const float* bo, const float* inj, int64_t inj_l
             (xn16_lo == nullptr || (((uintptr_t) xn16_lo) & 7u) == 0)) {
             gr_write_norm_rs_tok_kernel<false, false><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
                 R, bo, nullptr, nullptr, nullptr, nullptr, nullptr, inj, inj_ld, w_norm_next, nullptr,
-                eps, rs, xn16, xn16_lo, nullptr, eff_ldx, f16img ? 1 : 0);
+                eps, rs, xn16, xn16_lo, nullptr, eff_ldx, f16img ? 1 : 0, (int) k);
             check("gr_write_norm_rs_tok");
             return;
         }
@@ -3645,10 +3681,10 @@ void gr_write_norm_rs(float* R, const float* bo, const float* inj, int64_t inj_l
 }
 bool gr_write_norm_rs_inject(float* R, const float* bo, const float* inj, int64_t inj_ld, const float* w_norm_next,
                              const uint16_t* w_inj_next, float eps, float* rs, uint16_t* xn16, float* inj_next_out,
-                             int64_t T, void* stream, uint16_t* xn16_lo, int64_t ldx, bool f16img) {
+                             int64_t T, int64_t k, void* stream, uint16_t* xn16_lo, int64_t ldx, bool f16img) {
 #if defined(__HIPCC__)
     (void) R; (void) bo; (void) inj; (void) inj_ld; (void) w_norm_next; (void) w_inj_next; (void) eps;
-    (void) rs; (void) xn16; (void) inj_next_out; (void) T; (void) stream; (void) xn16_lo; (void) ldx; (void) f16img;
+    (void) rs; (void) xn16; (void) inj_next_out; (void) T; (void) k; (void) stream; (void) xn16_lo; (void) ldx; (void) f16img;
     return false;
 #else
     if (T <= 0 || w_inj_next == nullptr || inj_next_out == nullptr || f16img || xn16_lo != nullptr) return false;
@@ -3658,22 +3694,22 @@ bool gr_write_norm_rs_inject(float* R, const float* bo, const float* inj, int64_
         (((uintptr_t) xn16 | (uintptr_t) w_inj_next) & 7u) != 0) return false;
     gr_write_norm_rs_tok_kernel<true, false><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
         R, bo, nullptr, nullptr, nullptr, nullptr, nullptr, inj, inj_ld, w_norm_next, w_inj_next,
-        eps, rs, xn16, nullptr, inj_next_out, eff_ldx, 0);
+        eps, rs, xn16, nullptr, inj_next_out, eff_ldx, 0, (int) k);
     check("gr_write_norm_rs_inject");
     return true;
 #endif
 }
 bool gr_combine_f32_write_norm_rs(float* R, const float* Dm, const int32_t* slot, const float* w, const float* shared,
                                   const float* sg, const float* inj, int64_t inj_ld, const float* w_norm_next,
-                                  float eps, float* rs, uint16_t* xn16, int64_t T, void* stream,
+                                  float eps, float* rs, uint16_t* xn16, int64_t T, int64_t k, void* stream,
                                   uint16_t* xn16_lo, int64_t ldx, bool f16img) {
 #if defined(__HIPCC__)
     (void) R; (void) Dm; (void) slot; (void) w; (void) shared; (void) sg; (void) inj; (void) inj_ld;
-    (void) w_norm_next; (void) eps; (void) rs; (void) xn16; (void) T; (void) stream; (void) xn16_lo; (void) ldx;
+    (void) w_norm_next; (void) eps; (void) rs; (void) xn16; (void) T; (void) k; (void) stream; (void) xn16_lo; (void) ldx;
     (void) f16img;
     return false;
 #else
-    if (T <= 0) return false;
+    if (T <= 0 || k < 1 || k > K_RT_MAX) return false;
     const int64_t eff_ldx = ldx ? ldx : D;
     if constexpr ((N & 3) != 0) return false;
     if ((eff_ldx & 3) != 0 ||
@@ -3681,7 +3717,7 @@ bool gr_combine_f32_write_norm_rs(float* R, const float* Dm, const int32_t* slot
         (((uintptr_t) xn16) & 7u) != 0 || (xn16_lo != nullptr && (((uintptr_t) xn16_lo) & 7u) != 0)) return false;
     gr_write_norm_rs_tok_kernel<false, true><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
         R, nullptr, Dm, slot, w, shared, sg, inj, inj_ld, w_norm_next, nullptr,
-        eps, rs, xn16, xn16_lo, nullptr, eff_ldx, f16img ? 1 : 0);
+        eps, rs, xn16, xn16_lo, nullptr, eff_ldx, f16img ? 1 : 0, (int) k);
     check("gr_combine_f32_write_norm_rs");
     return true;
 #endif
@@ -3689,15 +3725,15 @@ bool gr_combine_f32_write_norm_rs(float* R, const float* Dm, const int32_t* slot
 bool gr_combine_f32_write_norm_rs_inject(float* R, const float* Dm, const int32_t* slot, const float* w,
                                          const float* shared, const float* sg, const float* inj, int64_t inj_ld,
                                          const float* w_norm_next, const uint16_t* w_inj_next, float eps, float* rs,
-                                         uint16_t* xn16, float* inj_next_out, int64_t T, void* stream,
+                                         uint16_t* xn16, float* inj_next_out, int64_t T, int64_t k, void* stream,
                                          uint16_t* xn16_lo, int64_t ldx, bool f16img) {
 #if defined(__HIPCC__)
     (void) R; (void) Dm; (void) slot; (void) w; (void) shared; (void) sg; (void) inj; (void) inj_ld;
-    (void) w_norm_next; (void) w_inj_next; (void) eps; (void) rs; (void) xn16; (void) inj_next_out; (void) T;
+    (void) w_norm_next; (void) w_inj_next; (void) eps; (void) rs; (void) xn16; (void) inj_next_out; (void) T; (void) k;
     (void) stream; (void) xn16_lo; (void) ldx; (void) f16img;
     return false;
 #else
-    if (T <= 0 || w_inj_next == nullptr || inj_next_out == nullptr || f16img || xn16_lo != nullptr) return false;
+    if (T <= 0 || k < 1 || k > K_RT_MAX || w_inj_next == nullptr || inj_next_out == nullptr || f16img || xn16_lo != nullptr) return false;
     const int64_t eff_ldx = ldx ? ldx : D;
     if constexpr ((N & 3) != 0) return false;
     if ((eff_ldx & 3) != 0 ||
@@ -3705,7 +3741,7 @@ bool gr_combine_f32_write_norm_rs_inject(float* R, const float* Dm, const int32_
         (((uintptr_t) xn16 | (uintptr_t) w_inj_next) & 7u) != 0) return false;
     gr_write_norm_rs_tok_kernel<true, true><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
         R, nullptr, Dm, slot, w, shared, sg, inj, inj_ld, w_norm_next, w_inj_next,
-        eps, rs, xn16, nullptr, inj_next_out, eff_ldx, 0);
+        eps, rs, xn16, nullptr, inj_next_out, eff_ldx, 0, (int) k);
     check("gr_combine_f32_write_norm_rs_inject");
     return true;
 #endif
@@ -4045,13 +4081,15 @@ void gdn_recurrence_state_only(float* state, const float* h, const float* gate, 
     gdn_recurrence_impl(head && !serial ? 1 : 0, state, h, gate, beta, nullptr, nullptr, 0.0f, y, nullptr, T,
                         stream, 0, /*with_out=*/false);
 }
-void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, void* stream) {
+void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, int64_t k, void* stream) {
+    int k_sel = 0, kt = 0;
+    strata::core::eq4_split((int) k, k_sel, kt);   // Eq.4 (kt > 0): select max(k, k_train), emit k, denominator = top-k_train sum
     if (n_expert == 512)
-        route_kernel<16><<<(unsigned) ((T + 7) / 8), 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T);
+        route_kernel<16><<<(unsigned) ((T + 7) / 8), 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T, k_sel, kt, (int) k);
     else if (n_expert == 256)
-        route_kernel<8><<<(unsigned) ((T + 7) / 8), 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T);
+        route_kernel<8><<<(unsigned) ((T + 7) / 8), 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T, k_sel, kt, (int) k);
     else
-        strata::kernels::router_top10(logits, (int) T, (int) n_expert, KU, ids, weights, stream);
+        strata::kernels::router_top10(logits, (int) T, (int) n_expert, (int) k, ids, weights, stream);   // eq4_split inside
     check("route");
 }
 void blob_dequant(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* stream) {
@@ -4160,13 +4198,28 @@ __global__ void moe_combine_peer_kernel(const float* __restrict__ Dm, const int3
     }
     bo[i] = (s + peer[i]) + shared[i] * sigm(sg[t]);
 }
+// moe_combine_peer_kernel with the routed count at runtime (see moe_combine_kernel_rt)
+__global__ void moe_combine_peer_kernel_rt(const float* __restrict__ Dm, const int32_t* __restrict__ slot,
+                                           const float* __restrict__ w, const float* __restrict__ shared,
+                                           const float* __restrict__ sg, const float* __restrict__ peer, int64_t rows_local,
+                                           float* __restrict__ bo, int64_t T, int k) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= T * N) return;
+    const int64_t t = i / N, d = i % N;
+    float s = 0.0f;
+    for (int kk = 0; kk < k; ++kk) {
+        const int32_t r = slot[t * k + kk];
+        if (r < rows_local) s = fmaf(w[t * k + kk], Dm[(int64_t) r * N + d], s);
+    }
+    bo[i] = (s + peer[i]) + shared[i] * sigm(sg[t]);
+}
 __global__ void peer_scatter_add_kernel(float* __restrict__ sum, const float* __restrict__ rows,
-                                        const float* __restrict__ wk, const int32_t* __restrict__ pair, int64_t n) {
+                                        const float* __restrict__ wk, const int32_t* __restrict__ pair, int64_t n, int k) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n * N) return;
     const int64_t r = i / N, d = i % N;
     const int32_t p = pair[r];
-    float* o = sum + (int64_t) (p / KU) * N + d;
+    float* o = sum + (int64_t) (p / k) * N + d;
     *o = fmaf(wk[p], rows[i], *o);
 }
 __global__ void moe_combine_peer16_kernel(const float* __restrict__ Dm, const int32_t* __restrict__ slot,
@@ -4181,6 +4234,21 @@ __global__ void moe_combine_peer16_kernel(const float* __restrict__ Dm, const in
     for (int k = 0; k < KU; ++k) {
         const int32_t r = slot[t * KU + k];
         if (r < rows_local) s = fmaf(w[t * KU + k], Dm[(int64_t) r * N + d], s);
+    }
+    bo[i] = (s + __half2float(__ushort_as_half(peer16[i]))) + shared[i] * sigm(sg[t]);
+}
+// moe_combine_peer16_kernel with the routed count at runtime (see moe_combine_kernel_rt)
+__global__ void moe_combine_peer16_kernel_rt(const float* __restrict__ Dm, const int32_t* __restrict__ slot,
+                                                 const float* __restrict__ w, const float* __restrict__ shared,
+                                                 const float* __restrict__ sg, const uint16_t* __restrict__ peer16,
+                                                 int64_t rows_local, float* __restrict__ bo, int64_t T, int k) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= T * N) return;
+    const int64_t t = i / N, d = i % N;
+    float s = 0.0f;
+    for (int kk = 0; kk < k; ++kk) {
+        const int32_t r = slot[t * k + kk];
+        if (r < rows_local) s = fmaf(w[t * k + kk], Dm[(int64_t) r * N + d], s);
     }
     bo[i] = (s + __half2float(__ushort_as_half(peer16[i]))) + shared[i] * sigm(sg[t]);
 }
@@ -4214,9 +4282,13 @@ __global__ void f16_to_f32_wide_kernel(float4* __restrict__ dst, const uint4* __
 }
 }  // namespace
 void moe_combine_peer16(const float* Dm, const int32_t* slot, const float* w, const float* shared, const float* sg,
-                        const uint16_t* peer16, int64_t rows_local, float* bo, int64_t T, void* stream) {
-    moe_combine_peer16_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, peer16,
-                                                                                      rows_local, bo, T);
+                        const uint16_t* peer16, int64_t rows_local, float* bo, int64_t T, int64_t k, void* stream) {
+    if (k == KU)
+        moe_combine_peer16_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, peer16,
+                                                                                         rows_local, bo, T);
+    else
+        moe_combine_peer16_kernel_rt<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, peer16,
+                                                                                            rows_local, bo, T, (int) k);
     check("moe_combine_peer16");
 }
 void peer_gather_add(float* sum, const float* rows, int64_t r0, const float* wk, const int32_t* pair, const int32_t* tok,
@@ -4238,34 +4310,44 @@ void f16_to_f32_wide(float* dst, const uint16_t* src, int64_t n, void* stream) {
     check("f16_to_f32_wide");
 }
 void moe_combine_peer(const float* Dm, const int32_t* slot, const float* w, const float* shared, const float* sg,
-                      const float* peer, int64_t rows_local, float* bo, int64_t T, void* stream) {
-    moe_combine_peer_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, peer, rows_local,
-                                                                                    bo, T);
+                      const float* peer, int64_t rows_local, float* bo, int64_t T, int64_t k, void* stream) {
+    if (k == KU)
+        moe_combine_peer_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, peer, rows_local,
+                                                                                       bo, T);
+    else
+        moe_combine_peer_kernel_rt<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, peer, rows_local,
+                                                                                          bo, T, (int) k);
     check("moe_combine_peer");
 }
-void peer_scatter_add(float* sum, const float* rows, const float* wk, const int32_t* pair, int64_t n, void* stream) {
+void peer_scatter_add(float* sum, const float* rows, const float* wk, const int32_t* pair, int64_t n, int64_t k, void* stream) {
     if (n <= 0) return;
-    peer_scatter_add_kernel<<<blocks_for(n * N), 256, 0, (cudaStream_t) stream>>>(sum, rows, wk, pair, n);
+    peer_scatter_add_kernel<<<blocks_for(n * N), 256, 0, (cudaStream_t) stream>>>(sum, rows, wk, pair, n, (int) k);
     check("peer_scatter_add");
 }
 void moe_combine(const float* Dm, const int32_t* slot, const float* w, const float* shared, const float* sg, float* bo,
-                 int64_t T, void* stream, const float* row_sd) {
+                 int64_t T, int64_t k, void* stream, const float* row_sd) {
 #ifndef STRATA_W_NO_COMB
-    if (((reinterpret_cast<uintptr_t>(Dm) | reinterpret_cast<uintptr_t>(shared) | reinterpret_cast<uintptr_t>(bo)) & 15) == 0) {
+    if (k == KU && ((reinterpret_cast<uintptr_t>(Dm) | reinterpret_cast<uintptr_t>(shared) | reinterpret_cast<uintptr_t>(bo)) & 15) == 0) {
         moe_combine4_kernel<<<blocks_for(T * (N / 4)), 256, 0, (cudaStream_t) stream>>>(
             Dm, slot, w, reinterpret_cast<const float4*>(shared), sg, reinterpret_cast<float4*>(bo), T, row_sd);
         check("moe_combine");
         return;
     }
 #endif
-    moe_combine_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T, row_sd);
+    if (k == KU)
+        moe_combine_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T, row_sd);
+    else
+        moe_combine_kernel_rt<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T, (int) k, row_sd);
     check("moe_combine");
 }
 void moe_combine16(const uint16_t* Dm16, const int32_t* slot, const float* w, const float* shared, const float* sg, float* bo, int64_t T,
-                   void* stream) {
+                   int64_t k, void* stream) {
     if (T <= 0) return;
-    moe_combine16_kernel<<<blocks_for(T * (N / 4)), 256, 0, (cudaStream_t) stream>>>(
-        Dm16, slot, w, reinterpret_cast<const float4*>(shared), sg, reinterpret_cast<float4*>(bo), T);
+    if (k == KU)
+        moe_combine16_kernel<<<blocks_for(T * (N / 4)), 256, 0, (cudaStream_t) stream>>>(
+            Dm16, slot, w, reinterpret_cast<const float4*>(shared), sg, reinterpret_cast<float4*>(bo), T);
+    else
+        moe_combine16_kernel_rt<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm16, slot, w, shared, sg, bo, T, (int) k);
     check("moe_combine16");
 }
 void moe_shared_init(const float* shared, const float* sg, float* acc, int64_t T, void* stream) {

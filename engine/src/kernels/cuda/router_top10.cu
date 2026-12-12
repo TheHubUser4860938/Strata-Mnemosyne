@@ -66,23 +66,6 @@ namespace {
 
 constexpr int RT_MAX_THREADS = 512;
 
-// --active-experts / --router-norm-cal (Eq.4 of arXiv:2612.13386 "Watch Your Norms"): when the norm is on, the
-// kernels select k_sel = max(k, k_train) ranks so the denominator can sum the top-k_train probabilities (the
-// trained-scale renormalisation), and emit only the first k.  kt is the rank the denominator stops at; 0 leaves
-// every kernel on ggml's selected-sum renormalisation.  generate.cpp's resolve sets both atomics before any
-// launch; an unset k_train (0) also leaves the norm off, so the tests' direct calls are untouched.
-inline void eq4_split(int k, int& k_sel, int& kt) {
-    k_sel = k;
-    kt = 0;
-    if (strata::core::router_norm_runtime() != 0) {
-        const int kt_raw = strata::core::router_ktrain();
-        if (kt_raw > 0) {
-            k_sel = k > kt_raw ? k : kt_raw;
-            kt = k_sel < kt_raw ? k_sel : kt_raw;
-        }
-    }
-}
-
 /// One BLOCK per token, so the reductions have somewhere to happen.  `n_tokens` is 1 in decode; the grid keeps
 /// the batch case working without a second code path.
 __global__ void router_top10_kernel(const float* __restrict__ logits, int n_tokens, int n_expert, int k,
@@ -429,7 +412,7 @@ void launch_generic(const float* logits, int n_tokens, int n_expert, int k, int*
     const size_t taken_bytes = ((size_t) n_expert + 15u) & ~(size_t) 15u;
     const size_t smem = taken_bytes + (size_t) n_expert * sizeof(double) + (size_t) n_expert * sizeof(float);
     int k_sel = 0, kt = 0;
-    eq4_split(k, k_sel, kt);   // Eq.4 (--router-norm-cal token_alpha): the selected-set size and the denominator rank
+    strata::core::eq4_split(k, k_sel, kt);   // Eq.4 (--router-norm-cal token_alpha): the selected-set size and the denominator rank
     if (mode == 1) {
         router_top10_fast_kernel<false><<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(
             logits, n_tokens, n_expert, k, ids, weights, k_sel, kt);
@@ -520,7 +503,7 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
 #if defined(STRATA_HIP_GFX906)
     if (n_expert <= 64 * RW_PER && !std::getenv("STRATA_ROUTER_BLOCK")) {
         int k_sel = 0, kt = 0;
-        eq4_split(k, k_sel, kt);   // Eq.4 (--router-norm-cal token_alpha): see launch_generic
+        strata::core::eq4_split(k, k_sel, kt);   // Eq.4 (--router-norm-cal token_alpha): see launch_generic
         router_top10_wave_kernel<<<(unsigned) n_tokens, 64, 0, (cudaStream_t) stream>>>(logits, n_tokens, n_expert, k,
                                                                                        ids, weights, k_sel, kt);
         const cudaError_t e = cudaGetLastError();
@@ -540,7 +523,7 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
     const size_t smem =
         taken_bytes + (size_t) n_expert * sizeof(double) + (size_t) n_expert * sizeof(float);
     int k_sel = 0, kt = 0;
-    eq4_split(k, k_sel, kt);   // Eq.4 (--router-norm-cal token_alpha): see launch_generic
+    strata::core::eq4_split(k, k_sel, kt);   // Eq.4 (--router-norm-cal token_alpha): see launch_generic
     router_top10_kernel<<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(
         logits, n_tokens, n_expert, k, ids, weights, k_sel, kt);
     const cudaError_t e = cudaGetLastError();
