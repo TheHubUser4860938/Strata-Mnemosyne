@@ -88,7 +88,10 @@ test('the Python side and the screens agree: builds, fit table, effort levels, L
   assert.equal(/GGUF_BUILD = "([\w-]+)"/.exec(family)[1], QWEN4_GGUF_BUILD, 'the fourth build');
   assert.equal(/GGUF_TITLE = "([^"]+)"/.exec(family)[1], QWEN4_GGUF_TITLE);
   assert.match(family, /LOOP_HELP = LOOP_WORDS\s*$/m, 'the Loop help line is the one sentence of the info popover');
-  assert.equal(/LOOP_WORDS = "([^"]+)"/.exec(family)[1], 'Looped transformer loops over each word three times. Performance will be slower but the quality of response will be higher with much less thinking.');
+  // LOOP_WORDS is the template rendered at the Loop's own count (qwen4_family._LOOP_SENTENCE, LOOP_STEPS): the popover can never disagree with --loop-passes
+  const loopWord = { 1: 'one', 2: 'two', 3: 'three' }[Number(/LOOP_STEPS = (\d+)/.exec(family)[1])];
+  assert.equal(/LOOP_WORDS = _LOOP_SENTENCE\.format\(n="(\w+)"\)/.exec(family)[1], loopWord, 'the count of the sentence is LOOP_STEPS');
+  assert.equal(/_LOOP_SENTENCE = "([^"]+)"/.exec(family)[1].replace('{n}', loopWord), 'Looped transformer loops over each word three times. Performance will be slower but the quality of response will be higher with much less thinking.');
   assert.equal(/ARCH = "(\w+)"/.exec(family)[1], QWEN4_ARCH);
   assert.equal(/COMPONENT = "([\w-]+)"/.exec(family)[1], QWEN4_COMPONENT);
   // the rule: Compact for 12 to 16 GB, Balanced for 24 GB, Ultra for 32 GB and more
@@ -288,7 +291,7 @@ test('Loop and the Qwen4 rows are hidden for every other family and for a custom
   assert.match(models, /loopOffered && q4\.engine_exists !== false/);
   const natives = src('server/native-settings.mjs');
   assert.match(natives, /id:'effort',label:'Effort by default',group:'Responses',type:'enum',choices:\['off','low','high','xhigh'\]/);
-  assert.match(natives, /id:'q4_loop',label:'Loop \(2 steps\)',group:'Serving',type:'enum',choices:\['off','on'\]/);
+  assert.match(natives, /id:'q4_loop',label:'Loop \(3 steps\)',group:'Serving',type:'enum',choices:\['off','on'\]/);
   assert.match(natives, /APP_OWNED_FIELDS=\[[^\]]*'q4_mtp','q4_loop'\]/);
   assert.ok(!/tok\/s/.test(models.slice(models.indexOf('function Qwen4Plan'), models.indexOf('function LingPlan'))), 'the app prints no speed figure');
 });
@@ -318,7 +321,7 @@ test('the strings of the Qwen4 panel are in all ten languages with the same plac
 
 test('Unsloth UD-Q4_K_XL (the default GGUF pick) sits after the three, is never the recommendation and keeps the same settings', async () => {
   assert.equal(QWEN4_GGUF_BUILD, 'UD-Q4_K_XL');
-  assert.deepEqual(QWEN4_ALL_BUILDS, ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S']);
+  assert.deepEqual(QWEN4_ALL_BUILDS, ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-Q2_K_XL', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S', 'GSQ-RCO-IQ2_S-abliterated', 'GSQ-RCO-IQ3_XXS-abliterated']);
   assert.deepEqual(QWEN4_MODELS, ['Compact', 'Balanced', 'Ultra'], 'the three of Strata\'s own quantization are unchanged');
   for (const name of ['UD-Q4_K_XL', 'ud-q4_k_xl', 'qwen4-35b-a3b-ud-q4_k_xl']) assert.equal(isQwen4GgufBuild(name), true, name);
   for (const name of ['Ultra', 'compact', '', null, 'ud-q4_k_xl-x']) assert.equal(isQwen4GgufBuild(name), false, String(name));
@@ -429,7 +432,7 @@ test('Loop (3 steps) is "coming" per model source and backend: one table, the Py
   assert.match(models, /q4LoopReady = q4Own && qwen4LoopReady\(selectedSize\?\.model, q4\?\.backend\)/);
   assert.match(models, /loopReady = qwen4LoopReady\(selectedModel, q4\.backend\)/);
   assert.match(models, /disabled=\{disabled \|\| !loopReady\}/);
-  assert.match(models, /<span className="native-choice__label">\{tr\("Loop \(2 steps\)"\)\}<LoopInfo\/><\/span>/, 'the label has the info icon');
+  assert.match(models, /<span className="native-choice__label">\{tr\("Loop \(3 steps\)"\)\}<LoopInfo\/><\/span>/, 'the label has the info icon');
   assert.match(models, /export const LOOP_INFO = "Looped transformer loops over each word three times\. Performance will be slower but the quality of response will be higher with much less thinking\.";/, 'the popover says exactly this');
   assert.match(src('src/components/VersionMemoryTooltip.tsx'), /role="tooltip"/);
   assert.match(models, /q4LoopReady && q4Loop !== \(installed\?\.q4Loop \?\? 'off'\)/);
@@ -495,7 +498,7 @@ test('a .strata build: the engine takes the draft layer and the Loop, not pictur
   assert.match(control, /isQwen4\(cfg\)&&!qwen4VisionReadyFor\(cfg,undefined,controlPictures\(args\.model\)\)&&Array\.isArray\(cfg\.args\)\)cfg\.args=withoutQwen4Vision\(cfg\.args\)/);   // 0.2.29: the table is the default, Control's word (the catalog row's images) wins
   assert.equal(qwen4VisionReadyFor({ args: ['--model', '/m/Qwen4-35B-A3B-Ultra.strata'], backend: 'cuda' }, undefined, true), true, 'Control says the engine reads pictures: a .strata tier on cuda reads them');
   assert.equal(qwen4VisionReadyFor({ args: ['--model', '/m/Qwen4-35B-A3B-Ultra.strata'], backend: 'hip' }, undefined, true), false, 'hip: the engine reserves card memory for the reader at start (RX 7900 XT: decode 70.3 -> 22.9 tok/s), so the app keeps it off');
-  assert.equal(qwen4VisionReadyFor({ args: ['--model', '/m/Qwen4-35B-A3B-Ultra.strata'], backend: 'sycl' }, undefined, true), false, 'a make nobody measured stays off');
+  assert.equal(qwen4VisionReadyFor({ args: ['--model', '/m/Qwen4-35B-A3B-Ultra.strata'], backend: 'sycl' }, undefined, true), true, 'Intel Arc: the serving SYCL strata-q4-lite reads pictures (QWEN4_STRATA_SYCL_READY, B70 VISION-CHECK PASS); the table says it with or without the engine word');
   assert.equal(qwen4VisionReadyFor({ args: ['--model', '/m/Qwen4-35B-A3B-Ultra.strata'], backend: 'cuda' }, undefined, false), false);
   const models = src('src/components/NativeModels.tsx');
   assert.match(models, /q4MtpReady = !!q4 && qwen4MtpReady\(selectedSize\?\.model, undefined, q4\.backend\)/);
@@ -608,7 +611,7 @@ test('the twelve GGUF quants (Unsloth four, SC117 abliterated five, ISTA-DASLab 
   const family = py('qwen4_family.py'), fit = py('qwen4_fit.py');
   const screen = await bundle('./src/lib/qwen4');
   const pyBuilds = /GGUF_BUILDS = \(([^)]*)\)/.exec(family)[1].match(/"([\w-]+)"/g).map(w => w.replaceAll('"', ''));
-  assert.deepEqual(pyBuilds, ['UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S']);
+  assert.deepEqual(pyBuilds, ['UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-Q2_K_XL', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S', 'GSQ-RCO-IQ2_S-abliterated', 'GSQ-RCO-IQ3_XXS-abliterated']);
   assert.deepEqual([...QWEN4_GGUF_BUILDS], pyBuilds, 'server/qwen4.mjs');
   assert.deepEqual([...screen.QWEN4_GGUF_BUILDS], pyBuilds, 'src/lib/qwen4.ts');
   assert.deepEqual(/GGUF_QUANT_NAMES = \(([^)]*)\)/.exec(fit)[1].match(/"([\w-]+)"/g).map(w => w.replaceAll('"', '')), pyBuilds, 'qwen4_fit.GGUF_QUANT_NAMES');
@@ -650,9 +653,9 @@ test('the twelve GGUF quants (Unsloth four, SC117 abliterated five, ISTA-DASLab 
   const { nativeCatalogModels, catalogVersionLabel } = await bundle('./src/lib/native-catalog');
   const make = (model, extra = {}) => ({ id: `qwen4-35b-a3b-${model.toLowerCase()}`, model, about: '', download_gb: 25, ram_needed_gb: 16, experts_gb: 10, on_this_pc: null, installed: false, images: true, ...extra });
   const group = nativeCatalogModels([{ family: 'qwen4-35b-a3b', title: 'Qwen Qwen4-35B-A3B', about: '', experimental: false, images: true,
-    sizes: [make('GSQ-RCO-IQ3_S', { format: 'gguf' }), make('GSQ-RCO-IQ3_XXS', { format: 'gguf' }), make('GSQ-RCO-IQ2_S', { format: 'gguf' }), make('UD-Q8_K_XL', { format: 'gguf' }), make('UD-Q6_K_XL', { format: 'gguf' }), make('UD-Q5_K_XL', { format: 'gguf' }), make('UD-Q4_K_M', { format: 'gguf' }), make('UD-Q3_K_XL', { format: 'gguf' }), make('UD-Q2_K_XL', { format: 'gguf' }), make('UD-IQ3_XXS', { format: 'gguf' }), make('UD-IQ4_XS', { format: 'gguf' }), make('UD-Q4_K_XL', { format: 'gguf' }), make('Ultra'), make('Compact'), make('Balanced'), make('Mine', { custom: true, displayName: 'My Qwen4' })] }]).find(g => g.family === 'qwen4-35b-a3b');
+    sizes: [make('GSQ-RCO-IQ3_S', { format: 'gguf' }), make('GSQ-RCO-IQ3_XXS', { format: 'gguf' }), make('GSQ-RCO-Q2_K_XL', { format: 'gguf' }), make('GSQ-RCO-IQ3_XXS-abliterated', { format: 'gguf' }), make('GSQ-RCO-IQ2_S-abliterated', { format: 'gguf' }), make('GSQ-RCO-IQ2_S', { format: 'gguf' }), make('UD-Q8_K_XL', { format: 'gguf' }), make('UD-Q6_K_XL', { format: 'gguf' }), make('UD-Q5_K_XL', { format: 'gguf' }), make('UD-Q4_K_M', { format: 'gguf' }), make('UD-Q3_K_XL', { format: 'gguf' }), make('UD-Q2_K_XL', { format: 'gguf' }), make('UD-IQ3_XXS', { format: 'gguf' }), make('UD-IQ4_XS', { format: 'gguf' }), make('UD-Q4_K_XL', { format: 'gguf' }), make('Ultra'), make('Compact'), make('Balanced'), make('Mine', { custom: true, displayName: 'My Qwen4' })] }]).find(g => g.family === 'qwen4-35b-a3b');
   assert.deepEqual(group.sizes.map(x => x.model), ['Compact', 'Balanced', 'Ultra', ...pyBuilds, 'Mine']);
-  assert.deepEqual(group.sizes.slice(3, 15).map(catalogVersionLabel), pyBuilds.map(b => QWEN4_GGUF_TITLES[b]));
+  assert.deepEqual(group.sizes.slice(3, 18).map(catalogVersionLabel), pyBuilds.map(b => QWEN4_GGUF_TITLES[b]));
   // none of them is recommended, and none has a PLE choice of its own (shard 2 holds the table)
   const models = src('src/components/NativeModels.tsx');
   assert.match(models, /isQwen4GgufBuild/);

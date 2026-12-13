@@ -18,7 +18,7 @@ function functionSource(name) {
 
 test('Qwen4Plan renders the Loop select with its info popover and nothing else', () => {
   const plan = functionSource('Qwen4Plan');
-  assert.match(plan, /tr\("Loop \(2 steps\)"\)\}<LoopInfo\/>/);
+  assert.match(plan, /tr\("Loop \(3 steps\)"\)\}<LoopInfo\/>/);
   assert.equal((plan.match(/<Select /g) ?? []).length, 1, 'one select: Loop');
   for (const forbidden of [/<p[ >]/, /native-spill-note/, /Memory plan/i, /notes/, /Drafting/, /Context memory/, /className="small/, /Icon /, /mtp/i, /kv/i]) {
     assert.doesNotMatch(plan, forbidden, String(forbidden));
