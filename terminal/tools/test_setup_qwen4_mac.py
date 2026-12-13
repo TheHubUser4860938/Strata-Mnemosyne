@@ -274,7 +274,7 @@ class Install(unittest.TestCase):
         self.assertEqual(cfg[F.LOOP_CONFIG_KEY], str(loop))
         a = cfg["args"]
         self.assertEqual(a[a.index("--loop-adapter") + 1], str(loop))
-        self.assertEqual(a[a.index("--loop-passes") + 1], "2")
+        self.assertEqual(a[a.index("--loop-passes") + 1], str(F.LOOP_STEPS))
         self.assertEqual(a[a.index("--loop-coda") + 1], "compact")                       # the Metal engine takes universal | compact (never auto): compact for the Compact tier
         self.assertNotIn("--loop-direct-t1", a)      # the server's own option, never an engine flag
         self.assertIs(cfg[F.LOOP_DIRECT_CONFIG_KEY], True)

@@ -961,8 +961,9 @@ class GgufBuild(unittest.TestCase):
                 self.assertEqual(row["contexts"], qwen4_fit.CONTEXTS)
                 self.assertEqual(row["quant_hint"], qwen4_family.GGUF_QUANTS[b]["hint"])
             row = s.qwen4_fit_row("Compact", 64.0, [{"vendor": "nvidia", "vram_gb": 24.0, "arch": "86", "usable": True}])
-            self.assertEqual(row["contexts"], qwen4_fit.CONTEXTS)                                    # the .strata builds: one maximum per source, and a 0.1.75+ engine takes the whole menu up to 1M
-            self.assertEqual(row["contexts"][-1], 1048576)
+            want = qwen4_fit.CONTEXTS if qwen4_family.engine_has("context_1m") else qwen4_fit.CONTEXTS_STRATA     # the .strata builds: one maximum per source, and the installed engine decides whether the menu runs to 1M
+            self.assertEqual(row["contexts"], want)
+            self.assertEqual(row["contexts"][-1], want[-1])
             self.assertTrue(row["loop_available"])
         with tempfile.TemporaryDirectory() as d:
             for b in qwen4_family.GGUF_BUILDS[1:]:
@@ -1225,7 +1226,7 @@ class StrataFlagsComing(unittest.TestCase):
         self.assertIn(qwen4_family.MTP_FILE, fetched)
         self.assertNotIn(qwen4_family.LOOP_CONFIG_KEY, cfg)
         self.assertIn(qwen4_family.VISION_FILE, fetched, "the picture file is downloaded with the model; no flag is written while the engine reads none")
-        self.assertIn(qwen4_family.ENGINE_FILE_FLAGS["vision"], cfg["args"])
+        self.assertEqual(qwen4_family.ENGINE_FILE_FLAGS["vision"] in cfg["args"], qwen4_family.strata_vision_ready())          # the flag is written when the installed engine reads pictures
         self.assertFalse(any("images are not available" in s or qwen4_family.coming_note("Compact", "cuda") in s for s in says), says)       # pictures are off and nothing is said (owner rule: never block, no extra text)
 
     def test_the_draft_layer_follows_the_card_and_the_word(self):
@@ -1245,12 +1246,13 @@ class StrataFlagsComing(unittest.TestCase):
         s = M.Strata(HERE.parent)
         with mock.patch.dict(os.environ, {qwen4_family.SHOW_ENV: "1"}):
             size = s.qwen4_size("qwen4-35b-a3b", "Compact")
-        self.assertTrue(size["vision"])                                           # the standalone host reads pictures from engine 0.1.75 (ENGINE_FEATURE_MIN["vision"])
-        names = qwen4_family.files_of("Compact", vision=True, mtp=True, ple="Q4")           # the draft layer (0.35 GB) and the picture reader are in the default set (a 0.1.75+ engine reads them)
+        vis = qwen4_family.strata_vision_ready()                                  # the installed engine reads pictures from 0.1.75 (ENGINE_FEATURE_MIN["vision"])
+        self.assertEqual(size["vision"], vis)
+        names = qwen4_family.files_of("Compact", vision=vis, mtp=True, ple="Q4")             # the draft layer (0.35 GB) is in the default set, and the picture reader with it when the engine reads them
         self.assertEqual(size["download_gb"], round(sum(qwen4_family.size_of(n) for n in names) / 1e9, 1))
         with tempfile.TemporaryDirectory() as d:
             files = M.expected_files(setup, "qwen4-35b-a3b", "Compact", Path(d), True)
-            self.assertIn(qwen4_family.VISION_FILE, [Path(f["path"]).name for f in files])          # the reader is fetched with the model: the engine reads it
+            self.assertEqual(qwen4_family.VISION_FILE in [Path(f["path"]).name for f in files], vis)          # the reader is fetched with the model when the engine reads it
         with mock.patch.dict(qwen4_family.STRATA_BUILD_FLAG_READY, STRATA_READY):
             with mock.patch.dict(os.environ, {qwen4_family.SHOW_ENV: "1"}):
                 self.assertTrue(s.qwen4_size("qwen4-35b-a3b", "Compact")["vision"])

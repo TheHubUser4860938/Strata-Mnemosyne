@@ -67,7 +67,7 @@ class Rows(unittest.TestCase):
             self.assertEqual(row["remote"], name)
             self.assertIsNone(row["top1"])              # not measured: never invented
             self.assertEqual(row["split_args"], [])      # IQ1_S is read natively; the one-line switch is here
-            self.assertEqual(tuple(row["backends"]), ("sycl",) if b == "GSQ-RCO-Q2_K_XL" else ("cuda", "hip") if b in ABLGSQ else ("cuda", "hip", "sycl"), b)
+            self.assertEqual(tuple(row["backends"]), ("sycl",) if b == "GSQ-RCO-Q2_K_XL" else ("cuda", "hip", "sycl"), b)          # every GSQ file's quant types are the Arc engine's (0.1.78 brought the IQ2 / IQ1_S kernels), the abliterated pair included
             self.assertEqual(row["ple"], "Q8_0")
 
     def test_the_abliterated_rows_are_pinned(self):
@@ -160,7 +160,7 @@ class Offering(unittest.TestCase):
         with engine("0.1.74.1"):
             self.assertEqual(F.offered_builds("metal"), F.BUILDS + UD)
         with engine(None):
-            self.assertEqual(F.offered_builds("sycl"), UD + GSQ)
+            self.assertEqual(F.offered_builds("sycl"), UD + GSQ + ABLGSQ)
             self.assertIn("not offered on a Mac", F.gsq_hidden("GSQ-RCO-IQ2_S", "metal"))
             self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ3_XXS", "sycl"))
 

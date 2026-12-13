@@ -138,8 +138,8 @@ class RealNumbers(unittest.TestCase):
         from strata_control import qwen4_family as F
         for b in F.GSQ_BUILDS:
             row = F.GGUF_QUANTS[b]
-            if "mtp_patch" not in row:                       # GSQ-RCO-Q2_K_XL (Intel Arc, 0.1.78) was never offered with the old draft layer: no older file to patch
-                self.assertEqual(b, "GSQ-RCO-Q2_K_XL")
+            if "mtp_patch" not in row:                       # no older file to patch: GSQ-RCO-Q2_K_XL (Intel Arc, 0.1.78) was never offered with the old draft layer, and SC117's two abliterated re-quants are fresh files of the Dec-7 bytes
+                self.assertIn(b, {"GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated"}, b)
                 continue
             size = row["shard1"][1]
             self.assertEqual(size - row["mtp_patch"]["offset"], 486_792_192, b)         # 464 MiB: blk.40 (30 tensors) from the first one to the end
