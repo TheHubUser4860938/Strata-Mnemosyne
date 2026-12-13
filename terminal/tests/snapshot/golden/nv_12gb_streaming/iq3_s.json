@@ -61,7 +61,7 @@
     "lib_dirs": [],
     "port": 8080,
     "memory": {
-     "dir": "/home/eugene/Strata-data/memory-eval",
+     "dir": "/tank/store/memory-eval",
      "recall_limit": 96,
      "max_block_chars": 48000,
      "per_turn": false,
@@ -79,6 +79,7 @@
      },
      "inject": false,
      "block_position": "head",
+     "memory": true,
      "block_cover_terms": 3,
      "cover_weight": 0.15,
      "proof_weight": 0.15,
