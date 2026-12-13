@@ -1,9 +1,13 @@
 {
  "hf_revisions": {
   "AngelSlim/Hy4-flash-GGUF": "c50d4dd30be42f2b91138e5731de0e2f32ad56b2",
+  "DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF": "623b419bd443e6e76ec51ca4b95d951da93c6969",
+  "DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF": "096fef2f967efa50c25529adda0c59637e2b4477",
   "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF": "bba88856f8c3c0c9e40e45f82d05e228b814ac43",
   "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF": "ed59f92082b1e93c0e96d60a8b11aab089b52f09",
   "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF": "1ada08422e404aca51ab9df665f089f34c419c6b",
+  "huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF": "cbc7fba13f1939ac3fa42b18d77ccf43847d74ef",
+  "jackjusko/Swift-1.5-Flash-Next-Heretic-ReverseEngineer": "bd3bca068a544d459cf42902bf21a0fac00ec853",
   "ornith-ai/Ornith-1.5-35B-A3B-GGUF": "12393612fd4f730ff5aadc23e9b8f9648aa49ceb",
   "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF": "99bb8f7f95c7aa7b24a36a7786a4f657b30f5d3d",
   "unsloth/Qwen3.6-35B-A3B-MTP-GGUF": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
@@ -90,6 +94,29 @@
    ],
    "folder": "Inkling-2-Mini-SQ-10"
   },
+  "ink/SQ-10-abliterated": {
+   "files": [
+    {
+     "bytes": 10471526400,
+     "name": "Inkling-2-Mini-SQ-10-abliterated.strata",
+     "sha256": "876a4586eeff14a6d0bfbb567109a02abe2207c6e9659ff2592073bfe6790fac",
+     "url": "https://huggingface.co/SC117/Inkling-2-Mini-abliterated-Strata/resolve/main/Inkling-2-Mini-SQ-10-abliterated.strata"
+    },
+    {
+     "accepts": [
+      {
+       "bytes": 551600700,
+       "sha256": "cf7dbb08560dfd99544af0cdbab2915406fc571f516b19aff0fe113b9458d387"
+      }
+     ],
+     "bytes": 989975616,
+     "name": "dflash2.safetensors",
+     "sha256": "217980ab00d116693fa5946df7bbfd967caf5fac1f529afd541fbd470ddb54ee",
+     "url": "https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/resolve/4f9088ea66c21f2b99ed657d1941c306b03e84d2/model.safetensors"
+    }
+   ],
+   "folder": "Inkling-2-Mini-SQ-10-abliterated"
+  },
   "ink/SQ-15": {
    "files": [
     {
@@ -113,6 +140,29 @@
    ],
    "folder": "Inkling-2-Mini-SQ-15"
   },
+  "ink/SQ-15-abliterated": {
+   "files": [
+    {
+     "bytes": 14348316672,
+     "name": "Inkling-2-Mini-SQ-15-abliterated.strata",
+     "sha256": "b52a4827f9fef6a1bb2fc58bf55a2eff376646a6382447020ed54bf0d047925d",
+     "url": "https://huggingface.co/SC117/Inkling-2-Mini-abliterated-Strata/resolve/main/Inkling-2-Mini-SQ-15-abliterated.strata"
+    },
+    {
+     "accepts": [
+      {
+       "bytes": 551600700,
+       "sha256": "cf7dbb08560dfd99544af0cdbab2915406fc571f516b19aff0fe113b9458d387"
+      }
+     ],
+     "bytes": 989975616,
+     "name": "dflash2.safetensors",
+     "sha256": "217980ab00d116693fa5946df7bbfd967caf5fac1f529afd541fbd470ddb54ee",
+     "url": "https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/resolve/4f9088ea66c21f2b99ed657d1941c306b03e84d2/model.safetensors"
+    }
+   ],
+   "folder": "Inkling-2-Mini-SQ-15-abliterated"
+  },
   "ink/SQ-20": {
    "files": [
     {
@@ -135,6 +185,29 @@
     }
    ],
    "folder": "Inkling-2-Mini-SQ-20"
+  },
+  "ink/SQ-20-abliterated": {
+   "files": [
+    {
+     "bytes": 19346685952,
+     "name": "Inkling-2-Mini-SQ-20-abliterated.strata",
+     "sha256": "4633e0420168ebf0913b6d834397c297e330885bcd45f1501462ed350c50a0a2",
+     "url": "https://huggingface.co/SC117/Inkling-2-Mini-abliterated-Strata/resolve/main/Inkling-2-Mini-SQ-20-abliterated.strata"
+    },
+    {
+     "accepts": [
+      {
+       "bytes": 551600700,
+       "sha256": "cf7dbb08560dfd99544af0cdbab2915406fc571f516b19aff0fe113b9458d387"
+      }
+     ],
+     "bytes": 989975616,
+     "name": "dflash2.safetensors",
+     "sha256": "217980ab00d116693fa5946df7bbfd967caf5fac1f529afd541fbd470ddb54ee",
+     "url": "https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/resolve/4f9088ea66c21f2b99ed657d1941c306b03e84d2/model.safetensors"
+    }
+   ],
+   "folder": "Inkling-2-Mini-SQ-20-abliterated"
   },
   "ink/UD-IQ1_M": {
    "files": [
