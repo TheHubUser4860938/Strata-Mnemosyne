@@ -191,7 +191,7 @@ class QuarantineBookkeeping(unittest.TestCase):
         body = src[start:src.index("\n    def ", start + 10)]
         i = body.index('self._quarantine_control(undrained, born, lines_q, slot if undrained == "BADM" else None, holding)')
         tail = body[i:i + 900]
-        self.assertIn('if slot is not None and undrained == "DONE" and same:', tail,
+        self.assertIn('if slot is not None and undrained == "DONE" and self.gen == born:', tail,
                       "F12: the DONE branch of the quarantine refreshes the slot's own record")
         self.assertIn("self.slot_live[slot] = None", tail)
         self.assertIn("self.slot_used[slot] = time.time()", tail)

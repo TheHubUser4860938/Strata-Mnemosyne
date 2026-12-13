@@ -114,7 +114,7 @@ class Sidecars(unittest.TestCase):
             on = server.engine_args(self.cfg(**{F.LOOP_CONFIG_KEY: str(self.loop)}), EXE, announce=False)
             gone = server.engine_args(self.cfg(**{F.LOOP_CONFIG_KEY: str(self.td / "missing.safetensors")}), EXE, announce=False)
         i = on.index("--loop-adapter")
-        self.assertEqual(on[i:i + 6], ["--loop-adapter", str(self.loop), "--loop-passes", "2", "--loop-coda", "universal"])      # the GGUF build: the qwen4exp engine's spelling; never --loop-direct-t1 (no engine takes it)
+        self.assertEqual(on[i:i + 6], ["--loop-adapter", str(self.loop), "--loop-passes", str(F.LOOP_STEPS), "--loop-coda", "universal"])      # the GGUF build: the qwen4exp engine's spelling; never --loop-direct-t1 (no engine takes it)
         self.assertNotIn("--loop-direct-t1", on)
         self.assertNotIn("--loop-adapter", gone)
 
@@ -450,7 +450,7 @@ class StrataServe(unittest.TestCase):
             loop.write_bytes(b"x")
             cfg = {**self.CFG, F.LOOP_CONFIG_KEY: str(loop)}
             args = K.strata_engine_args(cfg, None, announce=False)
-            self.assertEqual(args[-4:], ["--loop-adapter", str(loop), "--loop-passes", "2"])      # no coda (the engine picks compact for the Compact tier), no --loop-direct-t1
+            self.assertEqual(args[-4:], ["--loop-adapter", str(loop), "--loop-passes", str(F.LOOP_STEPS)])      # no coda (the engine picks compact for the Compact tier), no --loop-direct-t1
             self.assertEqual(args.count("--loop-adapter"), 1)
             cfg2 = {**self.CFG, "args": [*self.CFG["args"], "--loop-adapter", str(loop), "--loop-passes", "2"], F.LOOP_CONFIG_KEY: str(loop)}
             self.assertEqual(K.strata_engine_args(cfg2, None, announce=False).count("--loop-adapter"), 1)      # flags already in the arguments: not doubled

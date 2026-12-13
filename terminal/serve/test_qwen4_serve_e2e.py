@@ -31,6 +31,7 @@ if str(TERMINAL / "tools") not in sys.path:
     sys.path.insert(0, str(TERMINAL / "tools"))
 
 import strata_tokenizer
+from strata_control import qwen4_family as F          # LOOP_STEPS: the request's explicit loop_passes must be the passes the engine loads
 
 TEMPLATE = TERMINAL / "tests" / "data" / "qwen4" / "chat_template.jinja"
 SPECIAL = ("<|endoftext|>", "<|im_start|>", "<|im_end|>")
@@ -291,8 +292,8 @@ class Serve(unittest.TestCase):
         self.assertIn("loop_passes=1", h.gens()[-1][0])
         ask(h, "hello", reasoning_effort="high")                       # thinking: the engine's own Loop (no key)
         self.assertFalse([k for k in h.gens()[-1][0] if k.startswith("loop")], h.gens()[-1][0])
-        ask(h, "hello", reasoning_effort="high", loop_passes=2)        # an explicit request value (the loaded passes) is validated against the engine's INFO and sent
-        self.assertIn("loop_passes=2", h.gens()[-1][0])
+        ask(h, "hello", reasoning_effort="high", loop_passes=F.LOOP_STEPS)        # an explicit request value (the loaded passes) is validated against the engine's INFO and sent
+        self.assertIn(f"loop_passes={F.LOOP_STEPS}", h.gens()[-1][0])
 
     def test_an_engine_older_than_the_loop_or_loop_off_gets_no_loop_keys(self):
         h = self.run_harness(scripts=("</think>ok<|im_end|>",), cfg_extra={"qwen4_loop": self.loop_file()}, env={"Q4S_MOCK_OLD": "1"})      # INFO says loop=0: the keys would be answered ERR

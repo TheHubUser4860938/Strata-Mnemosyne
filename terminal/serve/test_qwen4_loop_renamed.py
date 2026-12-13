@@ -60,7 +60,7 @@ class LoopSurvivesARename(unittest.TestCase):
     def test_the_issue_a_strata_build_under_a_new_model_name_keeps_its_loop(self):
         for name in ("qwen4-35b-a3b-ultra", "qwen4-35b-a3b-ultra-loop", "my-ultra", None):
             args = self.strata(model_name=name)
-            self.assertEqual(loop_args(args), [["--loop-adapter", str(self.loop)], ["--loop-passes", "2"]], name)
+            self.assertEqual(loop_args(args), [["--loop-adapter", str(self.loop)], ["--loop-passes", str(F.LOOP_STEPS)]], name)
             self.assertEqual(args.count("--loop-adapter"), 1, name)
 
     def test_the_flags_setup_wrote_into_the_arguments_stay_too(self):
