@@ -496,8 +496,8 @@ class Quants(unittest.TestCase):
                     self.assertEqual(value(args, "--kv"), "int8", b)
                     self.assertNotIn("--max-ctx", args)
                     cfg = R.derive_config(base, chosen, bool_flags=tune_knobs.BOOL_FLAGS, log="x.log")
-                    self.assertEqual(cfg[F.LOOP_CONFIG_KEY], str(td / F.LOOP_FILE), b)         # Loop on: the key (serve writes --loop-adapter F --loop-passes 2 --loop-coda universal)
-                self.assertEqual(F.loop_engine_args(td / F.LOOP_FILE, b), ["--loop-adapter", str(td / F.LOOP_FILE), "--loop-passes", "2", "--loop-coda", "universal"])
+                    self.assertEqual(cfg[F.LOOP_CONFIG_KEY], str(td / F.LOOP_FILE), b)         # Loop on: the key (serve writes --loop-adapter F --loop-passes N --loop-coda universal, N the fork's LOOP_STEPS)
+                self.assertEqual(F.loop_engine_args(td / F.LOOP_FILE, b), ["--loop-adapter", str(td / F.LOOP_FILE), "--loop-passes", str(F.LOOP_STEPS), "--loop-coda", "universal"])
                 off = R.derive_config(base, S.LaunchSettings(family=FAM, model=b, port=8123, context=1048576, loop="off"), bool_flags=tune_knobs.BOOL_FLAGS, log="x.log")
                 self.assertNotIn(F.LOOP_CONFIG_KEY, off)                                    # off by default, off when asked
 

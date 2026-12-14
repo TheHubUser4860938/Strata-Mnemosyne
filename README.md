@@ -42,10 +42,11 @@ We recommend **ISTA-DASLab first**, then **Unsloth** and other providers, where 
 **SC117 (abliterated):** UD-Q2_K_XL, UD-Q3_K_XL, UD-Q4_K_M, UD-Q5_K_XL, UD-Q8_K_XL.
 **ISTA-DASLab (GSQ-RCO):** IQ2_S, IQ3_XXS, IQ3_S.
 **SC117 (abliterated GSQ-RCO):** IQ2_S, IQ3_XXS.
+**DavidAU (Turbo-Brilliance V2.0):** GSQ-RCO IQ2_S, IQ3_XXS, IQ3_S and Q2_K_XL (Intel Arc); NEO IQ4_XS, Q4_K_M, Q5_K_M, Q6_K, Q8_0.
 
 Every pack starts on a 6 GiB graphics card or a Mac with 16 GiB, and runs faster with more memory. The GSQ-RCO builds run on NVIDIA and AMD cards with engine 0.1.76 or newer, and carry the draft layer in the file.
 
-This fork adds the SC117 abliterated quants, the ISTA-DASLab and abliterated GSQ-RCO builds and the Swift family below; stock Strata offers the Strata packs and UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS.
+This fork adds the SC117 abliterated quants, the ISTA-DASLab and abliterated GSQ-RCO builds, DavidAU's Turbo-Brilliance quants and the Swift family below; stock Strata offers the Strata packs and UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS.
 
 [Strata packs on Hugging Face](https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata)
 

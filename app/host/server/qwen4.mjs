@@ -19,14 +19,16 @@ export const QWEN4_MODELS = ['Compact', 'Balanced', 'Ultra'];
 /** Unsloth's GGUF builds (owner, 2026-12-04: "all quants able to be picked"; qwen4_family.GGUF_BUILDS, the first is the default pick GGUF_BUILD), run by the same engine with the same flow for every quant. Never the recommended
  *  build, no PLE file of their own (shard 2 holds the table), the picture reader is mmproj-BF16.gguf; the host reads `--vision` and `--loop` from the args exactly as for the other builds. The model's name in a run config is
  *  qwen4-35b-a3b-ud-q4_k_xl / -ud-iq4_xs / -ud-iq3_xxs. */
-export const QWEN4_GGUF_BUILDS = Object.freeze(['UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-Q2_K_XL', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S', 'GSQ-RCO-IQ2_S-abliterated', 'GSQ-RCO-IQ3_XXS-abliterated']);
+export const QWEN4_GGUF_BUILDS = Object.freeze(['UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-Q2_K_XL', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S', 'GSQ-RCO-IQ2_S-abliterated', 'GSQ-RCO-IQ3_XXS-abliterated', 'GSQ-RCO-IQ2_S-tb', 'GSQ-RCO-Q2_K_XL-tb', 'GSQ-RCO-IQ3_XXS-tb', 'GSQ-RCO-IQ3_S-tb', 'TBrill-IQ4_XS', 'TBrill-Q4_K_M', 'TBrill-Q5_K_M', 'TBrill-Q6_K', 'TBrill-Q8_0']);
 export const QWEN4_GGUF_BUILD = QWEN4_GGUF_BUILDS[0];
 export const QWEN4_GGUF_TITLES = Object.freeze({
   'UD-Q4_K_XL': 'UD-Q4_K_XL (Unsloth GGUF)', 'UD-IQ4_XS': 'UD-IQ4_XS (Unsloth GGUF)', 'UD-IQ3_XXS': 'UD-IQ3_XXS (Unsloth GGUF)',
   'UD-Q2_K_XL': 'UD-Q2_K_XL (abliterated GGUF)', 'UD-Q3_K_XL': 'UD-Q3_K_XL (abliterated GGUF)', 'UD-Q4_K_M': 'UD-Q4_K_M (abliterated GGUF)',
   'UD-Q5_K_XL': 'UD-Q5_K_XL (abliterated GGUF)', 'UD-Q6_K_XL': 'UD-Q6_K_XL (Unsloth GGUF)', 'UD-Q8_K_XL': 'UD-Q8_K_XL (abliterated GGUF)',
   'GSQ-RCO-IQ2_S': 'GSQ-RCO-IQ2_S (ISTA-DASLab GGUF)', 'GSQ-RCO-Q2_K_XL': 'GSQ-RCO-Q2_K_XL (ISTA-DASLab GGUF)', 'GSQ-RCO-IQ3_XXS': 'GSQ-RCO-IQ3_XXS (ISTA-DASLab GGUF)', 'GSQ-RCO-IQ3_S': 'GSQ-RCO-IQ3_S (ISTA-DASLab GGUF)',
-  'GSQ-RCO-IQ2_S-abliterated': 'GSQ-RCO-IQ2_S-abliterated (abliterated GSQ-RCO GGUF)', 'GSQ-RCO-IQ3_XXS-abliterated': 'GSQ-RCO-IQ3_XXS-abliterated (abliterated GSQ-RCO GGUF)'
+  'GSQ-RCO-IQ2_S-abliterated': 'GSQ-RCO-IQ2_S-abliterated (abliterated GSQ-RCO GGUF)', 'GSQ-RCO-IQ3_XXS-abliterated': 'GSQ-RCO-IQ3_XXS-abliterated (abliterated GSQ-RCO GGUF)',
+  'GSQ-RCO-IQ2_S-tb': 'GSQ-RCO-IQ2_S-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'GSQ-RCO-Q2_K_XL-tb': 'GSQ-RCO-Q2_K_XL-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'GSQ-RCO-IQ3_XXS-tb': 'GSQ-RCO-IQ3_XXS-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'GSQ-RCO-IQ3_S-tb': 'GSQ-RCO-IQ3_S-tb (Turbo-Brilliance GSQ-RCO GGUF)',
+  'TBrill-IQ4_XS': 'TBrill-IQ4_XS (Turbo-Brilliance GGUF)', 'TBrill-Q4_K_M': 'TBrill-Q4_K_M (Turbo-Brilliance GGUF)', 'TBrill-Q5_K_M': 'TBrill-Q5_K_M (Turbo-Brilliance GGUF)', 'TBrill-Q6_K': 'TBrill-Q6_K (Turbo-Brilliance GGUF)', 'TBrill-Q8_0': 'TBrill-Q8_0 (Turbo-Brilliance GGUF)'
 });
 export const QWEN4_GGUF_TITLE = QWEN4_GGUF_TITLES[QWEN4_GGUF_BUILD];
 export const QWEN4_ALL_BUILDS = [...QWEN4_MODELS, ...QWEN4_GGUF_BUILDS];
@@ -104,11 +106,11 @@ export const qwen4LoopReady = (build, backend, table = QWEN4_LOOP_READY) => {
 };
 /** The build name of a saved run config: from its model name (qwen4-35b-a3b-<build>), else from the model file it names (Qwen4-35B-A3B-<Build>.strata, or a .gguf trunk = UD-Q4_K_XL), else null. */
 export function qwen4BuildOfConfig(config) {
-  const named = /^qwen4-35b-a3b-(compact|balanced|ultra|ud-[\w]+|gsq-rco-iq2_s|gsq-rco-q2_k_xl|gsq-rco-iq3_xxs|gsq-rco-iq3_s|gsq-rco-iq2_s-abliterated|gsq-rco-iq3_xxs-abliterated)$/i.exec(String(config?.model_name ?? ''));
+  const named = /^qwen4-35b-a3b-(compact|balanced|ultra|ud-[\w]+|gsq-rco-iq2_s|gsq-rco-q2_k_xl|gsq-rco-iq3_xxs|gsq-rco-iq3_s|gsq-rco-iq2_s-abliterated|gsq-rco-iq3_xxs-abliterated|gsq-rco-iq2_s-tb|gsq-rco-q2_k_xl-tb|gsq-rco-iq3_xxs-tb|gsq-rco-iq3_s-tb|tbrill-iq4_xs|tbrill-q4_k_m|tbrill-q5_k_m|tbrill-q6_k|tbrill-q8_0)$/i.exec(String(config?.model_name ?? ''));
   if (named) return { compact: 'Compact', balanced: 'Balanced', ultra: 'Ultra' }[named[1].toLowerCase()] ?? qwen4GgufBuildOf(named[1]);
   const file = String(qwen4ModelArg(config) ?? ''), strata = /Qwen4-35B-A3B-(Compact|Balanced|Ultra)\.strata$/i.exec(file);
   if (strata) return strata[1][0].toUpperCase() + strata[1].slice(1).toLowerCase();
-  const trunk = /trunk40-(UD-[\w-]+|GSQ-RCO-IQ2_S|GSQ-RCO-Q2_K_XL|GSQ-RCO-IQ3_XXS|GSQ-RCO-IQ3_S|GSQ-RCO-IQ2_S-abliterated|GSQ-RCO-IQ3_XXS-abliterated)\.gguf$/i.exec(file);                 // the trunk view of a quant other than the default (qwen4_family.gguf_trunk_view): one per GGUF quant, eleven of them
+  const trunk = /trunk40-(UD-[\w-]+|GSQ-RCO-IQ2_S|GSQ-RCO-Q2_K_XL|GSQ-RCO-IQ3_XXS|GSQ-RCO-IQ3_S|GSQ-RCO-IQ2_S-abliterated|GSQ-RCO-IQ3_XXS-abliterated|GSQ-RCO-IQ2_S-tb|GSQ-RCO-Q2_K_XL-tb|GSQ-RCO-IQ3_XXS-tb|GSQ-RCO-IQ3_S-tb|TBrill-IQ4_XS|TBrill-Q4_K_M|TBrill-Q5_K_M|TBrill-Q6_K|TBrill-Q8_0)\.gguf$/i.exec(file);                 // the trunk view of a quant other than the default (qwen4_family.gguf_trunk_view): one per GGUF quant, twenty-three of them
   return /\.gguf$/i.test(file) ? (trunk ? qwen4GgufBuildOf(trunk[1]) : QWEN4_GGUF_BUILD) : null;
 }
 /** Loop is supported for the build and backend this run config names. */

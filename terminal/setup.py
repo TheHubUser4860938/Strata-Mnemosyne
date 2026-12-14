@@ -132,7 +132,7 @@ HF_REVISIONS = {
     # memory-core: the fork's four families, re-pinned 2026-11-28 from the Hub API on the day their FAMILIES entries
     # came back (the 0.2.16 layout move dropped them and the menu has been short of them since).  Each family's shard
     # table still pins every file by SHA-256, so a moved commit is checked against the bytes the box measured.
-    "DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF": "623b419bd443e6e76ec51ca4b95d951da93c6969",   # 2026-11-09 (dau)
+    "DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-V2.0-50x-GSQ-RCO-GGUF": "8dd9976e507dd2071eaeb09a27c0e1febcb5dcb7",   # 2026-12-14 (dau; the repo was renamed from ...-50x-Reasoning-Instruct-... and re-uploaded as Turbo-Brilliance V2.0: the tensors are the old build's, measured from the headers 2026-12-14, the template grew)
     "DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF": "096fef2f967efa50c25529adda0c59637e2b4477",                           # 2026-11-09 (daureg)
     "huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF": "cbc7fba13f1939ac3fa42b18d77ccf43847d74ef",                                                   # 2026-11-09 (huihui)
     "jackjusko/Swift-1.5-Flash-Next-Heretic-ReverseEngineer": "bd3bca068a544d459cf42902bf21a0fac00ec853",                                                    # 2026-11-04 (heretic; the repo was trubisky/'s, the Hub redirects the old name)
@@ -756,9 +756,14 @@ CONTEXTS = [8192, 32768, 65536, 131072, 204800, 262144, 393216, 524288]
 # download when the server's size is not the pinned one.  The files are fetched from the commits in HF_REVISIONS.
 #: memory-core fork: the shard tables the fork's families pin (DavidAU's Turbo-Brilliance re-quants, the
 #: huihui and heretic arms, and the Q8 PLE tree). Read by hf_shard / get_ple_q8 / the run-config writer.
+# The V2.0 re-upload (2026-12-14, the repo renamed from ...-50x-Reasoning-Instruct-...): shard 1 is +21,376 bytes over the
+# 2026-11-09 build - the Turbo-Brilliance V2.0 template re-bake (the embedded chat template grew from 226,745 to 243,191
+# characters), measured from the GGUF headers: the same 1224 tensors, the same 83,852,561,920 bytes of payload, the same
+# expert bytes per type (the data/gguf_fingerprints.json dau/IQ3_S row, re-read 2026-12-14).  Shard 2 is the family's
+# shared n-gram PLE table again, byte-identical to the old pin (316b46f3...).
 DAU_IQ3_S_SHARDS = {
     "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00001-of-00002.gguf":
-        (55063664928, "78706315c2fe912777c006b4ae18be1024c9f4353bd25d33b8a306c9c55f9e34"),
+        (55063686304, "b8a2a0b91d764515239e0c100274e0ddb70d9195a3112d047df3b017a3079c9a"),
     "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00002-of-00002.gguf":
         (28800138432, "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113"),
 }
@@ -769,7 +774,7 @@ DAU_IQ3_S_SHARDS = {
 # His shard 2 is the family's shared n-gram PLE table again - 28,800,138,432 bytes, sha 316b46f3... byte-
 # identical to the abliterated family's and the original's - so an owner switching between the two DAU families
 # downloads only the first shard (54,817,741,024 bytes, the regular weights; the abliterated shard 1 is
-# 55,063,664,928 - different bytes, same size class). Sizes and SHA-256 are the Hub's LFS pointers, checked
+# 55,063,686,304 - different bytes, same size class). Sizes and SHA-256 are the Hub's LFS pointers, checked
 # 2026-10-17.  The reason-mode flavor is content-based (the server reads the template the tokenizer export
 # writes from his file: reason_mods + {REASON} present = dau dialect, absent = the feature stays off with a
 # banner that says so) - the regular card documents the modes, and the server decides by bytes, not by trust.
@@ -939,8 +944,10 @@ FAMILIES = {
     # DavidAU's abliterated Turbo-Brilliance build (DAU_IQ3_S_SHARDS above), on SC117's abliterated GSQ-RCO
     # build (HF SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF: ISTA-DASLab's quant with orcarouter's
     # abliterated tensors transplanted in) - the owner's credit, 2026-10-17, and the shard-1 sizes agree:
-    # his 55,063,664,928 B and SC117's 55,063,448,064 B are both the original +0.25 GB, that transplant's
+    # his 55,063,686,304 B and SC117's 55,063,448,064 B are both the original +0.25 GB, that transplant's
     # 96-Q8_0 signature; the bytes differ, so his file is a derivative of SC117's, not SC117's file itself.
+    # The repo is DavidAU's Turbo-Brilliance V2.0 one (renamed 2026-12-14 from ...-50x-Reasoning-Instruct-...;
+    # the re-upload kept the tensors and the shared shard 2, the V2.0 template is what grew).
     # The {REASON:} reason-mode model.  His 41 modes answer through the chat template embedded in his file - the tokenizer export
     # writes it into the pack and the server prefers that over its shipped one - and the server keeps the modes
     # switchable from its own side too (GET|POST /reason, docs/MEMORY_CORE.md); a stock template REFUSES a mode
@@ -948,13 +955,13 @@ FAMILIES = {
     "dau": {"title": "Turbo-Brilliance (abliterated)", "by": "DavidAU's reason-mode build on SC117's abliterated GSQ-RCO quant",
             "about": "the {REASON:} model: answers to 41 reason modes, switchable by the user in a chat or from the "
                      "server side; abliterated; same size and speed as IQ3_S",
-            "hf": hf("DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF"),
+            "hf": hf("DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-V2.0-50x-GSQ-RCO-GGUF"),
             "file": "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-0000{i}-of-00002.gguf", "tag": "dau-",
             "mmproj_hf": hf("ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF"),
             "mmproj": "mmproj-Qwen3.8-Flash-Next-BF16.gguf", "name": "qwen3.8-flash-next-tb",
             "sha256": DAU_IQ3_S_SHARDS,
             "license": "Apache-2.0 (DavidAU's release) on Qwen3.8-Flash-Next, Qwen Community License 1.0: "
-                       "https://huggingface.co/DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF"},
+                       "https://huggingface.co/DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-V2.0-50x-GSQ-RCO-GGUF"},
     # the regular (non-abliterated) Turbo-Brilliance (DAUREG_IQ3_S_SHARDS above): the same reason-mode model
     # without the refusal-shaping removal - the owner pointed at this repository 2026-10-17 evening.  The
     # reason modes ride the chat template embedded in his file (his card documents the 27+27+9 mode system and
@@ -1293,7 +1300,7 @@ def build_inkling_import_args(
 # His shard 2 is the family's shared n-gram PLE table again - 28,800,138,432 bytes, sha 316b46f3... byte-
 # identical to the abliterated family's and the original's - so an owner switching between the two DAU families
 # downloads only the first shard (54,817,741,024 bytes, the regular weights; the abliterated shard 1 is
-# 55,063,664,928 - different bytes, same size class). Sizes and SHA-256 are the Hub's LFS pointers, checked
+# 55,063,686,304 - different bytes, same size class). Sizes and SHA-256 are the Hub's LFS pointers, checked
 # 2026-10-17.  The reason-mode flavor is content-based (the server reads the template the tokenizer export
 # writes from his file: reason_mods + {REASON} present = dau dialect, absent = the feature stays off with a
 # banner that says so) - the regular card documents the modes, and the server decides by bytes, not by trust.
@@ -1304,10 +1311,12 @@ def build_inkling_import_args(
 # download when the server's size is not the pinned one.  The files are fetched from the commits in HF_REVISIONS.
 # DavidAU's Turbo-Brilliance re-quants (the reason-mode families, 2026-10-17): the regular repo's IQ3_S shards
 # are the ISTA bytes (same SHA-256, verified against HF's tree API 2026-10-19); the abliterated one's shard 1 is
-# SC117's tensor-transplant layer (55,063,664,928 bytes, its own SHA-256) and its shard 2 is the ISTA shard 2 again.
+# SC117's tensor-transplant layer under DavidAU's Turbo-Brilliance V2.0 re-bake (55,063,686,304 bytes at the
+# 2026-12-14 pin, its own SHA-256; the 2026-11-09 build it replaced was 55,063,664,928) and its shard 2 is the
+# ISTA shard 2 again.
 DAU_FILES = {
     "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00001-of-00002.gguf":
-        (55063664928, "78706315c2fe912777c006b4ae18be1024c9f4353bd25d33b8a306c9c55f9e34"),
+        (55063686304, "b8a2a0b91d764515239e0c100274e0ddb70d9195a3112d047df3b017a3079c9a"),
     "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00002-of-00002.gguf":
         (28800138432, "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113"),
 }
@@ -1352,7 +1361,8 @@ PLE_Q8_TREE = {"qwen": "ista", "coder": "ista", "dau": "ista", "daureg": "ista",
 # DavidAU's Turbo-Brilliance IQ3_S (the {REASON:} reason-mode build; the "dau" family): sizes and SHA-256 are the
 # Hub's LFS pointers, checked 2026-10-17.  His shard 1 descends from SC117's abliterated transplant, not from
 # ISTA's file directly (the owner's credit 2026-10-17, measured the same day): SC117's IQ3_S shard 1 is
-# 55,063,448,064 B / 40f369ec..., his is 55,063,664,928 B / 78706315... - both the original +0.25 GB (SC117's
+# 55,063,448,064 B / 40f369ec..., his is 55,063,686,304 B / b8a2a0b9... (the V2.0 re-upload of 2026-12-14; the
+# 2026-11-09 build was 55,063,664,928 B / 78706315...) - both the original +0.25 GB (SC117's
 # 96-Q8_0 signature), 0.2 MB apart (his template re-bake), different bytes: a derivative build.  SC117's card
 # credits ISTA-DASLab for the quantization and orcarouter for the abliterated tensors the transplant copies.
 # Measured against ISTA's own tree the same day, his shard 2 is the
@@ -12165,7 +12175,7 @@ def qwen4_gguf_on_modelscope(build: str | None = None, role: str = "shard1") -> 
 
 def qwen4_gguf_urls(role: str, build: str | None = None, ple: str | None = None) -> list:
     """Where one file of a GGUF build comes from: a source the person or the feed lists it under (qwen4_family.sources files map), then its Hugging Face repo - Unsloth's for its three quants and for every
-    swapped engram table, SC117's for the abliterated five (qwen4_family.gguf_url, each at its own pinned revision)."""
+    swapped engram table, SC117's for the abliterated five, ISTA-DASLab's and DavidAU's for their GSQ-RCO quants (qwen4_family.gguf_url, each at its own pinned revision)."""
     name = qwen4_family.gguf_files(build, ple)[role][0]
     out: list = []
     for src in qwen4_family.sources():
@@ -12238,9 +12248,17 @@ def qwen4_gguf_own_file(role: str, folder: Path, build: str | None = None) -> Pa
             found = sorted(p for p in Path(folder).glob("Qwen4-35B-A3B-UD-*-00002-of-00002.gguf") if p.is_file())
             own_first = [p for p in found if f"-{build}-" in p.name]
             if not own_first and build in qwen4_family.GSQ_BUILDS:       # ISTA-DASLab's files: the table is linked beside the model as ...-GSQ-RCO-<ID>-00002-of-00002.gguf (its model card), or sits in ngram/ as it is in the repo
-                names = [f"Qwen4-35B-A3B-GSQ-RCO-{build[len('GSQ-RCO-'):]}-00002-of-00002.gguf", "Qwen4-35B-A3B-ngram-Q8_0.gguf"] + [n for n, _b, _s in qwen4_family.gguf_ple_files_of(build)]          # the Q8_0 table first: the one Strata pins, and half the RAM of the BF16 one
+                quant = build[len('GSQ-RCO-'):]
+                names = [f"Qwen4-35B-A3B-GSQ-RCO-{quant}-00002-of-00002.gguf"]
+                if quant.endswith("-tb"):                                # DavidAU's Turbo-Brilliance GSQ-RCO quants: their table file carries the TBrill stem
+                    names.insert(0, f"Qwen4-35B-A3B-GSQ-RCO-TBrill-2.0-200x-{quant[:-len('-tb')]}-00002-of-00002.gguf")
+                names += ["Qwen4-35B-A3B-ngram-Q8_0.gguf"] + [n for n, _b, _s in qwen4_family.gguf_ple_files_of(build)]          # the Q8_0 table first: the one Strata pins, and half the RAM of the BF16 one
                 gsq = [p for n in names for d in (Path(folder), Path(folder) / "ngram") for p in [d / n] if p.is_file()]
                 return (gsq or found or [None])[0]
+            if not own_first and str(build or "").startswith("TBrill-"):   # DavidAU's NEO quants: their own table file under DavidAU's repo name (the TBrill stem) or under the folder's own name, the Unsloth convention (their Q5_0-sized table is a valid stand-in for the Q5_1 rung: same tensor, another precision)
+                tb_names = [f"Qwen4-35B-A3B-TBrill-2.0-200x-{build[len('TBrill-'):]}-00002-of-00002.gguf", f"Qwen4-35B-A3B-{build}-00002-of-00002.gguf"]
+                tb = [p for n in tb_names for d in (Path(folder), Path(folder) / "ngram") for p in [d / n] if p.is_file()]
+                return (tb or found or [None])[0]
             return (own_first or found or [None])[0]
         if role == "mmproj":
             found = sorted(p for p in Path(folder).glob("mmproj-*.gguf") if p.is_file())

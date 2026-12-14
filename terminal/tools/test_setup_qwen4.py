@@ -51,6 +51,18 @@ BLOB = b"STRATA\x00\x01" + b"q4" * 40
 TINY = {n: (len(BLOB), hashlib.sha256(BLOB).hexdigest()) for n in qwen4_family.FILES}       # every file a few bytes: the real ones are 11 to 28 GB
 
 
+def descriptor_of(b: str) -> str:
+    """The menu descriptor of a build (the words in the catalog label's parentheses): the vendor's, with the GSQ-RCO and Turbo-Brilliance families' own words."""
+    v = qwen4_family.gguf_vendor(b)
+    if b.endswith("-abliterated"):
+        return "abliterated GSQ-RCO GGUF"
+    if b.startswith("GSQ-RCO-") and b.endswith("-tb"):
+        return "Turbo-Brilliance GSQ-RCO GGUF"
+    if v == "DavidAU":
+        return "Turbo-Brilliance GGUF"
+    return {"Unsloth": "Unsloth GGUF", "SC117": "abliterated GGUF", "ISTA-DASLab": "ISTA-DASLab GGUF"}[v]
+
+
 def ns(**kw) -> argparse.Namespace:
     base = dict(thinking=None, effort=None, ple=None, loop=None, mtp=None, vision=None, gguf_dir=None, models_dir=None, model=None, context=None, yes=True)
     base.update(kw)
@@ -72,7 +84,7 @@ def qwen4_switch(released: bool):
 class Table(unittest.TestCase):
     def test_the_family_matches_the_data(self):
         fam = setup.QWEN4_FAMILIES["qwen4-35b-a3b"]
-        self.assertEqual(list(fam["models"]), ["Compact", "Balanced", "Ultra", "UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated"])
+        self.assertEqual(list(fam["models"]), ["Compact", "Balanced", "Ultra", "UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated", "GSQ-RCO-IQ2_S-tb", "GSQ-RCO-Q2_K_XL-tb", "GSQ-RCO-IQ3_XXS-tb", "GSQ-RCO-IQ3_S-tb", "TBrill-IQ4_XS", "TBrill-Q4_K_M", "TBrill-Q5_K_M", "TBrill-Q6_K", "TBrill-Q8_0"])
         self.assertEqual((fam["arch"], fam["tag"], fam["name"], fam["title"]), (qwen4_family.ARCH, "qwen4-35b-a3b-", "qwen4-35b-a3b", "Qwen Qwen4-35B-A3B"))
         self.assertTrue(fam["qwen4"])
         for name, (size, sha) in qwen4_family.FILES.items():
@@ -771,8 +783,8 @@ class GgufBuild(unittest.TestCase):
         self.assertFalse(setup.qwen4_defer_drafter(ns(mtp=None, drafting="on"), "auto", True))
         self.assertTrue(setup.qwen4_defer_drafter(ns(mtp=None, drafting="auto"), "auto", True))
 
-    def test_the_family_lists_eighteen_builds_and_the_rule_never_recommends_a_gguf_quant(self):
-        self.assertEqual(list(setup.QWEN4_FAMILIES["qwen4-35b-a3b"]["models"]), ["Compact", "Balanced", "Ultra", "UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated"])
+    def test_the_family_lists_twenty_four_builds_and_the_rule_never_recommends_a_gguf_quant(self):
+        self.assertEqual(list(setup.QWEN4_FAMILIES["qwen4-35b-a3b"]["models"]), ["Compact", "Balanced", "Ultra", "UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated", "GSQ-RCO-IQ2_S-tb", "GSQ-RCO-Q2_K_XL-tb", "GSQ-RCO-IQ3_XXS-tb", "GSQ-RCO-IQ3_S-tb", "TBrill-IQ4_XS", "TBrill-Q4_K_M", "TBrill-Q5_K_M", "TBrill-Q6_K", "TBrill-Q8_0"])
         for vram, ram in ((8.0, 16), (16.0, 32), (24.0, 64), (32.0, 128), (96.0, 256)):
             self.assertNotIn(qwen4_fit.recommend(vram, ram)["build"], qwen4_family.GGUF_BUILDS)
         self.assertEqual(qwen4_family.model_key("UD-Q4_K_XL"), "qwen4-35b-a3b-ud-q4_k_xl")
@@ -868,7 +880,7 @@ class GgufBuild(unittest.TestCase):
             self.assertEqual(setup.qwen4_gguf_urls("shard1", quant)[-1], f"https://huggingface.co/{qwen4_family.GGUF_REPO}/resolve/{qwen4_family.GGUF_REVISION}/{quant}/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf")
 
     def test_the_quant_table_has_every_pin_filled(self):
-        self.assertEqual(qwen4_family.GGUF_BUILDS, ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated"))
+        self.assertEqual(qwen4_family.GGUF_BUILDS, ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated", "GSQ-RCO-IQ2_S-tb", "GSQ-RCO-Q2_K_XL-tb", "GSQ-RCO-IQ3_XXS-tb", "GSQ-RCO-IQ3_S-tb", "TBrill-IQ4_XS", "TBrill-Q4_K_M", "TBrill-Q5_K_M", "TBrill-Q6_K", "TBrill-Q8_0"))
         self.assertEqual(set(qwen4_family.GGUF_QUANTS), set(qwen4_family.GGUF_BUILDS))
         self.assertEqual(qwen4_family.GGUF_BUILD, qwen4_family.GGUF_BUILDS[0])                      # the default pick keeps the old name
         self.assertEqual(qwen4_family.GGUF_FILES["shard1"], qwen4_family.GGUF_QUANTS["UD-Q4_K_XL"]["shard1"])
@@ -877,10 +889,9 @@ class GgufBuild(unittest.TestCase):
         for b, q in qwen4_family.GGUF_QUANTS.items():
             name, size, sha = q["shard1"]
             self.assertTrue(size and re.fullmatch(r"[0-9a-f]{64}", sha), b)
-            v = qwen4_family.gguf_vendor(b)                                            # the publisher of the row: "Unsloth", "SC117", "ISTA-DASLab"
-            descriptor = "abliterated GSQ-RCO GGUF" if b.endswith("-abliterated") else {"Unsloth": "Unsloth GGUF", "SC117": "abliterated GGUF", "ISTA-DASLab": "ISTA-DASLab GGUF"}[v]
-            self.assertEqual(qwen4_family.gguf_title(b), f"{b} ({descriptor})")
-            repos = {"Unsloth": qwen4_family.GGUF_REPO, "SC117": qwen4_family.ABLITERATED_REPO, "ISTA-DASLab": qwen4_family.GSQ_REPO}
+            v = qwen4_family.gguf_vendor(b)                                            # the publisher of the row: "Unsloth", "SC117", "ISTA-DASLab", "DavidAU"
+            self.assertEqual(qwen4_family.gguf_title(b), f"{b} ({descriptor_of(b)})")
+            repos = {"Unsloth": qwen4_family.GGUF_REPO, "SC117": qwen4_family.ABLITERATED_REPO, "ISTA-DASLab": qwen4_family.GSQ_REPO, "DavidAU": qwen4_family.DAVIDAU_TBRILL_REPO}
             if b.endswith("-abliterated"):
                 repos["SC117"] = qwen4_family.ABLGSQ_REPO                                # SC117's abliterated GSQ-RCO pair lives in its own repo (2026-12-12)
             self.assertEqual(qwen4_family.gguf_repo(b), repos[v])
@@ -934,8 +945,8 @@ class GgufBuild(unittest.TestCase):
             small = setup.qwen4_gguf_advise(8.0, 16.0, build=b, ple=qwen4_family.gguf_bundled_ple(b))      # the quant's own table: the fit of the QUANT, not of a swap
             self.assertEqual(small["mode"], "drive")
             self.assertTrue(small["warnings"] and small["warnings"][0].startswith(b), b)
-            # a 64 GB unified pool: every quant fits it in one memory pool except UD-Q8_K_XL, whose 40.5 GB experts shard and 21.8 GB Q8_0 table are 62.3 GB before the engine's own working memory
-            want = "drive" if b == "UD-Q8_K_XL" else "unified"
+            # a 64 GB unified pool: every quant fits it in one memory pool except UD-Q8_K_XL (40.5 GB experts shard + 21.8 GB Q8_0 table = 62.3 GB) and TBrill-Q8_0 (38.2 + 21.8 = 60.0 GB), before the engine's own working memory
+            want = "drive" if b in ("UD-Q8_K_XL", "TBrill-Q8_0") else "unified"
             self.assertEqual(setup.qwen4_gguf_advise(None, 64.0, unified=True, build=b, ple=qwen4_family.gguf_bundled_ple(b))["mode"], want, b)
         self.assertEqual(qwen4_fit.gguf_plan(12.0, 64.0, ctx=131072, build="UD-IQ3_XXS")[2], "hybrid")      # a 12 GB card: the experts that do not fit stream from RAM (4947 of 10240 slots measured)
         for b in qwen4_family.GGUF_BUILDS:                                                                  # the K/V step-down and 1M context go through the same fit for every quant
@@ -948,7 +959,7 @@ class GgufBuild(unittest.TestCase):
             s = M.Strata(HERE.parent)
             sizes = {b: s.own_size("qwen4-35b-a3b", b) for b in qwen4_family.GGUF_BUILDS}
             self.assertEqual([sizes[b]["label"] for b in qwen4_family.GGUF_BUILDS],
-                             [f"{b} ({'abliterated GSQ-RCO GGUF' if b.endswith('-abliterated') else {'Unsloth': 'Unsloth GGUF', 'SC117': 'abliterated GGUF', 'ISTA-DASLab': 'ISTA-DASLab GGUF'}[qwen4_family.gguf_vendor(b)]})" for b in qwen4_family.GGUF_BUILDS])
+                             [f"{b} ({descriptor_of(b)})" for b in qwen4_family.GGUF_BUILDS])
             self.assertEqual([sizes[b]["arena_gb"] for b in qwen4_family.GGUF_BUILDS], [round(qwen4_fit.gguf_trunk_bytes(b) / 1e9, 1) for b in qwen4_family.GGUF_BUILDS])
             self.assertGreater(sizes["UD-Q4_K_XL"]["download_gb"], sizes["UD-IQ4_XS"]["download_gb"])
             self.assertGreater(sizes["UD-IQ4_XS"]["download_gb"], sizes["UD-IQ3_XXS"]["download_gb"])
@@ -1082,7 +1093,7 @@ class GgufBuild(unittest.TestCase):
             size = s.own_size("qwen4-35b-a3b", "UD-Q4_K_XL")
             self.assertTrue(size["qwen4"])
             self.assertEqual(size["format"], "gguf")
-            self.assertEqual(s.sizes_of(setup.MODELS, "qwen4-35b-a3b")[-len(qwen4_family.GGUF_BUILDS):], list(qwen4_family.GGUF_BUILDS))   # the GGUF quants come after the three .strata builds: Unsloth's nine, then ISTA-DASLab's four, then SC117's two abliterated GSQ-RCO
+            self.assertEqual(s.sizes_of(setup.MODELS, "qwen4-35b-a3b")[-len(qwen4_family.GGUF_BUILDS):], list(qwen4_family.GGUF_BUILDS))   # the GGUF quants come after the three .strata builds: Unsloth's nine, then ISTA-DASLab's four, then SC117's two abliterated GSQ-RCO, then DavidAU's four Turbo-Brilliance GSQ-RCO and five Turbo-Brilliance NEO
             row = s.qwen4_fit_row("UD-Q4_K_XL", 64.0, [{"vendor": "nvidia", "vram_gb": 24.0, "arch": "86", "usable": True}])
             self.assertFalse(row["recommended"])
             self.assertEqual(row["mode"], "hybrid")
@@ -1121,7 +1132,7 @@ class ConfigAndCatalog(unittest.TestCase):
             size = s.own_size("qwen4-35b-a3b", "Compact")
             self.assertEqual(size["download_gb"], round((15_262_613_504 + 11_520_226_288 + 893_190_144 + 375_226_368) / 1e9, 1))     # model (v3) + PLE-Q4 + Vision + MTP
             self.assertTrue(size["qwen4"])
-            self.assertEqual(s.sizes_of(setup.MODELS, "qwen4-35b-a3b"), ["Compact", "Balanced", "Ultra", "UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated"])
+            self.assertEqual(s.sizes_of(setup.MODELS, "qwen4-35b-a3b"), ["Compact", "Balanced", "Ultra", "UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated", "GSQ-RCO-IQ2_S-tb", "GSQ-RCO-Q2_K_XL-tb", "GSQ-RCO-IQ3_XXS-tb", "GSQ-RCO-IQ3_S-tb", "TBrill-IQ4_XS", "TBrill-Q4_K_M", "TBrill-Q5_K_M", "TBrill-Q6_K", "TBrill-Q8_0"])
         with qwen4_switch(False), mock.patch.object(M.Strata, "data_dir", return_value=Path(tempfile.gettempdir()) / "no-such-strata-dir"):
             fams = M.Strata(HERE.parent).own_families()
             self.assertNotIn("qwen4-35b-a3b", fams)

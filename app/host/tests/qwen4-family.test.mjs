@@ -321,7 +321,7 @@ test('the strings of the Qwen4 panel are in all ten languages with the same plac
 
 test('Unsloth UD-Q4_K_XL (the default GGUF pick) sits after the three, is never the recommendation and keeps the same settings', async () => {
   assert.equal(QWEN4_GGUF_BUILD, 'UD-Q4_K_XL');
-  assert.deepEqual(QWEN4_ALL_BUILDS, ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-Q2_K_XL', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S', 'GSQ-RCO-IQ2_S-abliterated', 'GSQ-RCO-IQ3_XXS-abliterated']);
+  assert.deepEqual(QWEN4_ALL_BUILDS, ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-Q2_K_XL', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S', 'GSQ-RCO-IQ2_S-abliterated', 'GSQ-RCO-IQ3_XXS-abliterated', 'GSQ-RCO-IQ2_S-tb', 'GSQ-RCO-Q2_K_XL-tb', 'GSQ-RCO-IQ3_XXS-tb', 'GSQ-RCO-IQ3_S-tb', 'TBrill-IQ4_XS', 'TBrill-Q4_K_M', 'TBrill-Q5_K_M', 'TBrill-Q6_K', 'TBrill-Q8_0']);
   assert.deepEqual(QWEN4_MODELS, ['Compact', 'Balanced', 'Ultra'], 'the three of Strata\'s own quantization are unchanged');
   for (const name of ['UD-Q4_K_XL', 'ud-q4_k_xl', 'qwen4-35b-a3b-ud-q4_k_xl']) assert.equal(isQwen4GgufBuild(name), true, name);
   for (const name of ['Ultra', 'compact', '', null, 'ud-q4_k_xl-x']) assert.equal(isQwen4GgufBuild(name), false, String(name));
@@ -606,12 +606,12 @@ test('the K/V format: one table in the Python, the server and the screens; only 
   assert.match(src('server/native-settings.mjs'), /Auto turns the draft layer on for graphics cards of 6 GB or more\. On forces it, Off never loads it\./);
 });
 
-// the twelve GGUF quants (Unsloth's three plus Q6, SC117's abliterated five, ISTA-DASLab's three GSQ-RCO; owner 2026-12-04: "all quants able to be picked", then "add these ... the new Qwen 4 35B-A3B release" for SC117's abliterated re-quants; 0.1.76 lane ISTA for the GSQ-RCO files): one flow, one table, every screen
-test('the twelve GGUF quants (Unsloth four, SC117 abliterated five, ISTA-DASLab GSQ-RCO three): the Python table, the server and the screens agree, and each takes Loop, the draft layer, pictures and int8 K/V like UD-Q4_K_XL', async () => {
+// the GGUF quants (Unsloth's three plus Q6, SC117's abliterated five, ISTA-DASLab's three GSQ-RCO; owner 2026-12-04: "all quants able to be picked", then "add these ... the new Qwen 4 35B-A3B release" for SC117's abliterated re-quants; 0.1.76 lane ISTA for the GSQ-RCO files; 2026-12-12 SC117's two abliterated GSQ-RCO; 2026-12-14 DavidAU's four Turbo-Brilliance GSQ-RCO and five Turbo-Brilliance NEO): one flow, one table, every screen
+test('the GGUF quants (Unsloth four, SC117 abliterated seven, ISTA-DASLab GSQ-RCO three, DavidAU Turbo-Brilliance nine): the Python table, the server and the screens agree, and each takes Loop, the draft layer, pictures and int8 K/V like UD-Q4_K_XL', async () => {
   const family = py('qwen4_family.py'), fit = py('qwen4_fit.py');
   const screen = await bundle('./src/lib/qwen4');
   const pyBuilds = /GGUF_BUILDS = \(([^)]*)\)/.exec(family)[1].match(/"([\w-]+)"/g).map(w => w.replaceAll('"', ''));
-  assert.deepEqual(pyBuilds, ['UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-Q2_K_XL', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S', 'GSQ-RCO-IQ2_S-abliterated', 'GSQ-RCO-IQ3_XXS-abliterated']);
+  assert.deepEqual(pyBuilds, ['UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-Q2_K_XL', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S', 'GSQ-RCO-IQ2_S-abliterated', 'GSQ-RCO-IQ3_XXS-abliterated', 'GSQ-RCO-IQ2_S-tb', 'GSQ-RCO-Q2_K_XL-tb', 'GSQ-RCO-IQ3_XXS-tb', 'GSQ-RCO-IQ3_S-tb', 'TBrill-IQ4_XS', 'TBrill-Q4_K_M', 'TBrill-Q5_K_M', 'TBrill-Q6_K', 'TBrill-Q8_0']);
   assert.deepEqual([...QWEN4_GGUF_BUILDS], pyBuilds, 'server/qwen4.mjs');
   assert.deepEqual([...screen.QWEN4_GGUF_BUILDS], pyBuilds, 'src/lib/qwen4.ts');
   assert.deepEqual(/GGUF_QUANT_NAMES = \(([^)]*)\)/.exec(fit)[1].match(/"([\w-]+)"/g).map(w => w.replaceAll('"', '')), pyBuilds, 'qwen4_fit.GGUF_QUANT_NAMES');
@@ -620,8 +620,8 @@ test('the twelve GGUF quants (Unsloth four, SC117 abliterated five, ISTA-DASLab 
     assert.ok(row, b);
     assert.equal(QWEN4_GGUF_TITLES[b], row[1], b);
     assert.equal(screen.QWEN4_GGUF_TITLES[b], row[1], b);
-    const pinned = new RegExp(`"${b}": \\{[\\s\\S]*?"shard1": \\("(Qwen4-35B-A3B-(?:abliterated-)?${b})-00001-of-00002\\.gguf", (\\d[\\d_]+), "([0-9a-f]{64})"\\)`).exec(family);
-    assert.ok(pinned, `${b} is pinned: name, size and SHA-256 in the one Python row`);   // SC117's files carry the "abliterated-" infix; the row is the one source of the name
+    const pinned = new RegExp(`"${b}": \\{[\\s\\S]*?"shard1": \\("(Qwen4-35B-A3B-[^"]+?)-00001-of-00002\\.gguf", (\\d[\\d_]+), "([0-9a-f]{64})"\\)`).exec(family);
+    assert.ok(pinned, `${b} is pinned: name, size and SHA-256 in the one Python row`);   // the row is the one source of the name: SC117's files carry the "abliterated-" infix, DavidAU's the "TBrill-2.0-200x-" one (and its build name carries the "-tb" suffix the file name does not)
   }
   for (const b of pyBuilds) for (const name of [b, b.toLowerCase(), `qwen4-35b-a3b-${b.toLowerCase()}`]) {
     assert.equal(isQwen4GgufBuild(name), true, name);
@@ -653,9 +653,9 @@ test('the twelve GGUF quants (Unsloth four, SC117 abliterated five, ISTA-DASLab 
   const { nativeCatalogModels, catalogVersionLabel } = await bundle('./src/lib/native-catalog');
   const make = (model, extra = {}) => ({ id: `qwen4-35b-a3b-${model.toLowerCase()}`, model, about: '', download_gb: 25, ram_needed_gb: 16, experts_gb: 10, on_this_pc: null, installed: false, images: true, ...extra });
   const group = nativeCatalogModels([{ family: 'qwen4-35b-a3b', title: 'Qwen Qwen4-35B-A3B', about: '', experimental: false, images: true,
-    sizes: [make('GSQ-RCO-IQ3_S', { format: 'gguf' }), make('GSQ-RCO-IQ3_XXS', { format: 'gguf' }), make('GSQ-RCO-Q2_K_XL', { format: 'gguf' }), make('GSQ-RCO-IQ3_XXS-abliterated', { format: 'gguf' }), make('GSQ-RCO-IQ2_S-abliterated', { format: 'gguf' }), make('GSQ-RCO-IQ2_S', { format: 'gguf' }), make('UD-Q8_K_XL', { format: 'gguf' }), make('UD-Q6_K_XL', { format: 'gguf' }), make('UD-Q5_K_XL', { format: 'gguf' }), make('UD-Q4_K_M', { format: 'gguf' }), make('UD-Q3_K_XL', { format: 'gguf' }), make('UD-Q2_K_XL', { format: 'gguf' }), make('UD-IQ3_XXS', { format: 'gguf' }), make('UD-IQ4_XS', { format: 'gguf' }), make('UD-Q4_K_XL', { format: 'gguf' }), make('Ultra'), make('Compact'), make('Balanced'), make('Mine', { custom: true, displayName: 'My Qwen4' })] }]).find(g => g.family === 'qwen4-35b-a3b');
+    sizes: [make('TBrill-Q8_0', { format: 'gguf' }), make('TBrill-Q6_K', { format: 'gguf' }), make('TBrill-Q5_K_M', { format: 'gguf' }), make('TBrill-Q4_K_M', { format: 'gguf' }), make('TBrill-IQ4_XS', { format: 'gguf' }), make('GSQ-RCO-IQ3_S-tb', { format: 'gguf' }), make('GSQ-RCO-IQ3_XXS-tb', { format: 'gguf' }), make('GSQ-RCO-Q2_K_XL-tb', { format: 'gguf' }), make('GSQ-RCO-IQ2_S-tb', { format: 'gguf' }), make('GSQ-RCO-IQ3_S', { format: 'gguf' }), make('GSQ-RCO-IQ3_XXS', { format: 'gguf' }), make('GSQ-RCO-Q2_K_XL', { format: 'gguf' }), make('GSQ-RCO-IQ3_XXS-abliterated', { format: 'gguf' }), make('GSQ-RCO-IQ2_S-abliterated', { format: 'gguf' }), make('GSQ-RCO-IQ2_S', { format: 'gguf' }), make('UD-Q8_K_XL', { format: 'gguf' }), make('UD-Q6_K_XL', { format: 'gguf' }), make('UD-Q5_K_XL', { format: 'gguf' }), make('UD-Q4_K_M', { format: 'gguf' }), make('UD-Q3_K_XL', { format: 'gguf' }), make('UD-Q2_K_XL', { format: 'gguf' }), make('UD-IQ3_XXS', { format: 'gguf' }), make('UD-IQ4_XS', { format: 'gguf' }), make('UD-Q4_K_XL', { format: 'gguf' }), make('Ultra'), make('Compact'), make('Balanced'), make('Mine', { custom: true, displayName: 'My Qwen4' })] }]).find(g => g.family === 'qwen4-35b-a3b');
   assert.deepEqual(group.sizes.map(x => x.model), ['Compact', 'Balanced', 'Ultra', ...pyBuilds, 'Mine']);
-  assert.deepEqual(group.sizes.slice(3, 18).map(catalogVersionLabel), pyBuilds.map(b => QWEN4_GGUF_TITLES[b]));
+  assert.deepEqual(group.sizes.slice(3, 3 + pyBuilds.length).map(catalogVersionLabel), pyBuilds.map(b => QWEN4_GGUF_TITLES[b]));
   // none of them is recommended, and none has a PLE choice of its own (shard 2 holds the table)
   const models = src('src/components/NativeModels.tsx');
   assert.match(models, /isQwen4GgufBuild/);

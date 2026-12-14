@@ -212,8 +212,9 @@ def package_has_program(program: str, backend=None, components=None) -> bool:
     return program in PACKAGE_PROGRAMS.get(str(backend or "cuda").lower(), (GGUF_PROGRAM,))        # an old engine without it keeps the tiers listed: the Models page says "needs a newer engine" and updates
 
 
-#: the UD quants a Mac offers only with an engine that has Q4-METAL2's changes (ENGINE_FEATURE_MIN["metal_q5_q8"]); CUDA / HIP run them on the released engines (Q4-UD's matrix)
-METAL_NEW_ENGINE_QUANTS = ("UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL")
+#: the UD quants a Mac offers only with an engine that has Q4-METAL2's changes (ENGINE_FEATURE_MIN["metal_q5_q8"]); CUDA / HIP run them on the released engines (Q4-UD's matrix).  The TBrill Q5_K_M /
+#: Q6_K / Q8_0 are the same expert types as the UD-Q5/Q6/Q8_K_XL rows and are gated with them (the released Metal engine: Q8_K_XL gives NaN, Q5 / Q6 and a quant that streams stop).
+METAL_NEW_ENGINE_QUANTS = ("UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "TBrill-Q5_K_M", "TBrill-Q6_K", "TBrill-Q8_0")
 
 
 METAL_STREAM_FREE_GB = 6.0           # the RAM a Mac keeps for the system and the engine's windows beyond the quant's own files (UD-Q4_K_XL: 22 + 11.5 GB of files, about 40 GB)
@@ -1187,6 +1188,15 @@ BUILD_ABOUT = {
     "GSQ-RCO-IQ3_S": "ISTA-DASLab's GSQ-RCO IQ3_S GGUF of the model, 3.50 bits per weight (community-supported): the largest of ISTA's builds, for 24 GB cards or more; has its own draft layer; prepared for the engine at install",
     "GSQ-RCO-IQ2_S-abliterated": "SC117's abliterated GSQ-RCO IQ2_S GGUF of the model, 2.75 bits per weight (community-supported): the smallest, for 16 GB cards; has its own draft layer; prepared for the engine at install",
     "GSQ-RCO-IQ3_XXS-abliterated": "SC117's abliterated GSQ-RCO IQ3_XXS GGUF of the model, 3.25 bits per weight (community-supported): the small-middle abliterated GSQ size; has its own draft layer; prepared for the engine at install",
+    "GSQ-RCO-IQ2_S-tb": "DavidAU's Turbo-Brilliance V2.0 GSQ-RCO IQ2_S GGUF of the model, 2.75 bits per weight (community-supported): the smallest, for 16 GB cards; has its own draft layer; prepared for the engine at install",
+    "GSQ-RCO-Q2_K_XL-tb": "DavidAU's Turbo-Brilliance V2.0 GSQ-RCO Q2_K_XL GGUF of the model, 3.00 bits per weight (community-supported): compact K-quant mix for 12 to 16 GB cards; has its own draft layer; prepared for the engine at install",
+    "GSQ-RCO-IQ3_XXS-tb": "DavidAU's Turbo-Brilliance V2.0 GSQ-RCO IQ3_XXS GGUF of the model, 3.25 bits per weight (community-supported): the best quality of the Turbo-Brilliance small builds; has its own draft layer; prepared for the engine at install",
+    "GSQ-RCO-IQ3_S-tb": "DavidAU's Turbo-Brilliance V2.0 GSQ-RCO IQ3_S GGUF of the model, 3.50 bits per weight (community-supported): the largest of the Turbo-Brilliance GSQ builds, for 24 GB cards or more; has its own draft layer; prepared for the engine at install",
+    "TBrill-IQ4_XS": "DavidAU's Turbo-Brilliance V2.0 IQ4_XS GGUF of the model (community-supported): faster, fits fully on a 24 GB card; prepared for the engine at install",
+    "TBrill-Q4_K_M": "DavidAU's Turbo-Brilliance V2.0 Q4_K_M GGUF of the model (community-supported): the 4-bit middle of the range, the trunk fits a 24 GB card; prepared for the engine at install",
+    "TBrill-Q5_K_M": "DavidAU's Turbo-Brilliance V2.0 Q5_K_M GGUF of the model (community-supported): more quality than a 24 GB card holds, so part streams from RAM; prepared for the engine at install",
+    "TBrill-Q6_K": "DavidAU's Turbo-Brilliance V2.0 Q6_K GGUF of the model (community-supported): near-lossless, the highest quality below Q8; prepared for the engine at install",
+    "TBrill-Q8_0": "DavidAU's Turbo-Brilliance V2.0 Q8_0 GGUF of the model (community-supported): the best of the range, for a card of 32 GB and more; prepared for the engine at install",
     "Compact": "the smallest build: for a 12 to 16 GB graphics card, or a Mac or PC with limited memory",
     "Balanced": "the middle build: for a 24 GB graphics card",
     "Ultra": "the best quality: for a card of 32 GB or more",
@@ -1197,11 +1207,11 @@ BUILD_ABOUT = {
 #: ONE table.  The files: the model in two shards (shard 2 holds the PLE table, per_layer_token_embd 11.5 GB IQ4_NL, which the engine reads with --ple-gguf), the MTP sidecar
 #: MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf (setup builds the engine's rt file from it with tools/mtp_qwen4_rt.py) and mmproj-BF16.gguf for pictures.  Install runs tools/qwen4_split_gguf.py (it writes a
 #: 40-block trunk view, trunk40.gguf) and then iq_pack.  Engine argv: --native trunk40.gguf --native-dense-gguf trunk40.gguf --ple-gguf <shard 2>, plus --mtp <rt> --spec 4.
-GGUF_BUILDS = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated")   # Unsloth's three quants and Q6, then SC117's five abliterated re-quants of the same model, smallest first (owner, 2026-12-04: "all quants able to be picked", then "add these to the setup"; 0.2.27: "Q5, Q6, Q8 so people have a choice"), then (lane ISTA, 0.1.76) ISTA-DASLab's four Dec-7 GSQ-RCO GGUFs, then (2026-12-12, owner: "one more abliterated family") SC117's two abliterated GSQ-RCO GGUFs: GSQ_BUILDS; the first is the default pick
+GGUF_BUILDS = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated", "GSQ-RCO-IQ2_S-tb", "GSQ-RCO-Q2_K_XL-tb", "GSQ-RCO-IQ3_XXS-tb", "GSQ-RCO-IQ3_S-tb", "TBrill-IQ4_XS", "TBrill-Q4_K_M", "TBrill-Q5_K_M", "TBrill-Q6_K", "TBrill-Q8_0")   # Unsloth's three quants and Q6, then SC117's five abliterated re-quants of the same model, smallest first (owner, 2026-12-04: "all quants able to be picked", then "add these to the setup"; 0.2.27: "Q5, Q6, Q8 so people have a choice"), then (lane ISTA, 0.1.76) ISTA-DASLab's four Dec-7 GSQ-RCO GGUFs, then (2026-12-12, owner: "one more abliterated family") SC117's two abliterated GSQ-RCO GGUFs, then (2026-12-14, owner: "update the DavidAU models") DavidAU's four Turbo-Brilliance GSQ-RCO GGUFs and five Turbo-Brilliance NEO GGUFs: GSQ_BUILDS is the ten GSQ-RCO files; the first build is the default pick
 #: 0.1.76 (lane ISTA + Intel SYCL): ISTA-DASLab's Dec-7 GSQ-RCO GGUFs, appended after the nine: their own repo (revision 57c1c9fe6aeb68330d48cbe970f17e514896ba88, the files with Qwen's new draft layer), the PLE table of Unsloth's Q8_0 shard (same bytes as ISTA's
 #: ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf), the updated Dec-7 MTP draft layer is block blk.40 inside the file.  Offered on NVIDIA, AMD and Intel Arc (SYCL) with an engine >= ENGINE_FEATURE_MIN["gsq_rco"].
 #: GSQ-RCO-Q2_K_XL (0.1.78) is Intel Arc only: cuda and hip do not offer it in this Control.  The Control's default build, the order of the nine and the default `--spec 3` are unchanged.
-GSQ_BUILDS = GGUF_BUILDS[9:]                                  # the GSQ-RCO builds, appended after the nine (four ISTA + SC117's two abliterated)
+GSQ_BUILDS = GGUF_BUILDS[9:19]                                # the GSQ-RCO builds, appended after the nine (four ISTA + SC117's two abliterated + DavidAU's four Turbo-Brilliance); the five TBrill NEO builds are not GSQ-RCO files
 GGUF_BUILD = "UD-Q4_K_XL"                                     # the default GGUF build (the old single name: every caller that names no quant means this one)
 GGUF_TITLE = "UD-Q4_K_XL (Unsloth GGUF)"
 ALL_BUILDS = BUILDS + GGUF_BUILDS
@@ -1218,6 +1228,14 @@ ABLITERATED_REVISION = "942ae5d837c70aae73c96784a60344ad59aa4065"     # the repo
 #: Qwen's 2026-12-07 MTP draft layer patched in place (blk.40, 30/30 tensors).  IQ2_S and IQ3_XXS only — the repo holds no other quant.
 ABLGSQ_REPO = "SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF"
 ABLGSQ_REVISION = "a2172b7ef252d1e0a0b533fe8dfb5d57c03cbc6f"     # the repo head, pinned 2026-12-12 against each shard's LFS oid
+#: DavidAU's Turbo-Brilliance V2.0 200x quants (2026-12-14, owner: "update the DavidAU models"): the four GSQ-RCO quants are ISTA's GSQ-RCO tensors with Turbo-Brilliance V2.0 embedded (every
+#: shard 1 is ISTA's plus the same 241,472 bytes, the embed; the 911-tensor layout and the Q4_K blk.40 draft layer, 486,792,192 bytes, are ISTA's - measured from the headers), and the five NEO
+#: quants are DavidAU's own quants of their Turbo-Brilliance V2.0 200x fine-tune of Qwen4-35B-A3B (also 911 tensors, blk.40 in the file, measured).  The n-gram tables are Unsloth's for every
+#: build, as everywhere in this family (owner: the engram tables are cross-compatible with all Qwen4-35B models): the GSQ quants' and the NEO Q8_0's Q8_0 shard 2 is byte-identical to Unsloth's
+#: shared Q8_0 shard (oid 537fac73...), the NEO IQ4_XS bundles an IQ4_NL-sized table and the NEO Q4/Q5/Q6_K a Q5_0-sized one - the rungs they map to are Unsloth's (IQ4_NL, Q5_1), and a swap is
+#: Unsloth's engram/ file like every other build's; DavidAU's own ngram-hotswap/ folder (Q4_0 / Q5_0 / Q8_0 / BF16) is not linked.
+DAVIDAU_TBRILL_REPO = "DavidAU/Qwen4-35B-A3B-Turbo-Brilliance-V2.0-200x-NEO-GGUF"
+DAVIDAU_TBRILL_REVISION = "0e113985b8f34901d8b06e87f8b8b9ab365e1aed"     # the repo head, pinned 2026-12-14 against each shard's LFS oid
 
 # ---- THE PLE table as a choice (owner, 2026-12-04: "ask what size ple table they want to install alongside it ... they can be swapped out as wanted to increase the quality") ----
 #: The model's per-layer n-gram embedding (`per_layer_token_embd.weight`, 128 x 160,003,584 = 20.5B values) is the second file of every quant, and Unsloth publishes the SAME table at four
@@ -1334,6 +1352,68 @@ GGUF_QUANTS = {
                        "split_args": [], "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "abliterated from IST Austria's GSQ-RCO",
                        "shard1": ("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf", 15_537_914_144, "8c10000e08a4c97def0fdddf0aeda3bb9c801c832eb256d56aee03c0b5e4b4f3"),
                        "remote": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf"},
+     # DavidAU's Turbo-Brilliance V2.0 200x (2026-12-14, owner: "update the DavidAU models").  The four GSQ-RCO rows mirror ISTA's same-quant rows (the files are ISTA's GSQ tensors + the same
+     # 241,472-byte Turbo-Brilliance embed, measured; the Q4_K blk.40 draft layer is the last stretch of shard 1, 486,792,192 bytes as in ISTA's files, so mtp_in_file as there; the repo's
+     # GSQ files went up between 2026-12-04 and 2026-12-08, around ISTA's Dec-7 draft-layer refresh - which generation of blk.40 a file carries is not tellable from the header, and the engine
+     # packs whichever is there).  Fit numbers mirror ISTA's R9700 rows (derived, not measured on DavidAU's files); run_env mirrors ISTA's per-quant STRATA_SPEC_COST decision; the PLE table and
+     # the BF16 extra are Unsloth's files like every GSQ build's.  The five NEO rows mirror the same-size UD rows' fit numbers (derived: trunk_view = 0.974 x shard 1, the ratio of the two
+     # measured Unsloth quants; pack, extra_gb and vram_min_gib from the mirrored row); their blk.40 is measured in the files too (mtp_bytes = the measured blk.40 stretch), their tables are
+     # Unsloth's rungs (IQ4_NL for IQ4_XS, Q5_1 for the Q4/Q5/Q6_K - DavidAU's own Q5_0-sized table is not linked, owner: the engram tables are cross-compatible), and the NEO Q8_0's shard 2
+     # is byte-identical to Unsloth's shared Q8_0 shard.  top1 / kl are None (the release's 36-prompt probe has not been run on these files).
+     "GSQ-RCO-IQ2_S-tb": {"title": "GSQ-RCO-IQ2_S-tb (Turbo-Brilliance GSQ-RCO GGUF)", "source": "DavidAU", "hint": "Turbo-Brilliance V2.0 in ISTA's GSQ-RCO IQ2_S, 2.75 bits per weight, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 14.0, "extra_gb": 15.5,
+                       "trunk_view": 12_899_605_824, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 2.75,
+                       "repo": DAVIDAU_TBRILL_REPO, "revision": DAVIDAU_TBRILL_REVISION, "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
+                       "split_args": [], "run_env": {"STRATA_SPEC_COST": "1"}, "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "Turbo-Brilliance V2.0 embedded in IST Austria's GSQ-RCO",
+                       "shard1": ("Qwen4-35B-A3B-GSQ-RCO-TBrill-2.0-200x-IQ2_S-00001-of-00002.gguf", 13_386_633_312, "a7001a1935966d1027401df41d547409bf919552ae2e458d7abf201c15d55b64"),
+                       "remote": "Qwen4-35B-A3B-GSQ-RCO-TBrill-2.0-200x-IQ2_S-00001-of-00002.gguf"},
+     "GSQ-RCO-Q2_K_XL-tb": {"title": "GSQ-RCO-Q2_K_XL-tb (Turbo-Brilliance GSQ-RCO GGUF)", "source": "DavidAU", "hint": "Turbo-Brilliance V2.0 in ISTA's GSQ-RCO Q2_K_XL, 3.00 bits per weight, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 15.0, "extra_gb": 16.5,
+                       "trunk_view": 13_976_141_120, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 3.00,
+                       "repo": DAVIDAU_TBRILL_REPO, "revision": DAVIDAU_TBRILL_REVISION, "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
+                       "split_args": [], "backends": ("sycl",), "ple_extra": ("BF16",), "credit": "Turbo-Brilliance V2.0 embedded in IST Austria's GSQ-RCO",
+                       "shard1": ("Qwen4-35B-A3B-GSQ-RCO-TBrill-2.0-200x-Q2_K_XL-00001-of-00002.gguf", 14_463_168_608, "0aa9bea726eea901f46ce2e60771dd9f08cc281ecb8e9ad53490f908f95257d5"),
+                       "remote": "Qwen4-35B-A3B-GSQ-RCO-TBrill-2.0-200x-Q2_K_XL-00001-of-00002.gguf"},
+     "GSQ-RCO-IQ3_XXS-tb": {"title": "GSQ-RCO-IQ3_XXS-tb (Turbo-Brilliance GSQ-RCO GGUF)", "source": "DavidAU", "hint": "Turbo-Brilliance V2.0 in ISTA's GSQ-RCO IQ3_XXS, 3.25 bits per weight, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 16.0, "extra_gb": 17.5,
+                       "trunk_view": 15_051_128_128, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 3.25,
+                       "repo": DAVIDAU_TBRILL_REPO, "revision": DAVIDAU_TBRILL_REVISION, "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
+                       "split_args": [], "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "Turbo-Brilliance V2.0 embedded in IST Austria's GSQ-RCO",
+                       "shard1": ("Qwen4-35B-A3B-GSQ-RCO-TBrill-2.0-200x-IQ3_XXS-00001-of-00002.gguf", 15_538_155_616, "06dbc1e359c04d483d2d3ea3c6b2af8cc116f50f3239a2adcdcd6623cec3659b"),
+                       "remote": "Qwen4-35B-A3B-GSQ-RCO-TBrill-2.0-200x-IQ3_XXS-00001-of-00002.gguf"},
+     "GSQ-RCO-IQ3_S-tb": {"title": "GSQ-RCO-IQ3_S-tb (Turbo-Brilliance GSQ-RCO GGUF)", "source": "DavidAU", "hint": "Turbo-Brilliance V2.0 in ISTA's GSQ-RCO IQ3_S, 3.50 bits per weight, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 18.0, "extra_gb": 19.5,
+                       "trunk_view": 16_127_163_712, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 3.50,
+                       "repo": DAVIDAU_TBRILL_REPO, "revision": DAVIDAU_TBRILL_REVISION, "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
+                       "split_args": [], "run_env": {"STRATA_SPEC_COST": "1"}, "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "Turbo-Brilliance V2.0 embedded in IST Austria's GSQ-RCO",
+                       "shard1": ("Qwen4-35B-A3B-GSQ-RCO-TBrill-2.0-200x-IQ3_S-00001-of-00002.gguf", 16_614_191_200, "a52f5802f118fac46e1b30b622429f8152a051ca60e4d0f8769edc555d47656b"),
+                       "remote": "Qwen4-35B-A3B-GSQ-RCO-TBrill-2.0-200x-IQ3_S-00001-of-00002.gguf"},
+     "TBrill-IQ4_XS": {"title": "TBrill-IQ4_XS (Turbo-Brilliance GGUF)", "source": "DavidAU", "hint": "Turbo-Brilliance V2.0's IQ4_XS: faster, fits fully on a 24 GB card", "top1": None, "kl": None, "vram_min_gib": 20.0, "extra_gb": 23.0,
+                       "trunk_view": 19_167_000_000, "pack": 800_000_000, "ple": "IQ4_NL",
+                       "repo": DAVIDAU_TBRILL_REPO, "revision": DAVIDAU_TBRILL_REVISION, "mtp_in_file": True, "mtp_bytes": 460_182_528,
+                       "split_args": [], "credit": "Turbo-Brilliance V2.0 200x on Qwen4-35B-A3B",
+                       "shard1": ("Qwen4-35B-A3B-TBrill-2.0-200x-IQ4_XS-00001-of-00002.gguf", 19_662_138_272, "67cc234a09ed3f742f72effea70b4de248cefb45814a3273225da54a4e4ebfa5"),
+                       "remote": "Qwen4-35B-A3B-TBrill-2.0-200x-IQ4_XS-00001-of-00002.gguf"},
+     "TBrill-Q4_K_M": {"title": "TBrill-Q4_K_M (Turbo-Brilliance GGUF)", "source": "DavidAU", "hint": "Turbo-Brilliance V2.0's Q4_K_M: the 4-bit middle of the range, the trunk fits a 24 GB card", "top1": None, "kl": None, "vram_min_gib": 22.0, "extra_gb": 25.9,
+                       "trunk_view": 21_426_000_000, "pack": 800_000_000, "ple": "Q5_1",
+                       "repo": DAVIDAU_TBRILL_REPO, "revision": DAVIDAU_TBRILL_REVISION, "mtp_in_file": True, "mtp_bytes": 557_088_000,
+                       "split_args": [], "credit": "Turbo-Brilliance V2.0 200x on Qwen4-35B-A3B",
+                       "shard1": ("Qwen4-35B-A3B-TBrill-2.0-200x-Q4_K_M-00001-of-00002.gguf", 21_998_118_048, "f8745f2b13ebc4d15434be6b2a505f11574431e5cc496cb2cea138e7e0f58c7e"),
+                       "remote": "Qwen4-35B-A3B-TBrill-2.0-200x-Q4_K_M-00001-of-00002.gguf"},
+     "TBrill-Q5_K_M": {"title": "TBrill-Q5_K_M (Turbo-Brilliance GGUF)", "source": "DavidAU", "hint": "Turbo-Brilliance V2.0's Q5_K_M: more quality than a 24 GB card holds, so part streams from RAM", "top1": None, "kl": None, "vram_min_gib": 26.0, "extra_gb": 30.0,
+                       "trunk_view": 24_992_000_000, "pack": 800_000_000, "ple": "Q5_1",
+                       "repo": DAVIDAU_TBRILL_REPO, "revision": DAVIDAU_TBRILL_REVISION, "mtp_in_file": True, "mtp_bytes": 630_099_200,
+                       "split_args": [], "credit": "Turbo-Brilliance V2.0 200x on Qwen4-35B-A3B",
+                       "shard1": ("Qwen4-35B-A3B-TBrill-2.0-200x-Q5_K_M-00001-of-00002.gguf", 25_658_913_952, "55af132985f6e9c1a3999e498764c5bcd10bbbdc1d5413b6347582ab5503c0f0"),
+                       "remote": "Qwen4-35B-A3B-TBrill-2.0-200x-Q5_K_M-00001-of-00002.gguf"},
+     "TBrill-Q6_K": {"title": "TBrill-Q6_K (Turbo-Brilliance GGUF)", "source": "DavidAU", "hint": "Turbo-Brilliance V2.0's Q6_K: near-lossless, the highest quality below Q8", "top1": None, "kl": None, "vram_min_gib": 48.0, "extra_gb": 32.5,
+                       "trunk_view": 28_780_000_000, "pack": 800_000_000, "ple": "Q5_1",
+                       "repo": DAVIDAU_TBRILL_REPO, "revision": DAVIDAU_TBRILL_REVISION, "mtp_in_file": True, "mtp_bytes": 707_673_600,
+                       "split_args": [], "credit": "Turbo-Brilliance V2.0 200x on Qwen4-35B-A3B",
+                       "shard1": ("Qwen4-35B-A3B-TBrill-2.0-200x-Q6_K-00001-of-00002.gguf", 29_548_509_600, "63d135c932ef1500a95675dd417c4ecc3498ccf0365e9594f179b11d9a19883c"),
+                       "remote": "Qwen4-35B-A3B-TBrill-2.0-200x-Q6_K-00001-of-00002.gguf"},
+     "TBrill-Q8_0": {"title": "TBrill-Q8_0 (Turbo-Brilliance GGUF)", "source": "DavidAU", "hint": "Turbo-Brilliance V2.0's Q8_0: the best of the range, for a card of 32 GB and more", "top1": None, "kl": None, "vram_min_gib": 38.0, "extra_gb": 42.3,
+                       "trunk_view": 37_239_000_000, "pack": 800_000_000, "ple": "Q8_0",
+                       "repo": DAVIDAU_TBRILL_REPO, "revision": DAVIDAU_TBRILL_REVISION, "mtp_in_file": True, "mtp_bytes": 915_168_256,
+                       "split_args": [], "credit": "Turbo-Brilliance V2.0 200x on Qwen4-35B-A3B",
+                       "shard1": ("Qwen4-35B-A3B-TBrill-2.0-200x-Q8_0-00001-of-00002.gguf", 38_232_985_504, "263ea9df69be20bfe5a3579b17c0228c0086f67b33a0e88eec722de6407b808b"),
+                       "remote": "Qwen4-35B-A3B-TBrill-2.0-200x-Q8_0-00001-of-00002.gguf"},
 }
 #: the PLE tables an ISTA build also reads (row key "ple_extra"): name -> (bytes, sha256, the path in ISTA's repo).  The engine takes BF16 (engine/src/kernels/ngram.cpp kPleFormats); Strata never downloads it.
 GGUF_PLE_EXTRA = {"BF16": ("Qwen4-35B-A3B-ngram-BF16.gguf", 40_960_917_696, "7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49", "ngram/Qwen4-35B-A3B-ngram-BF16.gguf")}
@@ -1848,7 +1928,7 @@ def gguf_revision(build=None) -> str:
 
 
 def gguf_vendor(build=None) -> str:
-    """Who publishes the quant, for the words in the menus: "Unsloth", "SC117", or "ISTA-DASLab"."""
+    """Who publishes the quant, for the words in the menus: "Unsloth", "SC117", "ISTA-DASLab" or "DavidAU"."""
     return GGUF_QUANTS[_quant(build)].get("source") or "Unsloth"
 
 
@@ -1980,8 +2060,12 @@ def gguf_title(build=None) -> str:
 def gguf_about(build=None) -> str:
     q = _quant(build)
     if q in GSQ_BUILDS:
-        who = "SC117's abliterated" if GGUF_QUANTS[q].get("source") == "SC117" else "ISTA-DASLab's"
-        return f"{who} {q.replace('GSQ-RCO-', 'GSQ-RCO ')} GGUF of the model, {GGUF_QUANTS[q]['credit']}, community-supported (the same engine reads it, with the draft layer that is in the file); setup prepares it for the engine, which takes a few minutes"
+        source = GGUF_QUANTS[q].get("source")
+        who = {"SC117": "SC117's abliterated", "DavidAU": "DavidAU's Turbo-Brilliance"}.get(source, "ISTA-DASLab's")
+        name = q.replace('GSQ-RCO-', 'GSQ-RCO ')
+        if source == "DavidAU":                       # the "-tb" suffix is the menu's, not the quant's: "GSQ-RCO IQ2_S", as ISTA's row reads
+            name = name.replace("-tb", "")
+        return f"{who} {name} GGUF of the model, {GGUF_QUANTS[q]['credit']}, community-supported (the same engine reads it, with the draft layer that is in the file); setup prepares it for the engine, which takes a few minutes"
     return f"{gguf_vendor(q)}'s {q} GGUF of the model, community-supported (the same engine reads it); setup prepares it for the engine, which takes a few minutes"
 
 

@@ -1635,7 +1635,8 @@ Strata itself: [MIT](../LICENSE). The model files are not part of it; their lice
   Swift 1.5: [ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF](https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF)
   by UkisAI. DavidAU's Turbo-Brilliance reason-mode builds (Apache-2.0 per their cards):
   [regular](https://huggingface.co/DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF)
-  and [abliterated](https://huggingface.co/DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF)
+  and [abliterated](https://huggingface.co/DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-V2.0-50x-GSQ-RCO-GGUF)
+  (the abliterated repo renamed to its Turbo-Brilliance V2.0 one in 2026-12; the tensors are the earlier build's, measured from the headers)
   — the abliterated one a derivative of [SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF](https://huggingface.co/SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF)
   (measured 2026-10-17: shard-1 sizes agree with SC117's within 0.2 MB, both the original +0.25 GB, the bytes
   differ), itself a tensor transplant of [orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF](https://huggingface.co/orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF)'s
