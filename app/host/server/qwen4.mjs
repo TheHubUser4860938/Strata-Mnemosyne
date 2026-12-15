@@ -105,7 +105,7 @@ export const qwen4LoopReady = (build, backend, table = QWEN4_LOOP_READY) => {
 };
 /** The build name of a saved run config: from its model name (qwen4-35b-a3b-<build>), else from the model file it names (Qwen4-35B-A3B-<Build>.strata, or a .gguf trunk = UD-Q4_K_XL), else null. */
 export function qwen4BuildOfConfig(config) {
-  const named = /^qwen4-35b-a3b-(compact|balanced|ultra|ud-[\w-]+|heretic-ud-[\w-]+|gsq-rco-iq2_s-abliterated|gsq-rco-iq3_xxs-abliterated|gsq-rco-iq2_s|gsq-rco-q2_k_xl|gsq-rco-iq3_xxs|gsq-rco-iq3_s|ukisai-gsq-rco-iq2_s|ukisai-gsq-rco-q2_k_xl|ukisai-gsq-rco-iq3_xxs|ukisai-gsq-rco-iq3_s|heretic-gsq-rco-q2_k_xl|heretic-gsq-rco-iq3_s|gsq-rco-iq2_s-tb|gsq-rco-q2_k_xl-tb|gsq-rco-iq3_xxs-tb|gsq-rco-iq3_s-tb|tbrill-iq4_xs|tbrill-q4_k_m|tbrill-q5_k_m|tbrill-q6_k|tbrill-q8_0)$/i.exec(String(config?.model_name ?? ''));
+  const named = /^qwen4-35b-a3b-(compact|balanced|ultra|ud-[\w-]+|hereticud-[\w-]+|gsq-rco-iq2_s-abliterated|gsq-rco-iq3_xxs-abliterated|gsq-rco-iq2_s|gsq-rco-q2_k_xl|gsq-rco-iq3_xxs|gsq-rco-iq3_s|ukisai-gsq-rco-iq2_s|ukisai-gsq-rco-q2_k_xl|ukisai-gsq-rco-iq3_xxs|ukisai-gsq-rco-iq3_s|hereticgsq-rco-q2_k_xl|hereticgsq-rco-iq3_s|gsq-rco-iq2_s-tb|gsq-rco-q2_k_xl-tb|gsq-rco-iq3_xxs-tb|gsq-rco-iq3_s-tb|tbrill-iq4_xs|tbrill-q4_k_m|tbrill-q5_k_m|tbrill-q6_k|tbrill-q8_0)$/i.exec(String(config?.model_name ?? ''));
   if (named) return { compact: 'Compact', balanced: 'Balanced', ultra: 'Ultra' }[named[1].toLowerCase()] ?? qwen4GgufBuildOf(named[1]);
   const file = String(qwen4ModelArg(config) ?? ''), strata = /Qwen4-35B-A3B-(Compact|Balanced|Ultra)\.strata$/i.exec(file);
   if (strata) return strata[1][0].toUpperCase() + strata[1].slice(1).toLowerCase();
