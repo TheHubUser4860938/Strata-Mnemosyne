@@ -16,8 +16,8 @@ export const qwen4LoopReady = (build?: string | null, backend?: string | null, t
 export const QWEN4_STRATA_READY: Readonly<Record<string, boolean>> = Object.freeze({ mtp: true, vision: false, loop: true, parallel: false });
 /** What a .strata tier takes on a Mac (Metal): converted at install and run on `strata`, so the draft layer and pictures work; Loop is coming (qwen4_family.py STRATA_METAL_READY; server/qwen4.mjs mirrors it too; the host test pins the three). */
 export const QWEN4_STRATA_METAL_READY: Readonly<Record<string, boolean>> = Object.freeze({ mtp: true, vision: true, loop: true });
-/** A .strata tier on Intel Arc: Drafting, Loop and pictures ON for the serving SYCL strata-q4-lite port (qwen4_family.py STRATA_SYCL_READY; server/qwen4.mjs mirrors it too; the host test pins the three). */
-export const QWEN4_STRATA_SYCL_READY: Readonly<Record<string, boolean>> = Object.freeze({ mtp: true, vision: true, loop: true });
+/** A .strata tier on Intel Arc runs on the main `strata` (one engine, owner 2026-12-14): the draft layer and pictures ON, Loop OFF as on the main route there (qwen4_family.py STRATA_SYCL_READY; server/qwen4.mjs mirrors it too; the host test pins the three). */
+export const QWEN4_STRATA_SYCL_READY: Readonly<Record<string, boolean>> = Object.freeze({ mtp: true, vision: true, loop: false });
 const qwen4StrataTable = (backend: string | null | undefined, table: Readonly<Record<string, boolean>>, metalTable: Readonly<Record<string, boolean>>) => String(backend ?? '').toLowerCase() === 'metal' ? metalTable : String(backend ?? '').toLowerCase() === 'sycl' ? QWEN4_STRATA_SYCL_READY : table;
 export const qwen4MtpReady = (build?: string | null, table: Readonly<Record<string, boolean>> = QWEN4_STRATA_READY, backend?: string | null, metalTable: Readonly<Record<string, boolean>> = QWEN4_STRATA_METAL_READY): boolean => { const b = String(build ?? '').toLowerCase(); return isQwen4GgufBuild(b) ? true : ['compact', 'balanced', 'ultra'].includes(b) && qwen4StrataTable(backend, table, metalTable).mtp === true; };
 export const qwen4VisionReady = (build?: string | null, table: Readonly<Record<string, boolean>> = QWEN4_STRATA_READY, backend?: string | null, metalTable: Readonly<Record<string, boolean>> = QWEN4_STRATA_METAL_READY): boolean => { const b = String(build ?? '').toLowerCase(); return isQwen4GgufBuild(b) ? true : ['compact', 'balanced', 'ultra'].includes(b) && qwen4StrataTable(backend, table, metalTable).vision === true; };
@@ -56,7 +56,7 @@ export const QWEN4_GGUF_BUILDS = [
   'GSQ-RCO-IQ2_S', 'GSQ-RCO-Q2_K_XL', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S',
   'UkisAI-GSQ-RCO-IQ2_S', 'UkisAI-GSQ-RCO-Q2_K_XL', 'UkisAI-GSQ-RCO-IQ3_XXS', 'UkisAI-GSQ-RCO-IQ3_S',
   'HereticUD-IQ4_XS', 'HereticUD-Q4_K_XL', 'HereticUD-Q5_K_XL', 'HereticUD-Q8_K_XL', 'HereticGSQ-RCO-Q2_K_XL', 'HereticGSQ-RCO-IQ3_S',
-  'GSQ-RCO-IQ2_S-tb', 'GSQ-RCO-Q2_K_XL-tb', 'GSQ-RCO-IQ3_XXS-tb', 'GSQ-RCO-IQ3_S-tb', 'TBrill-IQ4_XS', 'TBrill-Q4_K_M', 'TBrill-Q5_K_M', 'TBrill-Q6_K', 'TBrill-Q8_0'] as const;
+  'GSQ-RCO-IQ2_S-tb', 'GSQ-RCO-Q2_K_XL-tb', 'GSQ-RCO-IQ3_XXS-tb', 'GSQ-RCO-IQ3_S-tb', 'TBrill-IQ4_XS', 'TBrill-Q4_K_M', 'TBrill-Q5_K_M', 'TBrill-Q6_K', 'TBrill-Q8_0', 'GSQ-RCO-Q3_K_XXS', 'GSQ-RCO-Q3_K', 'GSQ-RCO-Q3_K_XL', 'GSQ-RCO-Q4_K_S'] as const;
 export const QWEN4_GGUF_BUILD = QWEN4_GGUF_BUILDS[0];
 export const QWEN4_GGUF_TITLES: Readonly<Record<string, string>> = Object.freeze({
   'UD-Q4_K_XL': 'UD-Q4_K_XL (Unsloth GGUF)', 'UD-IQ3_XXS': 'UD-IQ3_XXS (Unsloth GGUF)', 'UD-IQ4_XS': 'UD-IQ4_XS (Unsloth GGUF)', 'UD-Q4_K_M': 'UD-Q4_K_M (Unsloth GGUF)', 'UD-Q5_K_XL': 'UD-Q5_K_XL (Unsloth GGUF)', 'UD-Q6_K_XL': 'UD-Q6_K_XL (Unsloth GGUF)', 'UD-Q8_K_XL': 'UD-Q8_K_XL (Unsloth GGUF)',
@@ -64,7 +64,8 @@ export const QWEN4_GGUF_TITLES: Readonly<Record<string, string>> = Object.freeze
   'GSQ-RCO-IQ2_S': 'GSQ-RCO-IQ2_S (ISTA-DASLab GGUF)', 'GSQ-RCO-Q2_K_XL': 'GSQ-RCO-Q2_K_XL (ISTA-DASLab GGUF)', 'GSQ-RCO-IQ3_XXS': 'GSQ-RCO-IQ3_XXS (ISTA-DASLab GGUF)', 'GSQ-RCO-IQ3_S': 'GSQ-RCO-IQ3_S (ISTA-DASLab GGUF)',
   'UkisAI-GSQ-RCO-IQ2_S': 'UkisAI-GSQ-RCO-IQ2_S (Swift, UkisAI GGUF)', 'UkisAI-GSQ-RCO-Q2_K_XL': 'UkisAI-GSQ-RCO-Q2_K_XL (Swift, UkisAI GGUF)', 'UkisAI-GSQ-RCO-IQ3_XXS': 'UkisAI-GSQ-RCO-IQ3_XXS (Swift, UkisAI GGUF)', 'UkisAI-GSQ-RCO-IQ3_S': 'UkisAI-GSQ-RCO-IQ3_S (Swift, UkisAI GGUF)',
   'HereticUD-IQ4_XS': 'HereticUD-IQ4_XS (Swift heretic, OS-Software GGUF)', 'HereticUD-Q4_K_XL': 'HereticUD-Q4_K_XL (Swift heretic, OS-Software GGUF)', 'HereticUD-Q5_K_XL': 'HereticUD-Q5_K_XL (Swift heretic, OS-Software GGUF)', 'HereticUD-Q8_K_XL': 'HereticUD-Q8_K_XL (Swift heretic, OS-Software GGUF)', 'HereticGSQ-RCO-Q2_K_XL': 'HereticGSQ-RCO-Q2_K_XL (Swift heretic, OS-Software GGUF)', 'HereticGSQ-RCO-IQ3_S': 'HereticGSQ-RCO-IQ3_S (Swift heretic, OS-Software GGUF)',
-  'GSQ-RCO-IQ2_S-tb': 'GSQ-RCO-IQ2_S-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'GSQ-RCO-Q2_K_XL-tb': 'GSQ-RCO-Q2_K_XL-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'GSQ-RCO-IQ3_XXS-tb': 'GSQ-RCO-IQ3_XXS-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'GSQ-RCO-IQ3_S-tb': 'GSQ-RCO-IQ3_S-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'TBrill-IQ4_XS': 'TBrill-IQ4_XS (Turbo-Brilliance GGUF)', 'TBrill-Q4_K_M': 'TBrill-Q4_K_M (Turbo-Brilliance GGUF)', 'TBrill-Q5_K_M': 'TBrill-Q5_K_M (Turbo-Brilliance GGUF)', 'TBrill-Q6_K': 'TBrill-Q6_K (Turbo-Brilliance GGUF)', 'TBrill-Q8_0': 'TBrill-Q8_0 (Turbo-Brilliance GGUF)'
+  'GSQ-RCO-IQ2_S-tb': 'GSQ-RCO-IQ2_S-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'GSQ-RCO-Q2_K_XL-tb': 'GSQ-RCO-Q2_K_XL-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'GSQ-RCO-IQ3_XXS-tb': 'GSQ-RCO-IQ3_XXS-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'GSQ-RCO-IQ3_S-tb': 'GSQ-RCO-IQ3_S-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'TBrill-IQ4_XS': 'TBrill-IQ4_XS (Turbo-Brilliance GGUF)', 'TBrill-Q4_K_M': 'TBrill-Q4_K_M (Turbo-Brilliance GGUF)', 'TBrill-Q5_K_M': 'TBrill-Q5_K_M (Turbo-Brilliance GGUF)', 'TBrill-Q6_K': 'TBrill-Q6_K (Turbo-Brilliance GGUF)', 'TBrill-Q8_0': 'TBrill-Q8_0 (Turbo-Brilliance GGUF)',
+  'GSQ-RCO-Q3_K_XXS': 'GSQ-RCO-Q3_K_XXS (ISTA-DASLab GGUF)', 'GSQ-RCO-Q3_K': 'GSQ-RCO-Q3_K (ISTA-DASLab GGUF)', 'GSQ-RCO-Q3_K_XL': 'GSQ-RCO-Q3_K_XL (ISTA-DASLab GGUF)', 'GSQ-RCO-Q4_K_S': 'GSQ-RCO-Q4_K_S (ISTA-DASLab GGUF)',
 });
 export const QWEN4_GGUF_TITLE = QWEN4_GGUF_TITLES[QWEN4_GGUF_BUILD];
 /** The canonical GGUF build a model name means ("qwen4-35b-a3b-ud-iq4_xs" or "UD-IQ4_XS" -> "UD-IQ4_XS"), else null. */
@@ -113,14 +114,14 @@ export const QWEN4_RAM_RESERVE_WORK_HINT = 'Keeps 20% of memory free for other p
 export const QWEN4_RAM_RESERVE_PERFORMANCE_HINT = 'Keeps 2 GB of memory free for the system.';
 export const qwen4RamReserveHint = (profile?: string | null): string => String(profile ?? '').toLowerCase() === 'performance' ? QWEN4_RAM_RESERVE_PERFORMANCE_HINT : QWEN4_RAM_RESERVE_WORK_HINT;
 
-/** Opt-in switch to run Qwen4 `.strata` tiers on the main `strata` engine on CUDA/HIP/SYCL (mirrors server/qwen4.mjs and terminal/strata_control/qwen4_family.py). Unset: the Control chooses (the main engine when the model does not fit the card, NVIDIA and Intel, and the engine declares it); 1 forces it, 0 forces strata-q4-lite. */
+/** Opt-in switch to run Qwen4 `.strata` tiers on the main `strata` engine on CUDA/HIP/SYCL (mirrors server/qwen4.mjs and terminal/strata_control/qwen4_family.py). Unset: NVIDIA and Intel always run the tiers on the main engine (one engine, owner 2026-12-14; 0 changes nothing there), AMD keeps strata-q4-lite; 1 puts an AMD tier on the main engine, 0 keeps strata-q4-lite. */
 export const QWEN4_ON_MAIN_ENV = 'STRATA_QWEN4_ON_MAIN';
 export const QWEN4_ON_MAIN_CAPABILITY = 'strata_on_main';
 export const QWEN4_ON_MAIN_SWITCH = Object.freeze({
   id: 'qwen4_on_main',
   label: 'Use main strata engine',
   group: 'Serving',
-  hint: 'Always use the main strata engine for Compact/Balanced/Ultra (sets STRATA_QWEN4_ON_MAIN=1). Off: Strata chooses it by itself when the model does not fit the graphics card (NVIDIA and Intel).',
+  hint: 'Always use the main strata engine for Compact/Balanced/Ultra (sets STRATA_QWEN4_ON_MAIN=1). Only AMD needs it: on NVIDIA, Intel and Mac every tier runs on the main strata engine (one engine, 0.2.32).',
   default: 'off' as const,
   env: Object.freeze({ [QWEN4_ON_MAIN_ENV]: '1' }),
 });
@@ -133,4 +134,33 @@ export function qwen4OnMainPatch(on: boolean, prevEnv?: Record<string, string> |
   if (on) next[QWEN4_ON_MAIN_ENV] = '1';
   else delete next[QWEN4_ON_MAIN_ENV];
   return next;
+}
+
+/** What choosing a word table really adds to the download, for its option's words: Control's download_extra_gb (the chosen table INSTEAD of the build's own, each counted only when it is not on
+ *  the disk), never below 0.  withWordTable moves the total by the same figure, so the option and the total always agree. */
+export const wordTableExtraGb = (o: { gb?: number; download_extra_gb?: number }): number => Math.max(0, Number(o.download_extra_gb ?? o.gb) || 0);
+
+/** The extra the option SHOWS: the difference of the two totals as the card shows them (lib/format.ts sizeGb: whole GB from 1 GB up), so the figures a person sees add up (the coordinator,
+ *  12-15: 39 -> 59 GB beside "+19" read wrong; 58.5 rounds up, 19.2 down).  Without a total: the extra itself, rounded the same way.  Never below 0. */
+export function wordTableShownExtra(baseGb: number | null | undefined, o: { id?: string; gb?: number; download_extra_gb?: number }): number {
+  const shown = (n: number) => (n < 1 ? Math.round(n * 10) / 10 : Math.round(n));
+  if (typeof baseGb !== 'number' || !Number.isFinite(baseGb)) return shown(wordTableExtraGb(o));
+  const after = withWordTable({ downloadGb: baseGb }, [{ id: 'bf16', download_extra_gb: Number(o.download_extra_gb ?? o.gb) || 0 }], 'bf16').downloadGb as number;
+  return Math.max(0, Math.round((shown(after) - shown(baseGb)) * 10) / 10);
+}
+
+/** The Models card with the chosen word table (PLE) of a kquants build or GSQ-RCO-IQ3_S: the download total changes by what setup really fetches (the chosen table INSTEAD of the build's own:
+ *  Control's ple_options[].download_extra_gb, which can be negative), and the memory line adds the RAM it takes where this PC holds it in RAM (ram_extra_gb: the same plan as setup and the TUI).
+ *  The build's own table, or no choice: the figures as they are. */
+export function withWordTable<F extends { ramUseGb: number; memoryGb: number }>(figures: { downloadGb?: number | null; remainingGb?: number | null; fit?: F | null },
+  options: readonly { id: string; ram_extra_gb?: number; download_extra_gb?: number }[] | null | undefined, chosen: string | null | undefined): { downloadGb?: number | null; remainingGb?: number | null; fit?: F | null } {
+  const o = (options ?? []).find(x => x.id === chosen && x.id !== 'default');
+  if (!o) return figures;
+  const dl = Number(o.download_extra_gb) || 0, ram = Number(o.ram_extra_gb) || 0;
+  const r1 = (n: number) => Math.round(n * 10) / 10;
+  return {
+    downloadGb: typeof figures.downloadGb === 'number' ? r1(Math.max(0, figures.downloadGb + dl)) : figures.downloadGb,
+    remainingGb: typeof figures.remainingGb === 'number' ? r1(Math.max(0, figures.remainingGb + dl)) : figures.remainingGb,
+    fit: figures.fit ? { ...figures.fit, ramUseGb: r1(figures.fit.ramUseGb + ram), memoryGb: r1(figures.fit.memoryGb + ram) } : figures.fit,
+  };
 }

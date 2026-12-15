@@ -31,9 +31,10 @@ ACCESS_WORDS = {"local": "This computer only", "lan": "My local network", "addre
 TUNE_MODES = ("quick", "thorough", "skip")
 VISION_MODES = ("off", "on", "gpu", "cpu")
 MTP_MODES = ("on", "off", "auto")             # auto: Ling-3.2-Air and Qwen4-35B-A3B only (the engine decides at start; the default there); the other models take it as nothing said
-#: Qwen4-35B-A3B (strata_control/qwen4_family.py PLE_KINDS and GGUF_PLE_KINDS; tests/terminal/test_qwen4_launch.py keeps them the same): the n-gram table.  The .strata builds take q4 (the default)
-#: or q8 (Q8_0, when the RAM holds it); the GGUF quants take an engram rung - iq4_nl (what they ship with), q5_1, q8_0, bf16 (lossless) - and the chosen table is the only one downloaded
-PLE_MODES = ("q4", "q8", "iq4_nl", "q5_1", "q8_0", "bf16")
+#: Qwen4-35B-A3B (strata_control/qwen4_family.py PLE_KINDS, GGUF_PLE_KINDS and PLE_CHOICES; tests/terminal/test_qwen4_launch.py keeps them the same): the n-gram table.  The .strata builds take q4 (the default)
+#: or q8 (Q8_0, when the RAM holds it); the GGUF quants take an engram rung - iq4_nl (what they ship with), q5_1, q8_0, bf16 (lossless) - and the chosen table is the only one downloaded;
+#: the kquants builds and GSQ-RCO-IQ3_S take default (their own table) or bf16 (full precision, kept for later runs; qwen4_family.gguf_ple_options)
+PLE_MODES = ("q4", "q8", "iq4_nl", "q5_1", "q8_0", "default", "bf16")
 #: Qwen4-35B-A3B thinking effort (strata_control/qwen4_family.py EFFORTS; the test keeps them the same): `--effort off|low|high|xhigh`; `--thinking on|off` is the alias (on = high)
 EFFORT_MODES = ("off", "low", "high", "xhigh")
 #: Qwen4-35B-A3B Loop adapter (qwen4_family.LOOP_*): `--loop on|off`, off unless asked
@@ -400,8 +401,9 @@ def qwen4_parallel_notices(s: LaunchSettings, *, vram_gb: float | None, ram_gb: 
     if str(s.loop or "").lower() == "on":
         out.append(Notice("warn", qwen4_family.LOOP_ONE_REQUEST_NOTE, f"--parallel {n} is not used while Loop is on."))
         return out
-    if n > qwen4_family.PARALLEL_MAX:
-        out.append(Notice("warn", f"{n} requests at once is more than this engine runs for Qwen4-35B-A3B: it keeps {qwen4_family.PARALLEL_MAX}.", "The others wait their turn."))
+    top = qwen4_family.MAIN_PARALLEL_MAX if qwen4_family.main_parallel_offered(build, backend) else qwen4_family.PARALLEL_MAX      # the main route's batch window holds eight rows
+    if n > top:
+        out.append(Notice("warn", f"{n} requests at once is more than this engine runs for Qwen4-35B-A3B: it keeps {top}.", "The others wait their turn."))
         return out
     if vram_gb and ram_gb:
         fits = qwen4_fit.max_parallel(build, float(vram_gb), float(ram_gb), int(s.context or qwen4_fit.DEFAULT_CONTEXT), choices=qwen4_family.PARALLEL_CHOICES, backend=backend)
@@ -604,6 +606,33 @@ def _qwen4_download_left_gb(model_path: str, files: list[str]) -> float:
         return 0.0
 
 
+def _qwen4_standard_download_bytes(build) -> int:
+    """The download of `build` with its own word table, as setup counts it (shard 1, the table, the picture reader, the drafter's tensors): the total the full-precision extra is shown against."""
+    from strata_control import qwen4_family
+    from strata_control import qwen4_fit
+    files = qwen4_family.gguf_files(build)
+    return int(files["shard1"][1] or 0) + int(files["shard2"][1] or 0) + int(files["mmproj"][1] or 0) + int(qwen4_fit.gguf_mtp_fetch_bytes(build))
+
+
+def _qwen4_model_dirs(s: LaunchSettings) -> list:
+    """Where this launch's Qwen4 GGUF files are or go: the person's own folder, --data-dir's and the default data folder's models/qwen4-35b-a3b (for ple_have_in)."""
+    from strata_control import qwen4_family
+    out = []
+    if s.model_path:
+        p = Path(s.model_path).expanduser()
+        out.append(p if p.is_dir() else p.parent)
+    if s.data_dir:
+        out.append(Path(s.data_dir).expanduser() / "models" / qwen4_family.FAMILY)
+    try:
+        from strata_control.drafting import default_data_dir
+        d = default_data_dir()
+        if d:
+            out.append(Path(d) / "models" / qwen4_family.FAMILY)
+    except Exception:                                        # noqa: BLE001 - a notice never fails on this
+        pass
+    return out
+
+
 def _check_qwen4_gguf(s: LaunchSettings, *, vram_gb, ram_gb, disk_free_gb=None, unified=False, vendor=None, cards=None) -> list[Notice]:
     """Qwen4-35B-A3B's GGUF builds (Unsloth's UD-* quants, SC117's abliterated re-quants, and ISTA-DASLab's GSQ-RCO-*; community-supported; the same engine, one rule for all twelve): the card's engine row
     (no memory paragraph: the owner's rule), the K/V word, the table a `--ple` word chooses (the quant's own file, or a rung from Unsloth's engram folder: iq4_nl, q5_1, q8_0, bf16), and the Loop help.  Numbers are qwen4_fit's GGUF_* table."""
@@ -637,13 +666,24 @@ def _check_qwen4_gguf(s: LaunchSettings, *, vram_gb, ram_gb, disk_free_gb=None, 
                 out.append(Notice("warn", f"{row['words']}.", "It starts without any switch; the memory plan says how much of the model sits on the card."))
     if (s.mtp in (None, "auto")) and not qwen4_fit.mtp_auto_on(vram_gb, bool(unified), build, ((cards or [{}])[0] or {}).get("name")):          # MTP Auto resolves to off here
         out.append(Notice("warn", qwen4_fit.mtp_auto_note(vram_gb, ((cards or [{}])[0] or {}).get("name")), ""))
-    if s.ple and str(s.ple).upper() not in qwen4_family.GGUF_PLE_KINDS:
+    if s.ple in ("default", "bf16") and qwen4_family.gguf_ple_options(build):          # the word table choice of the kquants builds and GSQ-RCO-IQ3_S: what it costs, and the one line when this PC streams it
+        if s.ple == "bf16":
+            have = qwen4_family.ple_have_in(build, _qwen4_model_dirs(s))
+            extra = qwen4_family.ple_download_extra_bytes(build, "bf16", have)          # THE figure (the app's option and total, setup's question use the same function)
+            note = qwen4_fit.ple_stream_note(build, "bf16", None if unified else vram_gb, ram_gb, unified=bool(unified), mac=v == "apple", ctx=s.context, kv=kv)
+            total = _qwen4_standard_download_bytes(build)
+            out.append(Notice("warn", f"{qwen4_family.PLE_CHOICE_LABELS['bf16']}. {qwen4_family.PLE_BF16_LINE} {qwen4_family.ple_extra_words(extra, total)}.", note or ""))
+    elif s.ple in ("default", "bf16"):
+        out.append(Notice("warn", f"--ple {s.ple} is not offered for {title}: it runs with its own PLE table.", ""))
+    elif s.ple and str(s.ple).upper() not in qwen4_family.GGUF_PLE_KINDS:
         out.append(Notice("warn", f"--ple {s.ple} is not a table of {title}: it takes {', '.join(k.lower() for k in qwen4_family.GGUF_PLE_KINDS)}, and ships with {qwen4_family.gguf_bundled_ple(build).lower()}.",
                           "Take --ple away to let Strata choose the table this computer's RAM holds."))
     elif s.ple and ple != qwen4_family.gguf_bundled_ple(build):
         out.append(Notice("warn", f"The {ple} n-gram table is Unsloth's engram file ({qwen4_fit.gb(qwen4_fit.gguf_ple_bytes(build, ple)):.1f} GB, {qwen4_fit.GGUF_PLE_RMSE[ple]:.4f} error against the lossless "
                                   f"table); {title}'s own {qwen4_family.gguf_bundled_ple(build)} file is not downloaded.",
                           "It lives in RAM, so a bigger table costs RAM, not video memory."))
+    elif s.ple:
+        out.append(Notice("warn", f"--ple is not used with {title}: its PLE table is in the second file.", ""))
 
     if s.loop == "on":
         gbe = {"amd": "hip", "apple": "metal", "intel": "sycl"}.get(str(vendor or "").lower()) or "cuda"

@@ -169,10 +169,11 @@ def add_parsers(sp: argparse._SubParsersAction) -> list[argparse.ArgumentParser]
                         "--thinking on means high, --thinking off means off. A request can still ask for another level (reasoning_effort)")
     g.add_argument("--loop", type=_choice("a Loop setting", S.LOOP_MODES), metavar="on|off",
                    help="Qwen4-35B-A3B only, Strata's own builds: Loop (3 steps). " + qwen4_family.LOOP_WORDS.replace("%", "%%"))
-    g.add_argument("--ple", type=_choice("a PLE table", S.PLE_MODES), metavar="q4|q8|iq4_nl|q5_1|q8_0|bf16",
-                   help="Qwen4-35B-A3B only: the n-gram table the model reads beside its weights. The .strata builds (Compact, Balanced, Ultra) take q4 (11.5 GB, the default) or q8 (21.8 GB, chosen "
+    g.add_argument("--ple", type=_choice("a PLE table", S.PLE_MODES), metavar="q4|q8|iq4_nl|q5_1|q8_0|default|bf16",
+                   help="Qwen4-35B-A3B only: the n-gram (word) table the model reads beside its weights. The .strata builds (Compact, Balanced, Ultra) take q4 (11.5 GB, the default) or q8 (21.8 GB, chosen "
                         "by itself when the RAM holds it). The GGUF quants (UD-Q4_K_XL, the UD-IQ*/UD-*_K_* sizes, SC117's abliterated ones) take a table from Unsloth's engram folder: iq4_nl (11.5 GB, "
-                        "what they ship with), q5_1 (15.4 GB), q8_0 (21.8 GB) or bf16 (41.0 GB, lossless) - and a table that is not the quant's own is the only table downloaded")
+                        "what they ship with), q5_1 (15.4 GB), q8_0 (21.8 GB) or bf16 (41.0 GB, lossless) - and a table that is not the quant's own is the only table downloaded. "
+                        "The kquants builds and GSQ-RCO-IQ3_S: default (their own table) or bf16 (full precision, 41 GB more download; kept for later runs)")
     g.add_argument("--tier", type=_tier, metavar="auto|A|B|C",
                    help="Ling-3.2-Air only: where its experts live. auto (the default) lets Strata choose from your video memory, RAM and disk; A = all in video memory, "
                         "B = the hot ones in video memory and the rest in RAM, C = the rest read from the SSD (slow)")

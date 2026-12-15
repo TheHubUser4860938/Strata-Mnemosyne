@@ -465,7 +465,7 @@ class SetupRunConfig(Base):
         self.assertEqual(official.read_bytes(), before)                                        # the official install is untouched
         self.assertTrue(weights.is_file())
 
-    def test_drafting_stays_auto_for_a_custom_inkling_and_off_without_the_sidecar(self):
+    def test_drafting_stays_auto_for_a_custom_inkling_with_and_without_the_sidecar(self):
         folder = self.folder("mine2")
         weights = folder / "tune.strata"
         weights.write_bytes(inkling_strata())
@@ -473,7 +473,7 @@ class SetupRunConfig(Base):
         a = namespace(gguf_dir=str(weights), custom_label="Tune", custom_source=str(weights), models_dir=str(self.data_dir / "models"))
         self.install_inkling(a)
         cfg = json.loads((self.install_dir / "strata-inkling-2-mini-custom-tune.json").read_text(encoding="utf-8"))
-        self.assertEqual(cfg["drafting"], "off")                                               # no dflash2.safetensors beside it: the existing rule
+        self.assertEqual(cfg["drafting"], "auto")                                              # 0.2.32 (79f5a25bf): a missing dflash2.safetensors no longer turns drafting off for good - the drafter comes back when the file appears
         (folder / inkling_family.DFLASH2_FILE).write_bytes(b"x")
         with mock.patch.object(inkling_family, "dflash2_sidecar", return_value=folder / inkling_family.DFLASH2_FILE), \
              mock.patch.object(setup, "inkling_fetch_dflash2", return_value=folder / inkling_family.DFLASH2_FILE):
