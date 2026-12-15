@@ -1587,11 +1587,12 @@ class StandaloneMtpSidecar(unittest.TestCase):
             unpinned = {r: (v[0], None, None) for r, v in qwen4_family.gguf_files(model).items()}
             _kind = qwen4_family.gguf_ple_kind(model)
             ple_row = {_kind: qwen4_family.GGUF_PLE_SHARDS[_kind][:1] + (None, None) + qwen4_family.GGUF_PLE_SHARDS[_kind][3:]}
+            rungs = {k: {**v, "file": (v["file"][0], None, None)} for k, v in qwen4_family.GGUF_PLE.items()}   # the fork's PLE choice: fit_ple may name a rung this PC's RAM fits, and gguf_files then reads GGUF_PLE, so its file is unpinned here too
             quant_row = {"shard1": unpinned["shard1"]}
             env_patch = {"STRATA_SOURCE": "huggingface", **(env or {})}
             with mock.patch.multiple(setup, **patches), mock.patch.dict(os.environ, env_patch), \
                     mock.patch.dict(qwen4_family.GGUF_FILES, unpinned if model == qwen4_family.GGUF_BUILD else {k: v for k, v in unpinned.items() if k != "shard1"}), \
-                    mock.patch.dict(qwen4_family.GGUF_QUANTS[model], quant_row), mock.patch.dict(qwen4_family.GGUF_PLE_SHARDS, ple_row), qwen4_switch(False):
+                    mock.patch.dict(qwen4_family.GGUF_QUANTS[model], quant_row), mock.patch.dict(qwen4_family.GGUF_PLE_SHARDS, ple_row), mock.patch.dict(qwen4_family.GGUF_PLE, rungs), qwen4_switch(False):
                 if not env or qwen4_family.MTP_SIDECAR_ENV not in env:
                     os.environ.pop(qwen4_family.MTP_SIDECAR_ENV, None)
                 rc = setup.install_qwen4(a, "qwen4-35b-a3b", gpu, False, [], None, False, 8080, 64, None)
