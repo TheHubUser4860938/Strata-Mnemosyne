@@ -56,12 +56,12 @@ bool gr_combine_f32_write_norm_rs_inject(float* R, const float* Dm, const int32_
 /// CUDA (STRATA_PF_DM16): fused FP16-Dm moe_combine + gr_write_norm_rs [+ next-half HC inject].
 bool gr_combine_f16_write_norm_rs(float* R, const uint16_t* Dm16, const int32_t* slot, const float* w, const float* shared,
                                   const float* sg, const float* inj, int64_t inj_ld, const float* w_norm_next,
-                                  float eps, float* rs, uint16_t* xn16, int64_t T, void* stream,
+                                  float eps, float* rs, uint16_t* xn16, int64_t T, int64_t k, void* stream,
                                   uint16_t* xn16_lo = nullptr, int64_t ldx = 0, bool f16img = false);
 bool gr_combine_f16_write_norm_rs_inject(float* R, const uint16_t* Dm16, const int32_t* slot, const float* w,
                                          const float* shared, const float* sg, const float* inj, int64_t inj_ld,
                                          const float* w_norm_next, const uint16_t* w_inj_next, float eps, float* rs,
-                                         uint16_t* xn16, float* inj_next_out, int64_t T, void* stream,
+                                         uint16_t* xn16, float* inj_next_out, int64_t T, int64_t k, void* stream,
                                          uint16_t* xn16_lo = nullptr, int64_t ldx = 0, bool f16img = false);
 /// CUDA (STRATA_PF_R16): Scaled-FP16 hyper-connection residual R16 = fp16(R * 0.25f) (10-bit mantissa, halves all R DRAM).
 void gr_f32_to_r16(const float* R, uint16_t* R16, int64_t n, void* stream);

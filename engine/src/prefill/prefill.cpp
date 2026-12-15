@@ -9006,14 +9006,14 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 wrote = gr_combine_f16_write_norm_rs_inject(
                                     m.R, dm16p, m.slot_dev, m.w, m.shared, m.sg,
                                     inj_cur, HC, (const float*) wnn->data, (const uint16_t*) win->data, EPS,
-                                    m.grs, m.xn16, inj_alt, T, m.cs, m.xn16_lo, ldx, xf16);
+                                    m.grs, m.xn16, inj_alt, T, K(), m.cs, m.xn16_lo, ldx, xf16);
                                 if (wrote) { std::swap(inj_cur, inj_alt); inj_ready = true; }
                             }
                             if (!wrote) {
                                 wrote = gr_combine_f16_write_norm_rs(
                                     m.R, dm16p, m.slot_dev, m.w, m.shared, m.sg,
                                     inj_cur, HC, (const float*) wnn->data, EPS,
-                                    m.grs, m.xn16, T, m.cs, m.xn16_lo, ldx, xf16);
+                                    m.grs, m.xn16, T, K(), m.cs, m.xn16_lo, ldx, xf16);
                             }
                             if (!wrote) {
                                 moe_combine16(dm16p, m.slot_dev, m.w, m.shared, m.sg, m.bo, T, K(), m.cs);

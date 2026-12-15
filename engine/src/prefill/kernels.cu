@@ -4226,11 +4226,11 @@ bool gr_combine_f32_write_norm_rs_inject(float* R, const float* Dm, const int32_
 }
 bool gr_combine_f16_write_norm_rs(float* R, const uint16_t* Dm16, const int32_t* slot, const float* w, const float* shared,
                                   const float* sg, const float* inj, int64_t inj_ld, const float* w_norm_next,
-                                  float eps, float* rs, uint16_t* xn16, int64_t T, void* stream,
+                                  float eps, float* rs, uint16_t* xn16, int64_t T, int64_t k, void* stream,
                                   uint16_t* xn16_lo, int64_t ldx, bool f16img) {
 #if defined(__HIPCC__)
     (void) R; (void) Dm16; (void) slot; (void) w; (void) shared; (void) sg; (void) inj; (void) inj_ld;
-    (void) w_norm_next; (void) eps; (void) rs; (void) xn16; (void) T; (void) stream; (void) xn16_lo; (void) ldx; (void) f16img;
+    (void) w_norm_next; (void) eps; (void) rs; (void) xn16; (void) T; (void) k; (void) stream; (void) xn16_lo; (void) ldx; (void) f16img;
     return false;
 #else
     if (T <= 0) return false;
@@ -4240,7 +4240,7 @@ bool gr_combine_f16_write_norm_rs(float* R, const uint16_t* Dm16, const int32_t*
         (((uintptr_t) Dm16 | (uintptr_t) xn16) & 7u) != 0 || (xn16_lo != nullptr && (((uintptr_t) xn16_lo) & 7u) != 0)) return false;
     gr_write_norm_rs_tok_kernel<false, true, true><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
         R, nullptr, Dm16, slot, w, shared, sg, inj, inj_ld, w_norm_next, nullptr,
-        eps, rs, xn16, xn16_lo, nullptr, eff_ldx, f16img ? 1 : 0);
+        eps, rs, xn16, xn16_lo, nullptr, eff_ldx, f16img ? 1 : 0, (int) k);
     check("gr_combine_f16_write_norm_rs");
     return true;
 #endif
@@ -4248,11 +4248,11 @@ bool gr_combine_f16_write_norm_rs(float* R, const uint16_t* Dm16, const int32_t*
 bool gr_combine_f16_write_norm_rs_inject(float* R, const uint16_t* Dm16, const int32_t* slot, const float* w,
                                          const float* shared, const float* sg, const float* inj, int64_t inj_ld,
                                          const float* w_norm_next, const uint16_t* w_inj_next, float eps, float* rs,
-                                         uint16_t* xn16, float* inj_next_out, int64_t T, void* stream,
+                                         uint16_t* xn16, float* inj_next_out, int64_t T, int64_t k, void* stream,
                                          uint16_t* xn16_lo, int64_t ldx, bool f16img) {
 #if defined(__HIPCC__)
     (void) R; (void) Dm16; (void) slot; (void) w; (void) shared; (void) sg; (void) inj; (void) inj_ld;
-    (void) w_norm_next; (void) w_inj_next; (void) eps; (void) rs; (void) xn16; (void) inj_next_out; (void) T;
+    (void) w_norm_next; (void) w_inj_next; (void) eps; (void) rs; (void) xn16; (void) inj_next_out; (void) T; (void) k;
     (void) stream; (void) xn16_lo; (void) ldx; (void) f16img;
     return false;
 #else
@@ -4263,7 +4263,7 @@ bool gr_combine_f16_write_norm_rs_inject(float* R, const uint16_t* Dm16, const i
         (((uintptr_t) Dm16 | (uintptr_t) xn16 | (uintptr_t) w_inj_next) & 7u) != 0) return false;
     gr_write_norm_rs_tok_kernel<true, true, true><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
         R, nullptr, Dm16, slot, w, shared, sg, inj, inj_ld, w_norm_next, w_inj_next,
-        eps, rs, xn16, nullptr, inj_next_out, eff_ldx, 0);
+        eps, rs, xn16, nullptr, inj_next_out, eff_ldx, 0, (int) k);
     check("gr_combine_f16_write_norm_rs_inject");
     return true;
 #endif
