@@ -139,8 +139,7 @@ class RealNumbers(unittest.TestCase):
         for b in F.GSQ_BUILDS:
             row = F.GGUF_QUANTS[b]
             if "mtp_patch" not in row:                       # no older file to patch: GSQ-RCO-Q2_K_XL (Intel Arc, 0.1.78) was never offered with the old draft layer, and SC117's two abliterated re-quants, DavidAU's four Turbo-Brilliance re-encodes and UkisAI's four Swift files are fresh files of the Dec-7 bytes
-                self.assertIn(b, {"GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated",
-                                  "GSQ-RCO-IQ2_S-tb", "GSQ-RCO-Q2_K_XL-tb", "GSQ-RCO-IQ3_XXS-tb", "GSQ-RCO-IQ3_S-tb", *F.UKIS_BUILDS})
+                self.assertIn(b, {"GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ2_S-tb", "GSQ-RCO-Q2_K_XL-tb", "GSQ-RCO-IQ3_XXS-tb", "HereticGSQ-RCO-Q2_K_XL", "HereticGSQ-RCO-IQ3_S", "GSQ-RCO-IQ3_S-tb", *F.UKIS_BUILDS})
                 continue
             size = row["shard1"][1]
             self.assertEqual(size - row["mtp_patch"]["offset"], 486_792_192, b)         # 464 MiB: blk.40 (30 tensors) from the first one to the end

@@ -17,7 +17,7 @@ from strata_cli.launch.runner import Cancelled, Event, LaunchError, Result
 from strata_cli.launch.widgets import Glyphs
 from tests.terminal.launch_support import HW_12, HW_24, HW_2X16, Home, catalog, reach, text_of, walk
 
-SIZE = (110, 60)      # (round 0214: the list has seven more rows (Unsloth's v3.1 sets); the tests that read the whole list need the room)
+SIZE = (110, 72)      # (round 0214: the list has seven more rows (Unsloth's v3.1 sets); the tests that read the whole list need the room. 0.2.31: the Swift heretic six make it 85 rows, so the room grew again)
 
 
 def flat(app) -> str:

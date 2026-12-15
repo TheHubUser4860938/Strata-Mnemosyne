@@ -235,10 +235,9 @@ def metal_ud_hidden(build, backend, ram_gb, components=None) -> bool:
 def gsq_hidden(build, backend=None, components=None) -> str | None:
     """Why a GSQ-RCO build (ISTA-DASLab's GGUFs, GSQ_BUILDS) is not offered here, one plain sentence, or None when it is (and for every other build: never hidden by this).  The engine holds the types of these files on
     NVIDIA, AMD and Intel Arc only (GGUF_QUANTS[...]["backends"]; GSQ-RCO-Q2_K_XL: Intel Arc only); an installed engine older than ENGINE_FEATURE_MIN["gsq_rco"] has no kernels for their IQ2 downs.  An unknown backend counts as NVIDIA (no backend: cuda); no engine installed
-    is not judged (the install fetches the current one).  UD-Q4_K_M-unsloth (Unsloth's own Q4_K_M file, #9246) is not a GSQ-RCO build but is hidden here too from an app whose tables do not name it (APP_FEATURE_MIN["ud_q4_k_m"]);
-    the fork's UD-Q4_K_M is SC117's abliterated re-quant, which the app has named since the fork's own 0.2.24 tables."""
-    if build == "UD-Q4_K_M-unsloth" and app_too_old("ud_q4_k_m"):
-        return f"UD-Q4_K_M (Unsloth) needs Strata app {APP_FEATURE_MIN['ud_q4_k_m']} or newer"
+    is not judged (the install fetches the current one).  UD-Q4_K_M (Unsloth's file, upstream's #9246) is not a GSQ-RCO build but is hidden here too from an app whose tables do not name it (APP_FEATURE_MIN["ud_q4_k_m"])."""
+    if build == "UD-Q4_K_M" and app_too_old("ud_q4_k_m"):
+        return f"UD-Q4_K_M needs Strata app {APP_FEATURE_MIN['ud_q4_k_m']} or newer"
     if build not in GSQ_BUILDS:
         return None
     be = str(backend or "cuda").lower()
@@ -250,6 +249,8 @@ def gsq_hidden(build, backend=None, components=None) -> str | None:
         return f"{GGUF_QUANTS[build]['title']} needs Strata app {APP_FEATURE_MIN['gsq_abl']} or newer"
     if build in UKIS_BUILDS and app_too_old("gsq_ukis"):                        # UkisAI's Swift builds (#9455): in the app's tables from 0.2.31, the Terminal has them with Control
         return f"{GGUF_QUANTS[build]['title']} needs Strata app {APP_FEATURE_MIN['gsq_ukis']} or newer"
+    if build in HER_BUILDS and app_too_old("heretic"):                              # OS-Software's Swift heretics: in the app's tables from 0.2.31, the Terminal has them with Control
+        return f"{GGUF_QUANTS[build]['title']} needs Strata app {APP_FEATURE_MIN['heretic']} or newer"
     if build == "GSQ-RCO-Q2_K_XL" and app_too_old("gsq_rco_q2kxl"):          # the 0.2.29 app does not know this build (its tables name three GSQ-RCO builds): Terminal only until app 0.2.30
         return f"GSQ-RCO-Q2_K_XL needs Strata app {APP_FEATURE_MIN['gsq_rco_q2kxl']} or newer"
     try:
@@ -541,7 +542,7 @@ def engine_declares(flag: str, components=None) -> bool:
 #: APP FEATURES BY APP VERSION: the Strata app (STRATA_APP_VERSION, which the desktop shell passes to the host and through it to Control) that shows a feature right.  0.1.76 ships
 #: to the 0.2.28 app without an app update (owner 12-07: "GSQ-RCO via the Terminal now, in the app with the next app release"): that app lists GSQ-RCO under its raw name, shows
 #: Drafting "Off" while the draft layer runs and offers no Loop for it.  The next app shows them with no Control change.
-APP_FEATURE_MIN = {"gsq_rco": "0.2.29", "gsq_rco_q2kxl": "0.2.30", "ud_q4_k_m": "0.2.31", "gsq_abl": "0.2.31", "gsq_ukis": "0.2.31"}          # gsq_rco_q2kxl: GSQ-RCO-Q2_K_XL (Intel Arc, Control 0.1.78) is in the app tables from 0.2.30; the 0.2.29 app never lists it, the Terminal does.  ud_q4_k_m: the same for UD-Q4_K_M, from 0.2.31 (the 0.2.30 app was built without it)
+APP_FEATURE_MIN = {"gsq_rco": "0.2.29", "gsq_rco_q2kxl": "0.2.30", "ud_q4_k_m": "0.2.31", "gsq_abl": "0.2.31", "gsq_ukis": "0.2.31", "heretic": "0.2.31"}          # gsq_rco_q2kxl: GSQ-RCO-Q2_K_XL (Intel Arc, Control 0.1.78) is in the app tables from 0.2.30; the 0.2.29 app never lists it, the Terminal does.  ud_q4_k_m: the same for UD-Q4_K_M, from 0.2.31 (the 0.2.30 app was built without it)
 
 
 def app_too_old(feature: str, environ=None) -> str | None:
@@ -1186,7 +1187,9 @@ BUILD_ABOUT = {
     "UD-Q2_K_XL": "SC117's abliterated UD-Q2_K_XL GGUF of the model (community-supported): the smallest of the abliterated range, for 12 to 16 GB cards; prepared for the engine at install",
     "UD-Q3_K_XL": "SC117's abliterated UD-Q3_K_XL GGUF of the model (community-supported): the small-middle abliterated size; prepared for the engine at install",
     "UD-Q4_K_M": "Unsloth's UD-Q4_K_M GGUF of the model (community-supported): a little smaller than UD-Q4_K_XL; prepared for the engine at install",
+    "UD-Q5_K_XL": "Unsloth's UD-Q5_K_XL GGUF of the model (community-supported); prepared for the engine at install",
     "UD-Q6_K_XL": "Unsloth's UD-Q6_K_XL GGUF of the model (community-supported): near-lossless, the highest quality below Q8; prepared for the engine at install",
+    "UD-Q8_K_XL": "Unsloth's UD-Q8_K_XL GGUF of the model (community-supported); prepared for the engine at install",
     "GSQ-RCO-IQ2_S": "ISTA-DASLab's GSQ-RCO IQ2_S GGUF of the model, 2.75 bits per weight (community-supported): the smallest, for 16 GB cards; has its own draft layer; prepared for the engine at install",
     "GSQ-RCO-Q2_K_XL": "ISTA-DASLab's GSQ-RCO Q2_K_XL GGUF of the model, 3.00 bits per weight (community-supported): compact K-quant mix for 12 to 16 GB cards; has its own Dec-7 draft layer; prepared for the engine at install",
     "GSQ-RCO-IQ3_XXS": "ISTA-DASLab's GSQ-RCO IQ3_XXS GGUF of the model, 3.25 bits per weight (community-supported): the best quality of ISTA's small builds; has its own draft layer; prepared for the engine at install",
@@ -1201,6 +1204,12 @@ BUILD_ABOUT = {
     "UkisAI-GSQ-RCO-Q2_K_XL": "UkisAI's Swift fine-tune as a GSQ-RCO Q2_K_XL GGUF, 3.00 bits per weight (community-supported): compact K-quant mix for 12 to 16 GB cards; has its own draft layer; prepared for the engine at install",
     "UkisAI-GSQ-RCO-IQ3_XXS": "UkisAI's Swift fine-tune as a GSQ-RCO IQ3_XXS GGUF, 3.25 bits per weight (community-supported): the best quality of the small builds; has its own draft layer; prepared for the engine at install",
     "UkisAI-GSQ-RCO-IQ3_S": "UkisAI's Swift fine-tune as a GSQ-RCO IQ3_S GGUF, 3.50 bits per weight (community-supported): the largest, for 24 GB cards or more; has its own draft layer; prepared for the engine at install",
+    "HereticUD-IQ4_XS": "OS-Software's Swift heretic (abliterated) fine-tune as a UD-IQ4_XS GGUF (community-supported): Unsloth's allocation with fewer refusals, fits fully on a 24 GB card; prepared for the engine at install",
+    "HereticUD-Q4_K_XL": "OS-Software's Swift heretic (abliterated) fine-tune as a UD-Q4_K_XL GGUF (community-supported): Unsloth's allocation with fewer refusals; prepared for the engine at install",
+    "HereticUD-Q5_K_XL": "OS-Software's Swift heretic (abliterated) fine-tune as a UD-Q5_K_XL GGUF (community-supported): Unsloth's allocation with fewer refusals, more quality than a 24 GB card holds; prepared for the engine at install",
+    "HereticUD-Q8_K_XL": "OS-Software's Swift heretic (abliterated) fine-tune as a UD-Q8_K_XL GGUF (community-supported): Unsloth's highest quality quant with fewer refusals; prepared for the engine at install",
+    "HereticGSQ-RCO-Q2_K_XL": "OS-Software's Swift heretic (abliterated) fine-tune as a GSQ-RCO Q2_K_XL GGUF, 3.00 bits per weight (community-supported): ISTA's allocation with fewer refusals, Intel Arc only like ISTA's; has its own draft layer",
+    "HereticGSQ-RCO-IQ3_S": "OS-Software's Swift heretic (abliterated) fine-tune as a GSQ-RCO IQ3_S GGUF, 3.50 bits per weight (community-supported): ISTA's allocation with fewer refusals, for 24 GB cards or more; has its own draft layer",
     "TBrill-IQ4_XS": "DavidAU's Turbo-Brilliance V2.0 IQ4_XS GGUF of the model (community-supported): faster, fits fully on a 24 GB card; prepared for the engine at install",
     "TBrill-Q4_K_M": "DavidAU's Turbo-Brilliance V2.0 Q4_K_M GGUF of the model (community-supported): the 4-bit middle of the range, the trunk fits a 24 GB card; prepared for the engine at install",
     "TBrill-Q5_K_M": "DavidAU's Turbo-Brilliance V2.0 Q5_K_M GGUF of the model (community-supported): more quality than a 24 GB card holds, so part streams from RAM; prepared for the engine at install",
@@ -1216,11 +1225,11 @@ BUILD_ABOUT = {
 #: ONE table.  The files: the model in two shards (shard 2 holds the PLE table, per_layer_token_embd 11.5 GB IQ4_NL, which the engine reads with --ple-gguf), the MTP sidecar
 #: MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf (setup builds the engine's rt file from it with tools/mtp_qwen4_rt.py) and mmproj-BF16.gguf for pictures.  Install runs tools/qwen4_split_gguf.py (it writes a
 #: 40-block trunk view, trunk40.gguf) and then iq_pack.  Engine argv: --native trunk40.gguf --native-dense-gguf trunk40.gguf --ple-gguf <shard 2>, plus --mtp <rt> --spec 4.
-GGUF_BUILDS = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated", "GSQ-RCO-IQ2_S-tb", "GSQ-RCO-Q2_K_XL-tb", "GSQ-RCO-IQ3_XXS-tb", "GSQ-RCO-IQ3_S-tb", "UkisAI-GSQ-RCO-IQ2_S", "UkisAI-GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-IQ3_XXS", "UkisAI-GSQ-RCO-IQ3_S", "TBrill-IQ4_XS", "TBrill-Q4_K_M", "TBrill-Q5_K_M", "TBrill-Q6_K", "TBrill-Q8_0")   # Unsloth's three quants and Q6, then SC117's five abliterated re-quants of the same model, smallest first (owner, 2026-12-04: "all quants able to be picked", 0.2.27: "Q5, Q6, Q8 so people have a choice"), then (lane ISTA, 0.1.76) ISTA-DASLab's four Dec-7 GSQ-RCO GGUFs, then (2026-12-12, owner: "one more abliterated family") SC117's two abliterated GSQ-RCO GGUFs (upstream's #9579 took the same two keys), then (2026-12-14, owner: "update the DavidAU models") DavidAU's four Turbo-Brilliance GSQ-RCO GGUFs, then (0.2.31, #9455) UkisAI's four Swift GSQ-RCO GGUFs, then DavidAU's five Turbo-Brilliance NEO GGUFs: GSQ_BUILDS is the fourteen GSQ-RCO files; the first build is the default pick.  The keys the v0.2.31 merge names (UD-Q4_K_M, UD-Q5_K_XL, UD-Q6_K_XL, UD-Q8_K_XL) carry upstream's Unsloth rows; the fork keeps SC117's abliterated UD-Q2_K_XL and UD-Q3_K_XL, the two sizes upstream does not list.
+GGUF_BUILDS = ("UD-Q4_K_XL", "UD-IQ3_XXS", "UD-IQ4_XS", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "UD-Q2_K_XL", "UD-Q3_K_XL", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "UkisAI-GSQ-RCO-IQ2_S", "UkisAI-GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-IQ3_XXS", "UkisAI-GSQ-RCO-IQ3_S", "HereticUD-IQ4_XS", "HereticUD-Q4_K_XL", "HereticUD-Q5_K_XL", "HereticUD-Q8_K_XL", "HereticGSQ-RCO-Q2_K_XL", "HereticGSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-tb", "GSQ-RCO-Q2_K_XL-tb", "GSQ-RCO-IQ3_XXS-tb", "GSQ-RCO-IQ3_S-tb", "TBrill-IQ4_XS", "TBrill-Q4_K_M", "TBrill-Q5_K_M", "TBrill-Q6_K", "TBrill-Q8_0")
 #: 0.1.76 (lane ISTA + Intel SYCL): ISTA-DASLab's Dec-7 GSQ-RCO GGUFs, appended after the nine: their own repo (revision 57c1c9fe6aeb68330d48cbe970f17e514896ba88, the files with Qwen's new draft layer), the PLE table of Unsloth's Q8_0 shard (same bytes as ISTA's
 #: ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf), the updated Dec-7 MTP draft layer is block blk.40 inside the file.  Offered on NVIDIA, AMD and Intel Arc (SYCL) with an engine >= ENGINE_FEATURE_MIN["gsq_rco"].
-#: GSQ-RCO-Q2_K_XL (0.1.78) is Intel Arc only: cuda and hip do not offer it in this Control.  The Control's default build, the order of the nine and the default `--spec 3` are unchanged.  GSQ-RCO-Q2_K_XL-tb (DavidAU) and UkisAI-GSQ-RCO-Q2_K_XL follow the same rule.
-GSQ_BUILDS = tuple(b for b in GGUF_BUILDS if "GSQ-RCO" in b)     # the GSQ-RCO builds, in list order (ISTA's four + SC117's two abliterated + DavidAU's four Turbo-Brilliance + UkisAI's four Swift + OS-Software's four Swift heretic); the UD quants and the five TBrill NEO builds are not GSQ-RCO files
+#: GSQ-RCO-Q2_K_XL (0.1.78) is Intel Arc only: cuda and hip do not offer it in this Control.  The Control's default build, the author-then-quant order and the default `--spec 3` are unchanged.  GSQ-RCO-Q2_K_XL-tb (DavidAU) and UkisAI-GSQ-RCO-Q2_K_XL follow the same rule.
+GSQ_BUILDS = tuple(b for b in GGUF_BUILDS if "GSQ-RCO" in b)     # the GSQ-RCO builds, in list order (ISTA's four + SC117's two abliterated + UkisAI's four Swift + OS-Software's two Swift heretic + DavidAU's four Turbo-Brilliance); the UD quants and the five TBrill NEO builds are not GSQ-RCO files
 #: SC117's abliterated GSQ-RCO GGUFs (SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF, Apache-2.0): ISTA's IQ3_XXS / IQ2_S shard 1 with 78 middle-layer writers (L8-L33) changed to lower refusals and every other
 #: tensor, the Dec-7 draft layer blk.40 included, byte-identical to ISTA's (same size, same layout: the trunk view, the in-file drafter and the PLE table are ISTA's).  Opt-in only: never recommended by the fit rule.
 ABL_BUILDS = ("GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated")
@@ -1228,6 +1237,11 @@ ABL_BUILDS = ("GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated")
 #: The build ids are "UkisAI-GSQ-RCO-<quant>", not "Swift-GSQ-RCO-<quant>": "swift-" is the tag of the Qwen3.8-Flash-Next Swift 1.5 family (setup.py FAMILIES["swift"], custom_models.FAMILY_TAGS, the app's short names),
 #: so no build id, model id or config name of this family can ever start with a Flash-Next family tag.  The files stay named Swift-Qwen4-35B-A3B-GSQ-RCO-* as UkisAI published them.
 UKIS_BUILDS = ("UkisAI-GSQ-RCO-IQ2_S", "UkisAI-GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-IQ3_XXS", "UkisAI-GSQ-RCO-IQ3_S")
+#: OS-Software's Swift heretic GGUFs (OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF, Apache-2.0, revision 6e756eda): the abliterated (heretic) fine-tune of
+#: ukisai/Swift-Qwen4-35B-A3B, quantized on the same allocations as the rows each one names below.  SIX builds, not ten: the four quants SC117's uncensored rows
+#: already cover (UD-Q2_K_XL, UD-Q3_K_XL, GSQ-RCO-IQ2_S, GSQ-RCO-IQ3_XXS) are his (owner, 2026-12-14: "drop the same OS-Software's quants when they are the
+#: same as the SC117 one's for uncensored versions").  The build ids are "Heretic-<quant>"; the files stay named Swift-Qwen4-35B-A3B-Uncensored-Heretic-*.
+HER_BUILDS = ("HereticUD-IQ4_XS", "HereticUD-Q4_K_XL", "HereticUD-Q5_K_XL", "HereticUD-Q8_K_XL", "HereticGSQ-RCO-Q2_K_XL", "HereticGSQ-RCO-IQ3_S")
 GGUF_BUILD = "UD-Q4_K_XL"                                     # the default GGUF build (the old single name: every caller that names no quant means this one)
 GGUF_TITLE = "UD-Q4_K_XL (Unsloth GGUF)"
 ALL_BUILDS = BUILDS + GGUF_BUILDS
@@ -1285,27 +1299,12 @@ GGUF_QUANTS = {
     "UD-Q4_K_XL": {"title": "UD-Q4_K_XL (Unsloth GGUF)", "source": "Unsloth", "repo": GGUF_REPO, "revision": GGUF_REVISION, "ple": "IQ4_NL", "hint": "the default Unsloth pick", "top1": 0.9769, "kl": 0.0153, "vram_min_gib": 22.0, "extra_gb": 27.0, "trunk_view": 24_125_226_112, "pack": 782_000_000,
                    "shard2_remote": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
                    "shard1": ("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 24_719_106_144, "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8")},
-    "UD-IQ4_XS": {"title": "UD-IQ4_XS (Unsloth GGUF)", "source": "Unsloth", "repo": GGUF_REPO, "revision": GGUF_REVISION, "ple": "IQ4_NL", "hint": "faster, fits fully on a 24 GB card", "top1": 0.9705, "kl": 0.0207, "vram_min_gib": 20.0, "extra_gb": 23.0, "trunk_view": 20_000_000_000, "pack": 800_000_000,
-                  "shard2_remote": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
-                  "shard1": ("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", 20_516_282_464, "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c")},
     "UD-IQ3_XXS": {"title": "UD-IQ3_XXS (Unsloth GGUF)", "source": "Unsloth", "repo": GGUF_REPO, "revision": GGUF_REVISION, "ple": "IQ4_NL", "hint": "the smallest, for 12 to 16 GB cards", "top1": 0.9644, "kl": 0.0337, "vram_min_gib": 16.0, "extra_gb": 19.5, "trunk_view": 16_728_177_792, "pack": 819_744_211,
                    "shard2_remote": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
                    "shard1": ("Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf", 17_214_963_808, "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb")},
-    "UD-Q2_K_XL": {"title": "UD-Q2_K_XL (abliterated GGUF)", "source": "SC117", "repo": ABLITERATED_REPO, "revision": ABLITERATED_REVISION, "ple": "IQ4_NL", "hint": "the abliterated pick for a 12 to 16 GB card", "top1": None, "kl": None, "vram_min_gib": 15.0, "extra_gb": 18.6, "trunk_view": 15_741_000_000, "pack": 800_000_000,
-                   "shard2_remote": "UD-Q2_K_XL/Qwen4-35B-A3B-abliterated-UD-Q2_K_XL-00002-of-00002.gguf",
-                   "shard1": ("Qwen4-35B-A3B-abliterated-UD-Q2_K_XL-00001-of-00002.gguf", 16_161_538_144, "3ab905d27f14f94ec895c537f969e1989ec7c5901967f9047c24c5a74399ad13")},
-    "UD-Q3_K_XL": {"title": "UD-Q3_K_XL (abliterated GGUF)", "source": "SC117", "repo": ABLITERATED_REPO, "revision": ABLITERATED_REVISION, "ple": "IQ4_NL", "hint": "abliterated: the small-middle size, the trunk fits a 16 GB card", "top1": None, "kl": None, "vram_min_gib": 18.0, "extra_gb": 21.7, "trunk_view": 18_857_000_000, "pack": 800_000_000,
-                   "shard2_remote": "UD-Q3_K_XL/Qwen4-35B-A3B-abliterated-UD-Q3_K_XL-00002-of-00002.gguf",
-                   "shard1": ("Qwen4-35B-A3B-abliterated-UD-Q3_K_XL-00001-of-00002.gguf", 19_360_743_520, "bf31f8e2b48fc6776471413c2d23ce49f23de60d65439616440051ebdafd6d4e")},
-    "UD-Q5_K_XL": {"title": "UD-Q5_K_XL (abliterated GGUF)", "source": "SC117", "repo": ABLITERATED_REPO, "revision": ABLITERATED_REVISION, "ple": "Q5_1", "hint": "abliterated: more quality than a 24 GB card holds, so part streams from RAM", "top1": None, "kl": None, "vram_min_gib": 26.0, "extra_gb": 30.0, "trunk_view": 27_115_000_000, "pack": 800_000_000,
-                   "shard1": ("Qwen4-35B-A3B-abliterated-UD-Q5_K_XL-00001-of-00002.gguf", 27_838_636_640, "fac4ee28a6f6e2a77a35c79c4107bf461a9132e5a6ae102bef54bd784f6ddb69"),
-                   "shard2": ("Qwen4-35B-A3B-abliterated-UD-Q5_K_XL-00002-of-00002.gguf", 15_360_344_256, "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e")},
-    "UD-Q8_K_XL": {"title": "UD-Q8_K_XL (abliterated GGUF)", "source": "SC117", "repo": ABLITERATED_REPO, "revision": ABLITERATED_REVISION, "ple": "Q8_0", "hint": "abliterated: the best of the range, for a card of 32 GB and more", "top1": None, "kl": None, "vram_min_gib": 38.0, "extra_gb": 42.3, "trunk_view": 39_476_000_000, "pack": 800_000_000,
-                   "shard1": ("Qwen4-35B-A3B-abliterated-UD-Q8_K_XL-00001-of-00002.gguf", 40_530_169_952, "c4ad2fd95951cf43f2e4fcddb65160b3fa7a1217caf0619fe8fe3affdcf47b0b"),
-                   "shard2": ("Qwen4-35B-A3B-abliterated-UD-Q8_K_XL-00002-of-00002.gguf", 21_760_487_616, "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e")},
-     "UD-Q6_K_XL": {"title": "UD-Q6_K_XL (Unsloth GGUF)", "source": "Unsloth", "repo": GGUF_REPO, "revision": GGUF_REVISION, "ple": "Q8_0", "hint": "near-lossless", "top1": 0.9783, "kl": 0.0122, "vram_min_gib": 48.0, "extra_gb": 32.5, "trunk_view": 29_535_837_312, "pack": 819_744_331,
-                   "shard2_remote": "UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf",
-                   "shard1": ("Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf", 30_450_999_392, "078773c03d4bbedf5461189204de507bb064c3b6e4cfab6b5b3a24a6d53e7b8d")},
+    "UD-IQ4_XS": {"title": "UD-IQ4_XS (Unsloth GGUF)", "source": "Unsloth", "repo": GGUF_REPO, "revision": GGUF_REVISION, "ple": "IQ4_NL", "hint": "faster, fits fully on a 24 GB card", "top1": 0.9705, "kl": 0.0207, "vram_min_gib": 20.0, "extra_gb": 23.0, "trunk_view": 20_000_000_000, "pack": 800_000_000,
+                  "shard2_remote": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+                  "shard1": ("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", 20_516_282_464, "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c")},
 
     # UD-Q4_K_M (#7902): the same revision; shard 2 is the IQ4_NL table of the Q2-Q4 quants (the same LFS oid as UD-Q4_K_XL's).  Experts: gate/up Q4_K 24, Q5_K 9, IQ4_XS 8 layers, down Q5_K 33, Q6_K 8
     # (tools/qwen4_intake.py: shape q4_lite, cuda / hip / sycl / metal ok).  trunk_view and pack are the sizes the install wrote (RTX 4070 12 GB, Control 0.1.78, 2026-12-08); extra_gb = trunk view + pack + about 2 GB for the drafter
@@ -1314,8 +1313,33 @@ GGUF_QUANTS = {
                   "shard1": ("Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf", 23_664_328_800, "e726deb276e49404c7f4c9f9b095755f658504fc7a2debd81c23f50be45f7d76")},
     "UD-Q5_K_XL": {"title": "UD-Q5_K_XL (Unsloth GGUF)", "hint": "higher quality", "top1": 0.9792, "kl": 0.0128, "vram_min_gib": 31.0, "extra_gb": 30.0, "trunk_view": 27_130_969_216, "pack": 819_744_320, "ple": "Q5_1",
                    "shard1": ("Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf", 27_838_636_640, "763bd7a23d043d632ed6b98554fd29d9dfd9d2e89634c6bb805ddf1a3a4c954a")},
+     "UD-Q6_K_XL": {"title": "UD-Q6_K_XL (Unsloth GGUF)", "source": "Unsloth", "repo": GGUF_REPO, "revision": GGUF_REVISION, "ple": "Q8_0", "hint": "near-lossless", "top1": 0.9783, "kl": 0.0122, "vram_min_gib": 48.0, "extra_gb": 32.5, "trunk_view": 29_535_837_312, "pack": 819_744_331,
+                   "shard2_remote": "UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf",
+                   "shard1": ("Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf", 30_450_999_392, "078773c03d4bbedf5461189204de507bb064c3b6e4cfab6b5b3a24a6d53e7b8d")},
     "UD-Q8_K_XL": {"title": "UD-Q8_K_XL (Unsloth GGUF)", "hint": "the highest quality Unsloth publishes", "top1": 0.9797, "kl": 0.0120, "vram_min_gib": 60.0, "extra_gb": 44.5, "trunk_view": 38_811_802_752, "pack": 3_629_897_138, "ple": "Q8_0",
                    "shard1": ("Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf", 40_530_169_952, "fd55f4db710a8b485d1cbc9fdf251e3e66291c23b97c7215cd97f327687fa9c7")},
+    "UD-Q2_K_XL": {"title": "UD-Q2_K_XL (abliterated GGUF)", "source": "SC117", "repo": ABLITERATED_REPO, "revision": ABLITERATED_REVISION, "ple": "IQ4_NL", "hint": "the abliterated pick for a 12 to 16 GB card", "top1": None, "kl": None, "vram_min_gib": 15.0, "extra_gb": 18.6, "trunk_view": 15_741_000_000, "pack": 800_000_000,
+                   "shard2_remote": "UD-Q2_K_XL/Qwen4-35B-A3B-abliterated-UD-Q2_K_XL-00002-of-00002.gguf",
+                   "shard1": ("Qwen4-35B-A3B-abliterated-UD-Q2_K_XL-00001-of-00002.gguf", 16_161_538_144, "3ab905d27f14f94ec895c537f969e1989ec7c5901967f9047c24c5a74399ad13")},
+    "UD-Q3_K_XL": {"title": "UD-Q3_K_XL (abliterated GGUF)", "source": "SC117", "repo": ABLITERATED_REPO, "revision": ABLITERATED_REVISION, "ple": "IQ4_NL", "hint": "abliterated: the small-middle size, the trunk fits a 16 GB card", "top1": None, "kl": None, "vram_min_gib": 18.0, "extra_gb": 21.7, "trunk_view": 18_857_000_000, "pack": 800_000_000,
+                   "shard2_remote": "UD-Q3_K_XL/Qwen4-35B-A3B-abliterated-UD-Q3_K_XL-00002-of-00002.gguf",
+                   "shard1": ("Qwen4-35B-A3B-abliterated-UD-Q3_K_XL-00001-of-00002.gguf", 19_360_743_520, "bf31f8e2b48fc6776471413c2d23ce49f23de60d65439616440051ebdafd6d4e")},
+     # SC117's abliterated GSQ-RCO pair (2026-12-12, owner: "one more abliterated family").  Same row keys as ISTA's: mtp_in_file (blk.40 patched in place 2026-12-07, SC117's README), the PLE table of
+     # Unsloth's Q8_0 shard + the BF16 extra (SC117's README verifies the tables interchange across these repos: "llama-server accepts it directly via --ple with zero load warnings"), no mtp_patch (fresh
+     # files, no earlier revision to upgrade).  Shard-1 sizes are byte-identical to ISTA's rows (the transplant re-encodes 78 tensors in place), so the fit numbers mirror ISTA's R9700 rows; run_env
+     # mirrors ISTA's per-quant STRATA_SPEC_COST decision (positive on IQ2_S, mixed on IQ3_XXS: not re-measured on SC117's files).
+     "GSQ-RCO-IQ2_S-abliterated": {"title": "GSQ-RCO-IQ2_S uncensored (SC117 GGUF)", "source": "SC117", "hint": "abliterated: SC117's re-encode of ISTA's GSQ-RCO IQ2_S, 2.75 bits per weight, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 14.0, "extra_gb": 15.5,
+                       "trunk_view": 12_899_605_824, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 2.75,
+                       "repo": ABLGSQ_REPO, "revision": ABLGSQ_REVISION, "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
+                       "split_args": [], "run_env": {"STRATA_SPEC_COST": "1"}, "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "abliterated from IST Austria's GSQ-RCO",
+                       "shard1": ("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-abliterated-00001-of-00002.gguf", 13_386_391_840, "e3a5937bda38d3fed42c6897b32abb40c56faf837e9403c5be98881319bd0c38"),
+                       "remote": "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-abliterated-00001-of-00002.gguf"},
+     "GSQ-RCO-IQ3_XXS-abliterated": {"title": "GSQ-RCO-IQ3_XXS uncensored (SC117 GGUF)", "source": "SC117", "hint": "abliterated: SC117's re-encode of ISTA's GSQ-RCO IQ3_XXS, 3.25 bits per weight, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 16.0, "extra_gb": 17.5,
+                       "trunk_view": 15_051_128_128, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 3.25,
+                       "repo": ABLGSQ_REPO, "revision": ABLGSQ_REVISION, "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
+                       "split_args": [], "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "abliterated from IST Austria's GSQ-RCO",
+                       "shard1": ("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf", 15_537_914_144, "8c10000e08a4c97def0fdddf0aeda3bb9c801c832eb256d56aee03c0b5e4b4f3"),
+                       "remote": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf"},
     # ISTA-DASLab's GSQ-RCO files (lane ISTA, 0.1.76; PR #8499's R9700 numbers: engine VRAM with all 10,240 experts 13.2 / 15.2 GiB without the drafter, +0.7 GiB with it).  Row keys the six UD rows do not have:
     #   repo / revision / remote  where shard 1 is (ISTA's repo, the file in its root); shard 2, the picture reader stay Unsloth's (same bytes: the Q8_0 table, mmproj-BF16)
     #   mtp_in_file               the draft layer is blk.40 of shard 1 (tools/qwen4_mtp_rt.py --experts native), no download; mtp_bytes is its runtime on the card (576 MiB)
@@ -1358,22 +1382,101 @@ GGUF_QUANTS = {
                       "shard1": ("Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf", 16_613_949_728, "4177fa7433d4f4d98a079d2520ae85316151ed883b2a2f2fd1ab05d18c2d73c6"),
                       "remote": "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
                       "mtp_patch": {"offset": 16_127_157_536, "old_sha256": "8f6eca998b30c253110c9916abcdc6d3ce659e771036feed1d918c92e92beb6e"}},
-     # SC117's abliterated GSQ-RCO pair (2026-12-12, owner: "one more abliterated family").  Same row keys as ISTA's: mtp_in_file (blk.40 patched in place 2026-12-07, SC117's README), the PLE table of
-     # Unsloth's Q8_0 shard + the BF16 extra (SC117's README verifies the tables interchange across these repos: "llama-server accepts it directly via --ple with zero load warnings"), no mtp_patch (fresh
-     # files, no earlier revision to upgrade).  Shard-1 sizes are byte-identical to ISTA's rows (the transplant re-encodes 78 tensors in place), so the fit numbers mirror ISTA's R9700 rows; run_env
-     # mirrors ISTA's per-quant STRATA_SPEC_COST decision (positive on IQ2_S, mixed on IQ3_XXS: not re-measured on SC117's files).
-     "GSQ-RCO-IQ2_S-abliterated": {"title": "GSQ-RCO-IQ2_S-abliterated (abliterated GSQ-RCO GGUF)", "source": "SC117", "hint": "abliterated: SC117's re-encode of ISTA's GSQ-RCO IQ2_S, 2.75 bits per weight, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 14.0, "extra_gb": 15.5,
-                       "trunk_view": 12_899_605_824, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 2.75,
-                       "repo": ABLGSQ_REPO, "revision": ABLGSQ_REVISION, "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
-                       "split_args": [], "run_env": {"STRATA_SPEC_COST": "1"}, "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "abliterated from IST Austria's GSQ-RCO",
-                       "shard1": ("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-abliterated-00001-of-00002.gguf", 13_386_391_840, "e3a5937bda38d3fed42c6897b32abb40c56faf837e9403c5be98881319bd0c38"),
-                       "remote": "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-abliterated-00001-of-00002.gguf"},
-     "GSQ-RCO-IQ3_XXS-abliterated": {"title": "GSQ-RCO-IQ3_XXS-abliterated (abliterated GSQ-RCO GGUF)", "source": "SC117", "hint": "abliterated: SC117's re-encode of ISTA's GSQ-RCO IQ3_XXS, 3.25 bits per weight, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 16.0, "extra_gb": 17.5,
-                       "trunk_view": 15_051_128_128, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 3.25,
-                       "repo": ABLGSQ_REPO, "revision": ABLGSQ_REVISION, "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
-                       "split_args": [], "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "abliterated from IST Austria's GSQ-RCO",
-                       "shard1": ("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf", 15_537_914_144, "8c10000e08a4c97def0fdddf0aeda3bb9c801c832eb256d56aee03c0b5e4b4f3"),
-                       "remote": "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf"},
+    # UkisAI's Swift fine-tune of Qwen4-35B-A3B (released 2026-12-11): the same per-tensor allocation and tensor
+    # types as the ISTA rows above, so the same kernels, the same drafter path and the same split; only shard 1
+    # differs (100 re-quantized attention tensors) and the repository names it "Swift-". No mtp_patch: the Swift
+    # files always carried their draft layer (blk.40), so there is no earlier published file to bring forward.
+    "UkisAI-GSQ-RCO-IQ2_S": {"source": "UkisAI", "title": "UkisAI-GSQ-RCO-IQ2_S (Swift, UkisAI GGUF)", "hint": "UkisAI's Swift fine-tune, 2.75 bits per weight (community-supported): the smallest, for 16 GB cards, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 14.0, "extra_gb": 15.5,
+                            "trunk_view": 12_899_605_760, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 2.75,
+                            "repo": "ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF", "revision": "e7d39139c8de44ba535ae9b10c56bfa34870f160", "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
+                            "split_args": [], "run_env": {"STRATA_SPEC_COST": "1"}, "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "fine-tuned by UkisAI on the GSQ-RCO allocation made at IST Austria",
+                            "shard1": ("Swift-Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf", 13_386_391_776, "ede972df797c4b04be5bda5da2061659e2cd2254f02fdad20a13bde3e605c351"),
+                            "remote": "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf"},
+    "UkisAI-GSQ-RCO-Q2_K_XL": {"source": "UkisAI", "title": "UkisAI-GSQ-RCO-Q2_K_XL (Swift, UkisAI GGUF)", "hint": "UkisAI's Swift fine-tune, 3.00 bits per weight K-quant mix (community-supported): compact mix for 12 to 16 GB cards, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 15.0, "extra_gb": 16.5,
+                            "trunk_view": 13_976_141_056, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 3.00,
+                            "repo": "ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF", "revision": "e7d39139c8de44ba535ae9b10c56bfa34870f160", "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
+                            "split_args": [], "backends": ("sycl",), "ple_extra": ("BF16",), "credit": "fine-tuned by UkisAI on the GSQ-RCO allocation made at IST Austria",
+                            "shard1": ("Swift-Qwen4-35B-A3B-GSQ-RCO-Q2_K_XL-00001-of-00002.gguf", 14_462_927_072, "37cf8b02c016857770d81d35972101ca27f08c6a6652ff1df576fdd6610c6ea4"),
+                            "remote": "Swift-Qwen4-35B-A3B-GSQ-RCO-Q2_K_XL-00001-of-00002.gguf"},
+    "UkisAI-GSQ-RCO-IQ3_XXS": {"source": "UkisAI", "title": "UkisAI-GSQ-RCO-IQ3_XXS (Swift, UkisAI GGUF)", "hint": "UkisAI's Swift fine-tune, 3.25 bits per weight (community-supported): the best quality of the small builds, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 16.0, "extra_gb": 17.5,
+                            "trunk_view": 15_051_128_064, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 3.25,
+                            "repo": "ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF", "revision": "e7d39139c8de44ba535ae9b10c56bfa34870f160", "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
+                            "split_args": [], "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "fine-tuned by UkisAI on the GSQ-RCO allocation made at IST Austria",
+                            "shard1": ("Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf", 15_537_914_080, "f16bc2bd2fec98d1b9157920e7d02cd7aa7aa5f6d7fa950d97e5a02ca3ec1a8c"),
+                            "remote": "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"},
+    "UkisAI-GSQ-RCO-IQ3_S": {"source": "UkisAI", "title": "UkisAI-GSQ-RCO-IQ3_S (Swift, UkisAI GGUF)", "hint": "UkisAI's Swift fine-tune, 3.50 bits per weight (community-supported): the largest, for 24 GB cards or more, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 18.0, "extra_gb": 19.5,
+                            "trunk_view": 16_127_163_648, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 3.50,
+                            "repo": "ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF", "revision": "e7d39139c8de44ba535ae9b10c56bfa34870f160", "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
+                            "split_args": [], "run_env": {"STRATA_SPEC_COST": "1"}, "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "fine-tuned by UkisAI on the GSQ-RCO allocation made at IST Austria",
+                            "shard1": ("Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf", 16_613_949_664, "b1e11fac9c155611f1815ef5e7c1e5fc375a7864184326e544e711fa6b310de3"),
+                            "remote": "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"},
+    "HereticUD-IQ4_XS": {"source": "OS-Software", "title": "HereticUD-IQ4_XS (Swift heretic, OS-Software GGUF)", "hint": "the Swift heretic of Unsloth's UD-IQ4_XS: same files, same shape, fewer refusals", "top1": 0.9705, "kl": 0.0207, "vram_min_gib": 20.0, "extra_gb": 23.0,
+                               "trunk_view": 20_000_000_000,
+                               "pack": 800_000_000,
+                               "ple": "IQ4_NL",
+                               "repo": "OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF",
+                               "revision": "6e756eda6afacf513878395e435ba72364288f1d",
+                               "credit": "abliterated (heretic) fine-tune of ukisai/Swift-Qwen4-35B-A3B by OS-Software on Unsloth's allocation",
+                               "shard1": ("Swift-Qwen4-35B-A3B-Uncensored-Heretic-UD-IQ4_XS-00001-of-00002.gguf", 20_516_282_464, "542f942e81aade39c86a9035063b9e84d1ae06787c54cf3d4f043dd0b62e3f7f"),
+                               "remote": "Swift-Qwen4-35B-A3B-Uncensored-Heretic-UD-IQ4_XS-00001-of-00002.gguf"},
+    "HereticUD-Q4_K_XL": {"source": "OS-Software", "title": "HereticUD-Q4_K_XL (Swift heretic, OS-Software GGUF)", "hint": "the Swift heretic of Unsloth's UD-Q4_K_XL: same files, same shape, fewer refusals", "top1": 0.9769, "kl": 0.0153, "vram_min_gib": 22.0, "extra_gb": 27.0,
+                               "trunk_view": 24_125_226_112,
+                               "pack": 782_000_000,
+                               "ple": "IQ4_NL",
+                               "repo": "OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF",
+                               "revision": "6e756eda6afacf513878395e435ba72364288f1d",
+                               "credit": "abliterated (heretic) fine-tune of ukisai/Swift-Qwen4-35B-A3B by OS-Software on Unsloth's allocation",
+                               "shard1": ("Swift-Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf", 24_719_106_144, "0b027aaa6adf3c015488d9199819711db9c1d7cc72dd400d848fcf10c11ac6d6"),
+                               "remote": "Swift-Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf"},
+    "HereticUD-Q5_K_XL": {"source": "OS-Software", "title": "HereticUD-Q5_K_XL (Swift heretic, OS-Software GGUF)", "hint": "the Swift heretic of Unsloth's UD-Q5_K_XL: same files, same shape, fewer refusals", "top1": 0.9792, "kl": 0.0128, "vram_min_gib": 31.0, "extra_gb": 30.0,
+                               "trunk_view": 27_130_969_216,
+                               "pack": 819_744_320,
+                               "ple": "Q5_1",
+                               "repo": "OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF",
+                               "revision": "6e756eda6afacf513878395e435ba72364288f1d",
+                               "credit": "abliterated (heretic) fine-tune of ukisai/Swift-Qwen4-35B-A3B by OS-Software on Unsloth's allocation",
+                               "shard1": ("Swift-Qwen4-35B-A3B-Uncensored-Heretic-UD-Q5_K_XL-00001-of-00002.gguf", 27_838_636_640, "d10925d65771c3a5ad151ae09ff7f4e4c1a913dc142c9b845e82bbc45d3498c4"),
+                               "remote": "Swift-Qwen4-35B-A3B-Uncensored-Heretic-UD-Q5_K_XL-00001-of-00002.gguf"},
+    "HereticUD-Q8_K_XL": {"source": "OS-Software", "title": "HereticUD-Q8_K_XL (Swift heretic, OS-Software GGUF)", "hint": "the Swift heretic of Unsloth's UD-Q8_K_XL: same files, same shape, fewer refusals", "top1": 0.9797, "kl": 0.012, "vram_min_gib": 60.0, "extra_gb": 44.5,
+                               "trunk_view": 38_811_802_752,
+                               "pack": 3_629_897_138,
+                               "ple": "Q8_0",
+                               "repo": "OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF",
+                               "revision": "6e756eda6afacf513878395e435ba72364288f1d",
+                               "credit": "abliterated (heretic) fine-tune of ukisai/Swift-Qwen4-35B-A3B by OS-Software on Unsloth's allocation",
+                               "shard1": ("Swift-Qwen4-35B-A3B-Uncensored-Heretic-UD-Q8_K_XL-00001-of-00002.gguf", 40_530_169_952, "f163214506e85e6699c8ebbf43758a110aad4b277d184fdf6f591bed32d16ed9"),
+                               "remote": "Swift-Qwen4-35B-A3B-Uncensored-Heretic-UD-Q8_K_XL-00001-of-00002.gguf"},
+    "HereticGSQ-RCO-Q2_K_XL": {"source": "OS-Software", "title": "HereticGSQ-RCO-Q2_K_XL (Swift heretic, OS-Software GGUF)", "hint": "the Swift heretic of ISTA-DASLab's GSQ-RCO-Q2_K_XL: same files, same shape, fewer refusals, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 15.0, "extra_gb": 16.5,
+                               "trunk_view": 13_976_141_056,
+                               "pack": 1_800_000_000,
+                               "ple": "Q8_0",
+                               "bpw": 3.0,
+                               "repo": "OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF",
+                               "revision": "6e756eda6afacf513878395e435ba72364288f1d",
+                               "mtp_in_file": True,
+                               "mtp_bytes": 576 * 2 ** 20,
+                               "split_args": [],
+                               "backends": ('sycl',),
+                               "ple_extra": ('BF16',),
+                               "credit": "abliterated (heretic) fine-tune of ukisai/Swift-Qwen4-35B-A3B by OS-Software on ISTA's GSQ-RCO allocation",
+                               "shard1": ("Swift-Qwen4-35B-A3B-Uncensored-Heretic-GSQ-RCO-Q2_K_XL-00001-of-00002.gguf", 14_462_927_072, "281ea16bc036f4406f869531fd699ac113c1ead35aced988bd1abe76e4609ee1"),
+                               "remote": "Swift-Qwen4-35B-A3B-Uncensored-Heretic-GSQ-RCO-Q2_K_XL-00001-of-00002.gguf"},
+    "HereticGSQ-RCO-IQ3_S": {"source": "OS-Software", "title": "HereticGSQ-RCO-IQ3_S (Swift heretic, OS-Software GGUF)", "hint": "the Swift heretic of ISTA-DASLab's GSQ-RCO-IQ3_S: same files, same shape, fewer refusals, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 18.0, "extra_gb": 19.5,
+                               "trunk_view": 16_127_163_648,
+                               "pack": 1_800_000_000,
+                               "ple": "Q8_0",
+                               "bpw": 3.5,
+                               "repo": "OS-Software/Swift-Qwen4-35B-A3B-Uncensored-Heretic-GGUF",
+                               "revision": "6e756eda6afacf513878395e435ba72364288f1d",
+                               "mtp_in_file": True,
+                               "mtp_bytes": 576 * 2 ** 20,
+                               "split_args": [],
+                               "run_env": {"STRATA_SPEC_COST": "1"},
+                               "backends": ('cuda', 'hip', 'sycl'),
+                               "ple_extra": ('BF16',),
+                               "credit": "abliterated (heretic) fine-tune of ukisai/Swift-Qwen4-35B-A3B by OS-Software on ISTA's GSQ-RCO allocation",
+                               "shard1": ("Swift-Qwen4-35B-A3B-Uncensored-Heretic-GSQ-RCO-IQ3_S-00001-of-00002.gguf", 16_613_949_664, "99bca265590f6f8ac4b1331099be876920d4d73b0e901417c88dd4e593e90b61"),
+                               "remote": "Swift-Qwen4-35B-A3B-Uncensored-Heretic-GSQ-RCO-IQ3_S-00001-of-00002.gguf"},
      # DavidAU's Turbo-Brilliance V2.0 200x (2026-12-14, owner: "update the DavidAU models").  The four GSQ-RCO rows mirror ISTA's same-quant rows (the files are ISTA's GSQ tensors + the same
      # 241,472-byte Turbo-Brilliance embed, measured; the Q4_K blk.40 draft layer is the last stretch of shard 1, 486,792,192 bytes as in ISTA's files, so mtp_in_file as there; the repo's
      # GSQ files went up between 2026-12-04 and 2026-12-08, around ISTA's Dec-7 draft-layer refresh - which generation of blk.40 a file carries is not tellable from the header, and the engine
@@ -1406,34 +1509,6 @@ GGUF_QUANTS = {
                        "split_args": [], "run_env": {"STRATA_SPEC_COST": "1"}, "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "Turbo-Brilliance V2.0 embedded in IST Austria's GSQ-RCO",
                        "shard1": ("Qwen4-35B-A3B-GSQ-RCO-TBrill-2.0-200x-IQ3_S-00001-of-00002.gguf", 16_614_191_200, "a52f5802f118fac46e1b30b622429f8152a051ca60e4d0f8769edc555d47656b"),
                        "remote": "Qwen4-35B-A3B-GSQ-RCO-TBrill-2.0-200x-IQ3_S-00001-of-00002.gguf"},
-    # UkisAI's Swift fine-tune of Qwen4-35B-A3B (released 2026-12-11): the same per-tensor allocation and tensor
-    # types as the ISTA rows above, so the same kernels, the same drafter path and the same split; only shard 1
-    # differs (100 re-quantized attention tensors) and the repository names it "Swift-". No mtp_patch: the Swift
-    # files always carried their draft layer (blk.40), so there is no earlier published file to bring forward.
-    "UkisAI-GSQ-RCO-IQ2_S": {"source": "UkisAI", "title": "UkisAI-GSQ-RCO-IQ2_S (Swift, UkisAI GGUF)", "hint": "UkisAI's Swift fine-tune, 2.75 bits per weight (community-supported): the smallest, for 16 GB cards, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 14.0, "extra_gb": 15.5,
-                            "trunk_view": 12_899_605_760, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 2.75,
-                            "repo": "ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF", "revision": "e7d39139c8de44ba535ae9b10c56bfa34870f160", "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
-                            "split_args": [], "run_env": {"STRATA_SPEC_COST": "1"}, "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "fine-tuned by UkisAI on the GSQ-RCO allocation made at IST Austria",
-                            "shard1": ("Swift-Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf", 13_386_391_776, "ede972df797c4b04be5bda5da2061659e2cd2254f02fdad20a13bde3e605c351"),
-                            "remote": "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf"},
-    "UkisAI-GSQ-RCO-Q2_K_XL": {"source": "UkisAI", "title": "UkisAI-GSQ-RCO-Q2_K_XL (Swift, UkisAI GGUF)", "hint": "UkisAI's Swift fine-tune, 3.00 bits per weight K-quant mix (community-supported): compact mix for 12 to 16 GB cards, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 15.0, "extra_gb": 16.5,
-                            "trunk_view": 13_976_141_056, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 3.00,
-                            "repo": "ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF", "revision": "e7d39139c8de44ba535ae9b10c56bfa34870f160", "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
-                            "split_args": [], "backends": ("sycl",), "ple_extra": ("BF16",), "credit": "fine-tuned by UkisAI on the GSQ-RCO allocation made at IST Austria",
-                            "shard1": ("Swift-Qwen4-35B-A3B-GSQ-RCO-Q2_K_XL-00001-of-00002.gguf", 14_462_927_072, "37cf8b02c016857770d81d35972101ca27f08c6a6652ff1df576fdd6610c6ea4"),
-                            "remote": "Swift-Qwen4-35B-A3B-GSQ-RCO-Q2_K_XL-00001-of-00002.gguf"},
-    "UkisAI-GSQ-RCO-IQ3_XXS": {"source": "UkisAI", "title": "UkisAI-GSQ-RCO-IQ3_XXS (Swift, UkisAI GGUF)", "hint": "UkisAI's Swift fine-tune, 3.25 bits per weight (community-supported): the best quality of the small builds, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 16.0, "extra_gb": 17.5,
-                            "trunk_view": 15_051_128_064, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 3.25,
-                            "repo": "ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF", "revision": "e7d39139c8de44ba535ae9b10c56bfa34870f160", "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
-                            "split_args": [], "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "fine-tuned by UkisAI on the GSQ-RCO allocation made at IST Austria",
-                            "shard1": ("Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf", 15_537_914_080, "f16bc2bd2fec98d1b9157920e7d02cd7aa7aa5f6d7fa950d97e5a02ca3ec1a8c"),
-                            "remote": "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"},
-    "UkisAI-GSQ-RCO-IQ3_S": {"source": "UkisAI", "title": "UkisAI-GSQ-RCO-IQ3_S (Swift, UkisAI GGUF)", "hint": "UkisAI's Swift fine-tune, 3.50 bits per weight (community-supported): the largest, for 24 GB cards or more, with its own draft layer", "top1": None, "kl": None, "vram_min_gib": 18.0, "extra_gb": 19.5,
-                            "trunk_view": 16_127_163_648, "pack": 1_800_000_000, "ple": "Q8_0", "bpw": 3.50,
-                            "repo": "ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF", "revision": "e7d39139c8de44ba535ae9b10c56bfa34870f160", "mtp_in_file": True, "mtp_bytes": 576 * 2 ** 20,
-                            "split_args": [], "run_env": {"STRATA_SPEC_COST": "1"}, "backends": ("cuda", "hip", "sycl"), "ple_extra": ("BF16",), "credit": "fine-tuned by UkisAI on the GSQ-RCO allocation made at IST Austria",
-                            "shard1": ("Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf", 16_613_949_664, "b1e11fac9c155611f1815ef5e7c1e5fc375a7864184326e544e711fa6b310de3"),
-                            "remote": "Swift-Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"},
      "TBrill-IQ4_XS": {"title": "TBrill-IQ4_XS (Turbo-Brilliance GGUF)", "source": "DavidAU", "hint": "Turbo-Brilliance V2.0's IQ4_XS: faster, fits fully on a 24 GB card", "top1": None, "kl": None, "vram_min_gib": 20.0, "extra_gb": 23.0,
                        "trunk_view": 19_167_000_000, "pack": 800_000_000, "ple": "IQ4_NL",
                        "repo": DAVIDAU_TBRILL_REPO, "revision": DAVIDAU_TBRILL_REVISION, "mtp_in_file": True, "mtp_bytes": 460_182_528,
@@ -1465,7 +1540,6 @@ GGUF_QUANTS = {
                        "shard1": ("Qwen4-35B-A3B-TBrill-2.0-200x-Q8_0-00001-of-00002.gguf", 38_232_985_504, "263ea9df69be20bfe5a3579b17c0228c0086f67b33a0e88eec722de6407b808b"),
                        "remote": "Qwen4-35B-A3B-TBrill-2.0-200x-Q8_0-00001-of-00002.gguf"},
 }
-#: the PLE tables an ISTA build also reads (row key "ple_extra"): name -> (bytes, sha256, the path in ISTA's repo).  The engine takes BF16 (engine/src/kernels/ngram.cpp kPleFormats); Strata never downloads it.
 GGUF_PLE_EXTRA = {"BF16": ("Qwen4-35B-A3B-ngram-BF16.gguf", 40_960_917_696, "7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49", "ngram/Qwen4-35B-A3B-ngram-BF16.gguf")}
 #: ENGINE_FEATURE_MIN["gsq_rco"] is the first engine that has the IQ2_XXS / IQ2_XS / IQ2_S down and IQ1_S gate/up kernels of the GSQ-RCO files (the released 0.1.75.2 refuses their IQ2 downs at start: "layer 0's experts are
 #: IQ2_XS/IQ2_S (ggml types 17/22), which this engine has no GPU kernels for").  An engine that is installed and older hides the three builds (gsq_hidden); no engine installed (the install brings the current one) does not.

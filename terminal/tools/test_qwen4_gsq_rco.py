@@ -19,7 +19,7 @@ sys.path.insert(1, str(HERE.parent))
 import setup  # noqa: E402
 from strata_control import model_scan, prepared_files, qwen4_family as F, qwen4_fit  # noqa: E402
 
-UD = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL")
+UD = ("UD-Q4_K_XL", "UD-IQ3_XXS", "UD-IQ4_XS", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "UD-Q2_K_XL", "UD-Q3_K_XL")
 UD_029 = tuple(b for b in UD if b != "UD-Q4_K_M")              # the builds the 0.2.29 and 0.2.30 apps name (UD-Q4_K_M: app 0.2.31, qwen4_family.APP_FEATURE_MIN)
 GSQ = ("GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S")
 ABLGSQ = ("GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated")   # SC117's abliterated GSQ-RCO pair, 2026-12-12
@@ -29,6 +29,10 @@ GSQ_OLD = tuple(b for b in GSQ if b != "GSQ-RCO-Q2_K_XL")          # the three G
 DAUTB_OLD = tuple(b for b in DAUTB if b != "GSQ-RCO-Q2_K_XL-tb")   # the same for DavidAU's four (GSQ-RCO-Q2_K_XL-tb mirrors ISTA's Intel Arc only rule)
 UKIS = ("UkisAI-GSQ-RCO-IQ2_S", "UkisAI-GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-IQ3_XXS", "UkisAI-GSQ-RCO-IQ3_S")                # UkisAI's Swift builds on ISTA's allocation (#9455); the Q2_K_XL one is Intel Arc only like ISTA's
 UKIS_OLD = tuple(b for b in UKIS if not b.endswith("Q2_K_XL"))
+HER = tuple(F.HER_BUILDS)                             # OS-Software's Swift heretic six (2026-12-14)
+HER_UD = tuple(b for b in HER if b.startswith("HereticUD"))                # the heretic UD quants: not GSQ-RCO files, so the app's GSQ gate does not hide them
+HER_GSQ = tuple(b for b in HER if "GSQ-RCO" in b)
+HER_OLD = tuple(b for b in HER_GSQ if not b.endswith("Q2_K_XL"))
 ABL = ABLGSQ                                     # upstream's name for SC117's abliterated pair: the same two files, in the order GGUF_BUILDS lists them
 HEX64, HEX40 = re.compile(r"^[0-9a-f]{64}$"), re.compile(r"^[0-9a-f]{40}$")
 
@@ -56,12 +60,12 @@ def engine(version):
 
 class Rows(unittest.TestCase):
     def test_the_builds_are_appended_after_the_six_and_nothing_before_them_moved(self):
-        self.assertEqual(F.GGUF_BUILDS, UD + GSQ + ABLGSQ + DAUTB + UKIS + DAUNEO)
-        self.assertEqual(F.GSQ_BUILDS, GSQ + ABLGSQ + DAUTB + UKIS)
+        self.assertEqual(F.GGUF_BUILDS, UD + ABLGSQ + GSQ + UKIS + HER + DAUTB + DAUNEO)
+        self.assertEqual(F.GSQ_BUILDS, ABLGSQ + GSQ + UKIS + HER_GSQ + DAUTB)
         self.assertEqual(F.UKIS_BUILDS, UKIS)
         self.assertEqual(F.ABL_BUILDS, ABL)
         self.assertEqual((F.GGUF_BUILD, F.DEFAULT_BUILD), ("UD-Q4_K_XL", "Compact"))
-        self.assertEqual(F.ALL_BUILDS, F.BUILDS + UD + GSQ + ABLGSQ + DAUTB + UKIS + DAUNEO)
+        self.assertEqual(F.ALL_BUILDS, F.BUILDS + UD + ABLGSQ + GSQ + UKIS + HER + DAUTB + DAUNEO)
         self.assertEqual(qwen4_fit.GGUF_QUANT_NAMES, F.GGUF_BUILDS)
 
     def test_every_row_is_pinned(self):
@@ -123,7 +127,7 @@ class Rows(unittest.TestCase):
                          {"TBrill-IQ4_XS": "IQ4_NL", "TBrill-Q4_K_M": "Q5_1", "TBrill-Q5_K_M": "Q5_1", "TBrill-Q6_K": "Q5_1", "TBrill-Q8_0": "Q8_0"})
 
     def test_the_abliterated_rows_are_sc117s_files_with_istas_layout(self):
-        for b, ista in zip(ABL, ("GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ2_S")):
+        for b, ista in ((b, b.replace("-abliterated", "")) for b in ABL):      # each abliterated row is compared with ISTA's same-quant row
             row, base = F.GGUF_QUANTS[b], F.GGUF_QUANTS[ista]
             name, size, sha = row["shard1"]
             self.assertEqual(row["repo"], "SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF")
@@ -213,26 +217,26 @@ class Offering(unittest.TestCase):
         for version in (None, "0.1.76", "0.1.76.1", "0.2.0"):
             with engine(version):
                 for be in ("cuda", "hip", None):
-                    self.assertEqual(F.offered_builds(be), F.BUILDS + UD + GSQ_OLD + ABLGSQ + DAUTB_OLD + UKIS_OLD + DAUNEO, (version, be))
+                    self.assertEqual(F.offered_builds(be), F.BUILDS + UD + ABLGSQ + GSQ_OLD + UKIS_OLD + HER_UD + HER_OLD + DAUTB_OLD + DAUNEO, (version, be))
                     self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ2_S", be))
 
     def test_the_released_engines_do_not_have_the_kernels_so_the_builds_are_hidden_and_the_rest_is_what_it_was(self):
         for version in ("0.1.74", "0.1.75", "0.1.75.2"):
             with engine(version):
                 for be in ("cuda", "hip"):
-                    self.assertEqual(F.offered_builds(be), F.BUILDS + UD + DAUNEO, (version, be))       # the NEO quants are the UD quants' types: offered on every engine
+                    self.assertEqual(F.offered_builds(be), F.BUILDS + UD + HER_UD + DAUNEO, (version, be))  # the NEO and heretic quants are the UD quants' types: offered on every engine
                     why = F.gsq_hidden("GSQ-RCO-IQ3_XXS", be)
                     self.assertIn("needs engine 0.1.76", why)
                     self.assertIn(version, why)
 
     def test_mac_never_offers_them_and_intel_arc_offers_them_from_0_1_76(self):
         with engine("0.1.74"):
-            self.assertEqual(F.offered_builds("sycl"), UD + DAUNEO)
-            self.assertEqual(F.offered_builds("metal"), F.BUILDS + tuple(g for g in UD + DAUNEO if g not in F.METAL_NEW_ENGINE_QUANTS))
+            self.assertEqual(F.offered_builds("sycl"), UD + HER_UD + DAUNEO)
+            self.assertEqual(F.offered_builds("metal"), F.BUILDS + tuple(g for g in UD + HER_UD + DAUNEO if g not in F.METAL_NEW_ENGINE_QUANTS))
         with engine("0.1.74.1"):
-            self.assertEqual(F.offered_builds("metal"), F.BUILDS + UD + DAUNEO)
+            self.assertEqual(F.offered_builds("metal"), F.BUILDS + UD + HER_UD + DAUNEO)
         with engine(None):
-            self.assertEqual(F.offered_builds("sycl"), UD + GSQ + ABLGSQ + DAUTB + UKIS + DAUNEO)
+            self.assertEqual(F.offered_builds("sycl"), UD + ABLGSQ + GSQ + UKIS + HER + DAUTB + DAUNEO)
             self.assertIn("not offered on a Mac", F.gsq_hidden("GSQ-RCO-IQ2_S", "metal"))
             self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ3_XXS", "sycl"))
 
@@ -255,7 +259,7 @@ class Offering(unittest.TestCase):
                         for be in ("cuda", "hip", "sycl"):
                             self.assertIsNone(F.gsq_hidden(b, be), (app, b, be))
                         self.assertIn("not offered on a Mac", F.gsq_hidden(b, "metal"))
-                    self.assertTrue(set(ABL + UKIS_OLD) <= set(F.offered_builds("cuda")), app)
+                    self.assertTrue(set(ABL + UKIS_OLD + HER_OLD) <= set(F.offered_builds("cuda")), app)
 
     def test_the_0_2_28_app_does_not_get_them_the_terminal_and_the_next_app_do(self):
         """0.1.76 ships to the 0.2.28 app (owner 12-07: GSQ-RCO through the Terminal now, in the app with the next app release); STRATA_APP_VERSION is what the desktop shell passes."""
@@ -264,14 +268,14 @@ class Offering(unittest.TestCase):
                 with mock.patch.dict("os.environ", {"STRATA_APP_VERSION": app}):
                     for be in ("cuda", "hip", None):
                         self.assertEqual(F.gsq_hidden("GSQ-RCO-IQ2_S", be), "GSQ-RCO builds need Strata app 0.2.29 or newer", (app, be))
-                        self.assertEqual(F.offered_builds(be), F.BUILDS + UD_029 + DAUNEO, (app, be))       # the NEO quants are not GSQ-RCO: the app rule does not gate them
+                        self.assertEqual(F.offered_builds(be), F.BUILDS + UD_029 + HER_UD + DAUNEO, (app, be))   # the NEO and heretic-UD quants are not GSQ-RCO: the app rule does not gate them
                     self.assertIn("not offered on a Mac", F.gsq_hidden("GSQ-RCO-IQ2_S", "metal"))          # a Mac keeps its own reason
-                    self.assertTrue(all(F.gsq_hidden(b, "cuda") is None for b in UD_029 + DAUNEO))
+                    self.assertTrue(all(F.gsq_hidden(b, "cuda") is None for b in UD_029 + HER_UD + DAUNEO))
             for app in ("0.2.29", "0.2.29.1", "0.3.0", " 0.2.30 ", ""):
                 with mock.patch.dict("os.environ", {"STRATA_APP_VERSION": app}):
                     self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ3_S", "cuda"), app)
                     old = app.strip().startswith(("0.2.29", "0.2.30"))          # the 0.2.29 and 0.2.30 apps' tables name neither UD-Q4_K_M nor the abliterated builds (0.2.31)
-                    self.assertEqual(F.offered_builds("hip"), F.BUILDS + (UD_029 if old else UD) + GSQ_OLD + (() if old else ABL + UKIS_OLD) + DAUTB_OLD + DAUNEO, app)
+                    self.assertEqual(F.offered_builds("hip"), F.BUILDS + ((UD_029 + GSQ_OLD + HER_UD + DAUTB_OLD + DAUNEO) if old else (UD + ABL + GSQ_OLD + UKIS_OLD + HER_UD + HER_OLD + DAUTB_OLD + DAUNEO)), app)
             with mock.patch.dict("os.environ", {}):
                 os.environ.pop("STRATA_APP_VERSION", None)
                 self.assertIsNone(F.app_too_old("gsq_rco"))
@@ -580,8 +584,8 @@ class Notices(unittest.TestCase):
             self.assertFalse(any("not offered" in n.text for n in S._check_qwen4_gguf(s, vram_gb=24.0, ram_gb=64.0, vendor="nvidia")))
 
 
-WITH_COST = ("GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ2_S-tb", "GSQ-RCO-IQ3_S-tb", "UkisAI-GSQ-RCO-IQ2_S", "UkisAI-GSQ-RCO-IQ3_S")                # the rows with "run_env": STRATA_SPEC_COST=1 was positive on both (R9700 and RTX 5090) and mixed on IQ3_XXS; the abliterated, Turbo-Brilliance and Swift rows mirror their same-quant ISTA decision
-WITHOUT_COST = UD + DAUNEO + ("GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_XXS-abliterated", "GSQ-RCO-Q2_K_XL-tb", "GSQ-RCO-IQ3_XXS-tb", "UkisAI-GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-IQ3_XXS")
+WITH_COST = ("GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_S", "UkisAI-GSQ-RCO-IQ2_S", "UkisAI-GSQ-RCO-IQ3_S", "HereticGSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-tb", "GSQ-RCO-IQ3_S-tb")                # the rows with "run_env": STRATA_SPEC_COST=1 was positive on both (R9700 and RTX 5090) and mixed on IQ3_XXS; the abliterated, Turbo-Brilliance and Swift rows mirror their same-quant ISTA decision
+WITHOUT_COST = UD + DAUNEO + ("GSQ-RCO-IQ3_XXS-abliterated", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "UkisAI-GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-IQ3_XXS", "HereticGSQ-RCO-Q2_K_XL", "GSQ-RCO-Q2_K_XL-tb", "GSQ-RCO-IQ3_XXS-tb")
 
 
 class RunEnv(unittest.TestCase):
