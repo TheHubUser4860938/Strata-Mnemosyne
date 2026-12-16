@@ -1,0 +1,25 @@
+{
+ "name": "everos-port purge-ledger corpus",
+ "frozen_at": "2026-12-16",
+ "source_store": "/tank/store/memory-eval",
+ "source_db": "m5b5fe1daf1afcab5",
+ "reject": {
+  "label": "reject",
+  "description": "purges ledger rows with reason task-progress/session-state (journal material) from the 2026-12-16 manual purge",
+  "count": 5040,
+  "text_field": "text_head (first 200 chars; the full text was hard-deleted by op=purge)",
+  "raw_file": "/tank/store/everos-port/corpus/purge-ledger-2026-12-16.reject.jsonl",
+  "raw_sha256": "ad3aa03d9b389b572b88f225d66ebfbb12cffddb19337ed21629c73fd30af21a"
+ },
+ "accept": {
+  "label": "accept",
+  "description": "all active non-DOC memories on 2026-12-16 (invalid_at is null, source not like doc-index%)",
+  "count": 866,
+  "text_field": "text (full)",
+  "raw_file": "/tank/store/everos-port/corpus/purge-ledger-2026-12-16.accept.jsonl",
+  "raw_sha256": "3d3b536354df7ba41ecb59e3efdb59754d73a1c88d0ade9a3ac56d807bc9d880"
+ },
+ "hashes_file": "tools/fixtures/purge-ledger-2026-12-16.hashes.jsonl",
+ "hashes_sha256": "c6d45e1144ee773893d035ddf3bb6bf1e9c64f132ace63a683a44f8f228e8b55",
+ "note": "Raw text lives only under /tank/store/everos-port/corpus (0600, personal data); git carries labels+sha256 only. A reject label is the purger's judgment, not ground truth: e.g. some durable-looking rows were purged in the same sweep."
+}
