@@ -1373,6 +1373,12 @@ _PG_DDL: tuple[str, ...] = (
          stale_reason text not null default '',
          previous_file text not null default '',
          remint_count integer not null default 0)""",
+    # everos-port 0.5 (2026-12-16): the user's do-not-record fingerprints. Only the sha256 of
+    # the normalized text is kept (never the text itself); remember/tool_remember/propose/
+    # promote all consult it, so a refused fact cannot be re-proposed or resurface.
+    """create table if not exists do_not_record(
+         fp text primary key,
+         created_at timestamptz not null default now())""",
 )
 
 @contextlib.contextmanager
@@ -2113,6 +2119,12 @@ class MemoryService:
         # vector (honest: it stays recallable by bm25) - tools/m4_embed.py closes those gaps.
         vec = self.embedder.embed_docs([text])[0] if self.embedder is not None else None
         with self.lock:
+            # the do-not-record veto (everos-port 0.5): checked for every write path that ends in
+            # remember() - a refused fact can never be re-stored or resurface.
+            if self.conn.execute("select 1 from do_not_record where fp = %s",
+                                 (memory_gate.fingerprint(text),)).fetchone():
+                self.conn.commit()
+                raise ValueError("this text is on the user's do-not-record list")
             if exact:
                 same = self.conn.execute(
                     "select id, text, class from memories where invalid_at is null"
@@ -2378,6 +2390,40 @@ class MemoryService:
         return ("about", about) if about is not None else None
 
     @_heals
+    def is_do_not_record(self, text: str) -> bool:
+        """True when this text's normalized fingerprint is on the user's do-not-record list
+        (everos-port 0.5): a rephrase differing only in case/punctuation still matches."""
+        fp = memory_gate.fingerprint(text)
+        if not fp:
+            return False
+        with self.lock, _rollback_on_error(self.conn):
+            row = self.conn.execute("select 1 from do_not_record where fp = %s", (fp,)).fetchone()
+            self.conn.commit()
+        return row is not None
+
+    def do_not_record(self, text: str) -> dict:
+        """The user's 'do not record this' veto (everos-port 0.5): store the normalized text
+        hash, retire any active fact with the same fingerprint, and make every later write path
+        (remember, memory_remember, propose, promote) refuse it. The hash is the only record -
+        the text itself is never stored here."""
+        text = " ".join(str(text or "").split())
+        if not text:
+            raise ValueError("do_not_record requires non-empty text")
+        fp = memory_gate.fingerprint(text)
+        with self.lock:
+            cur = self.conn.execute(
+                "insert into do_not_record(fp) values(%s) on conflict (fp) do nothing", (fp,))
+            recorded = cur.rowcount > 0
+            rows = self.conn.execute(
+                "select id, text from memories where invalid_at is null and " + DOC_FACT_SQL).fetchall()
+            self.conn.commit()
+        hits = [int(r[0]) for r in rows if memory_gate.fingerprint(r[1]) == fp]
+        retired = []
+        for mid in hits:
+            if self.invalidate(mid, force=True):
+                retired.append(mid)
+        return {"fingerprint": fp, "recorded": recorded, "retired": retired}
+
     def forget(self, memory_id: int, reason: str = "") -> bool:
         """The honest forget (audit 09 finding 2, Grok Q2 split, 2026-10-18): op=forget used
         to hard-DELETE - explicit on the surface, but it left no record of WHAT was removed.

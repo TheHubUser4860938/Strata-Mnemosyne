@@ -11407,6 +11407,18 @@ def make_handler(svc: Service):
                     # today's shape; {"op":"carts","full":false} asks for the thin rows the card reads.
                     r = {"carts": svc.carts.carts(str(req.get("name") or ""),
                                                   full=req.get("full") is not False)}
+            elif op == "do_not_record":
+                # everos-port 0.5: the user's veto. {"text"} or {"id"} -> stores only the
+                # normalized-text sha256 in do_not_record and retires any matching active fact;
+                # remember / memory_remember / propose / promote refuse the same fingerprint.
+                text = req.get("text")
+                if text is None and req.get("id") is not None:
+                    with svc.memory.lock:
+                        row = svc.memory.conn.execute(
+                            "select text from memories where id = %s", (int(req["id"]),)).fetchone()
+                        svc.memory.conn.commit()
+                    text = row[0] if row else ""
+                r = {"do_not_record": svc.memory.do_not_record(str(text or ""))}
             elif op == "propose":
                 # everos-port 0.4: unreviewed writes wait in `proposals`, never in memories/search.
                 # {"kind"?: "fact"|"case"|"skill"|"profile", "scope"?, "payload": {...} (or flat
@@ -11425,13 +11437,19 @@ def make_handler(svc: Service):
                 conf = req.get("confidence")
                 if conf is None and isinstance(payload, dict):
                     conf = payload.get("confidence")
-                with svc.memory.lock:
-                    got = memory_proposals.propose(
-                        svc.memory.conn, str(req.get("kind") or "fact"),
-                        str(req.get("scope") or "default"), payload, evidence,
-                        confidence=0.5 if conf is None else float(conf),
-                        note=str(req.get("note") or ""))
-                r = {"proposal": got}
+                dtext = str(payload.get("text") or "") if isinstance(payload, dict) else ""
+                if dtext.strip() and svc.memory.is_do_not_record(dtext):
+                    # the do-not-record veto: never queued, never re-proposed
+                    r = {"proposal": {"id": None, "deduped": False, "status": "skipped",
+                                      "reason": "do_not_record"}}
+                else:
+                    with svc.memory.lock:
+                        got = memory_proposals.propose(
+                            svc.memory.conn, str(req.get("kind") or "fact"),
+                            str(req.get("scope") or "default"), payload, evidence,
+                            confidence=0.5 if conf is None else float(conf),
+                            note=str(req.get("note") or ""))
+                    r = {"proposal": got}
             elif op == "proposals":
                 # read the quarantine queue: {"status"?: "proposed"|"approved"|"rejected"|
                 # "expired"|"all", "kind"?, "scope"?, "limit"?, "offset"?} -> {"proposals": [...],
@@ -11463,6 +11481,8 @@ def make_handler(svc: Service):
                         text = " ".join(str(payload.get("text") or "").split())
                         if not text:
                             raise ValueError("proposal payload has no text")
+                        if svc.memory.is_do_not_record(text):
+                            raise ValueError("this text is on the user's do-not-record list")
                         if memory_api.memory_gate.is_task_state(text):
                             raise ValueError("task/session state cannot be promoted")
                         prov = dict(payload.get("provenance") or {})
@@ -11505,7 +11525,7 @@ def make_handler(svc: Service):
                 raise ValueError('op: one of "remember", "forget", "purge", "invalidate", "correct", '
                                  '"classify", "pin", "link", "curate", "search", "turn", "turns", "cartridge", '
                                  '"docs", "mint", "remint", "retire", "carts", "graph", "propose", '
-                                 '"proposals", "promote", "reject"')
+                                 '"proposals", "promote", "reject", "do_not_record"')
             # EVERY op answers under its own key AND under `result` (audit 2026-11-07): the docs
             # verbs reply {"ok":true,"docs":{...}} while tools/m4_reshelve.py reads
             # out["result"]["docs"], and the two have been quietly out of step since the wire verb

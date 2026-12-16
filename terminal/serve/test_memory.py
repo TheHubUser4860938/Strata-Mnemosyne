@@ -19,7 +19,8 @@ from pathlib import Path
 
 from serve.frontend import ChatTemplate
 from serve.memory import (MemoryService as _BaseMemoryService, norm_text, request_state,
-                          time_bound, tool_result, glossary_map, shelf_vote, LINKS_PER_ROW)
+                          time_bound, tool_result, tool_remember, glossary_map, shelf_vote,
+                          LINKS_PER_ROW)
 from serve.server import (ByteTokenizer, Cartridges, CartMinter, MockEngine, Service, serve, stand_on,
                           curate_argv, curate_lock)
 
@@ -1555,6 +1556,30 @@ class ProposalQuarantine(unittest.TestCase):
         st, body = self.post(op="promote", id=pid_ok)
         self.assertEqual(st, 200, body)
         self.assertEqual(body["proposal"]["status"], "approved")
+
+    def test_do_not_record_vetoes_every_write_and_retires_the_row(self):
+        text = "The secret codename is blue-orchid"
+        st, body = self.post(op="remember", text=text, scope="fw", **{"class": "USR"})
+        self.assertEqual(st, 200, body)
+        mid = body["id"]
+        st, body = self.post(op="do_not_record", text="the secret codename is blue-orchid!")
+        self.assertEqual(st, 200, body)
+        d = body["do_not_record"]
+        self.assertTrue(d["recorded"])
+        self.assertIn(mid, d["retired"], "a matching active row is retired, never surfaced again")
+        st, body = self.post(op="remember", text=text, scope="fw")
+        self.assertEqual(st, 400, body)
+        st, body = self.post(op="propose", kind="fact", scope="fw",
+                             payload={"text": text, "class": "USR"})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["proposal"]["status"], "skipped")
+        self.assertEqual(body["proposal"]["reason"], "do_not_record")
+        st, body = self.post(op="proposals", status="proposed")
+        self.assertEqual(body["proposals"], [], "a vetoed fact is never queued")
+        out = tool_remember(self.svc.memory, {"text": text, "class": "USR"}, "fw",
+                            {"scope": "fw", "user": "x", "user_all": "x"})
+        self.assertFalse(out["ok"])
+        self.assertIn("do-not-record", out["text"])
 
     def test_reject_missing_and_menu(self):
         st, body = self.post(op="propose", scope="fw",

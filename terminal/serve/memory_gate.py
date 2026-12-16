@@ -10,6 +10,7 @@ v1.8.0). This file is a Strata-native reimplementation of the policy, not a code
 """
 from __future__ import annotations
 
+import hashlib
 import re
 
 # The only shelves the model's memory_remember tool may write. Everything else (DOC, MEM,
@@ -48,19 +49,18 @@ WORK_STATE = re.compile(_WS_COUNTER.pattern + "|" + _WS_NARRATE.pattern, re.I)  
 # X" task asks, and today/this-run narration. Conservative on purpose - a standing rule
 # ("the user requires...", "prefers...", a dated decision) must pass.
 _TASK_ONLY = re.compile(
-    r"\b(this|the current|current|our)\s+(session|conversation|turn|task|ticket|run|batch|request|sweep)\b"
+    r"\b(this|the current|current|our)\s+(session|task|ticket|batch|sweep)\b"
     r"|\b(session state|task[- ]progress|task[- ]state|work in progress|wip|in progress|todo|to-do|to do list)\b"
     r"|\bnext steps?\b|\bremaining (work|items|tasks)\b|\bleft to do\b"
-    r"|\bthe user (asked|requested|instructed|told) (me|us|the assistant|to)\b"
+    r"|\bthe user (asked|requested) (me|us|the assistant) to\b|\bthe user requested to\b"
     r"|\btoday (we|i|the assistant)\b"
     r"|\b(we|i)\s+(just\s+)?(ran|tested|fixed|patched|shipped|verified|checked|rebuilt|restarted)\b"
     r"|\b(just|currently|now)\s+(running|testing|building|working on|debugging|fixing|checking)\b"
     r"|\b(plan|plans|planning)\s+to\s+(implement|build|fix|add|write|refactor|test|ship|migrate|change)\b"
     r"|\b(about to|going to|will)\s+(implement|build|fix|add|write|refactor|test|ship|migrate)\b"
-    r"|\b(tests?|suite|bench(?:mark)?|panel|gate)\b[^.]{0,30}\b(pass(?:es|ed)?|fail(?:s|ed)?|green|red|ran|running|complete)\b"
+    r"|\b(tests?|suite)\b[^.]{0,30}\b(pass(?:es|ed)?|fail(?:s|ed)?|green|red|ran|running|complete)\b"
     r"|\b\d+\s*(?:/|of)\s*\d+\b[^.]{0,20}\b(pass|passed|complete|done)\b"
-    r"|\b(push(?:ed)?|commit(?:ted)?|merged?)\b[^.]{0,20}\b(?:to\s+)?(main|master|branch|origin)\b"
-    r"|\b(?:PR|pull request|issue)\s*#?\d+\b",
+    r"|\b(push(?:ed)?|commit(?:ted)?|merged?)\b[^.]{0,20}\b(?:to\s+)?(main|master|branch|origin)\b",
     re.I)
 
 
@@ -146,3 +146,9 @@ def quote_in(quote: str, user_text: str) -> bool:
     normalization). A paraphrase is not a quote; a short stub ("yes") is not grounding."""
     q = _norm_span(quote)
     return len(q) >= 8 and q in _norm_span(user_text)
+
+
+def fingerprint(text: str) -> str:
+    """The do-not-record identity of a fact: sha256 of the normalized text (same identity
+    norm_text uses), so a rephrase differing only in case/punctuation hits the same veto."""
+    return hashlib.sha256(_norm_span(text).encode("utf-8")).hexdigest()

@@ -121,12 +121,23 @@ _LANE_RULE = (
 _WHY_RULE = (
     "APPEND AFTER QUOTE: WHY: <what it was decided against, or why keep it>\n"
     "One clause: the cause, the measurement, or the refused alternative. Never invent one.\n")
+# DURABILITY (everos-port 0.5, 2026-12-16): the 2026-12-16 purge removed 5,040 task-progress /
+# session-state rows because the harvest stored what was true for the afternoon. The gate
+# asks the one question that separates a fact from a journal line: would a fresh session in
+# 90 days still need it? Added to the SHIPPED arm only; the control arm stays byte-identical.
+_DURABILITY_RULE = (
+    "DURABILITY: store only what a fresh session 90 days from now would still need - a preference, "
+    "rule, dated decision, durable project finding, or reusable procedure. Skip anything true only "
+    "for THIS task, session, or plan (progress, TODOs, next steps, test counts, 'now'/'currently', "
+    "'the user requested' task asks): use LANE: session if it must be kept, else omit it. Never "
+    "store what is only being discussed.\n")
 # audit 09 finding 4 (Grok Q3, 2026-10-18): ATTR/QUOTE join the SHIPPED prompt only.
 # EXTRACT_PROMPT_UNDATED stays byte-identical to the prompt every stored fact was written
 # with (sha256 pinned by tools/test_curate_grounding.py) - the control arm must not move.
 # WHY (2026-10-29) joins the same way, as its OWN constant ahead of _DATES_RULE: the control
 # arm is HEAD + TAIL, so adding a rule between the others cannot move its hash by one byte.
-EXTRACT_PROMPT = (_EXTRACT_HEAD + _ANCHOR_RULE + _ATTR_RULE + _LANE_RULE + _WHY_RULE + _DATES_RULE
+EXTRACT_PROMPT = (_EXTRACT_HEAD + _ANCHOR_RULE + _ATTR_RULE + _LANE_RULE + _WHY_RULE
+                  + _DURABILITY_RULE + _DATES_RULE
                   + _EXTRACT_TAIL)                    # the shipped shape
 # ANCHOR WAS DEAD (2026-11-22, found on the optimization pass): the constant existed since
 # 2026-11-16 and joined nothing - measured, the shipped prompt was 2,824 chars and carried no
@@ -878,7 +889,7 @@ def clerk_class_batch(facts: list[str], ask, budget_per: int = 16, floor: int = 
     return out
 
 
-def fact_class(fact: str, scope: str, lane: str = "fact") -> str:
+def fact_class(fact: str, scope: str, lane: str = "fact", attr: str = "") -> str:
     """The shelf mark for a stored fact (PHASE 4.5). Order is deliberate:
     0. the LANES (2026-10-23, item 4) shelf first when they fire: a taboo is a RULE, so it
        shelves as one (USR/TABOO personal, OPS/TABOO when the constraint governs operations);
@@ -900,22 +911,37 @@ def fact_class(fact: str, scope: str, lane: str = "fact") -> str:
         return "OPS/STATE"
     toks = set(_norm(fact).split())
     scores = {cls: len(toks & set(words)) for cls, words in CLASS_MAP.items()}
+    # THE ATTR SUBCLASS (everos-port 0.5, 2026-12-16): a personal claim is shelved by WHOSE
+    # words ground it. ATTR: attributed never lands on plain USR (the third-party family/religion
+    # row that was laundered into USR), and observed carries USR/OBS; a user-stated fact keeps
+    # its USR/PREF / USR subclasses. Non-USR shelves (DEC, TECH, ...) are not touched.
+    a = str(attr or "").strip().lower()
+    base = ""
     if "user" in toks and any(v in toks for v in PREF_V):
-        return "USR/PREF"
-    if scores["DEC"] >= 1 and scores["DEC"] >= max(scores.values()):
-        return "DEC"
-    ranked = sorted(scores.values(), reverse=True)
-    if ranked[0] >= 2 and ranked[0] - ranked[1] >= 2:
-        top = max(scores, key=scores.get)
-        if top == "FIC":
-            cut = next((FIC_CUTTERS[t] for t in toks if t in FIC_CUTTERS), None)
-            return f"FIC/{cut}" if cut else "FIC"
-        return top
-    # NO keywords, no shelf - even for user scope. "The user's dev server was rebooted" is about
-    # infrastructure, not the person; wild (unclassified) rides every UNFILTERED request, which is
-    # the safe home for an uncertain fact. The USR lane fills on personal SIGNAL (>= 2 tokens),
-    # not on scope and not on one stray word like "language" in a technical sentence.
-    return "USR" if scores["USR"] >= 2 else ""
+        base = "USR/PREF"
+    elif scores["DEC"] >= 1 and scores["DEC"] >= max(scores.values()):
+        base = "DEC"
+    else:
+        ranked = sorted(scores.values(), reverse=True)
+        if ranked[0] >= 2 and ranked[0] - ranked[1] >= 2:
+            top = max(scores, key=scores.get)
+            if top == "FIC":
+                cut = next((FIC_CUTTERS[t] for t in toks if t in FIC_CUTTERS), None)
+                base = f"FIC/{cut}" if cut else "FIC"
+            else:
+                base = top
+        # NO keywords, no shelf - even for user scope. "The user's dev server was rebooted" is
+        # about infrastructure, not the person; wild (unclassified) rides every UNFILTERED request,
+        # which is the safe home for an uncertain fact. The USR lane fills on personal SIGNAL
+        # (>= 2 tokens), not on scope and not on one stray word like "language" in a technical
+        # sentence.
+        elif scores["USR"] >= 2:
+            base = "USR"
+    if a == "attributed" and (base.startswith("USR") or (base == "" and scope == "user")):
+        return "USR/ATTRIB"
+    if a == "observed" and (base.startswith("USR") or (base == "" and scope == "user")):
+        return "USR/OBS"
+    return base
 
 
 # ---- the geometry bank (instrument fix 2026-11-04) -------------------------------------------
@@ -1248,7 +1274,7 @@ def main():
         plan: dict = {}
         if a.clerk_batch > 1 and ask is not None:
             need = [c for c in cands
-                    if not fact_class(c["fact"], c["scope"], c.get("lane", "fact"))]
+                    if not fact_class(c["fact"], c["scope"], c.get("lane", "fact"), c.get("attr", ""))]
             for i in range(0, len(need), a.clerk_batch):
                 grp = need[i:i + a.clerk_batch]
                 got = clerk_class_batch([c["fact"] for c in grp], ask)
@@ -1310,7 +1336,8 @@ def main():
                 # code; they were forgotten by hand the same night, source-tag verified.)
                 fields = {"text": c["fact"], "scope": c["scope"],
                           "source": f"curation-{datetime.date.today().isoformat()}",
-                          "class": fact_class(c["fact"], c["scope"], c.get("lane", "fact"))
+                          "class": fact_class(c["fact"], c["scope"], c.get("lane", "fact"),
+                                              c.get("attr", ""))
                                    # 2026-11-02: keywords first (free), then the clerk for
                                    # what they cannot name - one model call per wild fact.
                                    # 2026-11-24 (Phase 4): with --clerk-batch the queue has
