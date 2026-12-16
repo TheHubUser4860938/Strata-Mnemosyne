@@ -1496,7 +1496,8 @@ class MemoryService:
                  max_block_chars: int = 6000, recall_limit: int = 8,
                  cache_entries: int = 64, inject: bool = True, per_turn: bool = True,
                  turn_recall_limit: int = 8, turn_block_chars: int = 2000,
-                 max_memories: int = 0, dedup_recall: bool = True,
+                 max_memories: int = 0, max_facts: int = 2000, derived_share_cap: float = 0.5,
+                 dedup_recall: bool = True,
                  encrypt: bool = False, key_file: str = "", passphrase_env: str = "",
                  tool: bool = False, tool_rounds: int = 3, embedder=None, floor_cosine: float = 0.0,
                  block_position: str = "head",
@@ -1763,6 +1764,14 @@ class MemoryService:
         # or the curation loop.  stats() reports "pressure" at 80% of the cap (the MemGPT watermark idea:
         # say so before the wall, so the sweep consolidates instead of the store silently overflowing).
         self.max_memories = max(0, int(max_memories))
+        # everos-port 0.6 (2026-12-16): the fact budget. max_memories used to count EVERY active
+        # row, so on this box's 33,475 DOC chunks a cap of 2,000 fired before one fact was stored.
+        # The budget now counts FACTS only (source not like 'doc-index%'); max_facts is the new
+        # fact cap (default 2,000), max_memories kept as the legacy cap on the same fact subset
+        # (whichever armed cap is smaller wins). derived_share_cap bounds the derived (curation-%)
+        # share of that fact budget (0.5 = at most half the cap; 0 = off).
+        self.max_facts = max(0, int(max_facts))
+        self.derived_share_cap = min(1.0, max(0.0, float(derived_share_cap)))
         self.lock = threading.RLock()   # re-entrant: the write path now reads its own caches
                                         # (_vec_matrix / _dedupe_tables) from inside remember(), and
                                         # a plain Lock would deadlock the first near-dupe check.
@@ -2224,32 +2233,27 @@ class MemoryService:
                     "insert into links(a_id,b_id,kind,created_at) values(%s,%s,'about',%s)"
                     " on conflict (a_id,b_id) do nothing", (new_id, about, self._dt(now)))
             evicted: list[int] = []
-            if self.max_memories:
-                # the budget line: over cap, the worst NEVER-RECALLED rows go first (lowest confidence,
-                # then oldest) - a fact the recall has served is never deleted without a human. The row
-                # just written is exempt: an eviction that eats its own input makes the store a sieve.
-                # Audit 09 finding 1 (Grok, 2026-10-18): the going-used-to-be a DELETE, which the
-                # supersession law forbids under EITHER reading of the chain-vs-text question - a
-                # deleted row has no chain at all. Eviction now stamps the same invalid_at that
-                # invalidate() sets: the cap still holds (the count above sees active rows only),
-                # the culled text stays walkable forever, and the vector still goes with the recall
-                # (the owner's dead-weight ruling, see invalidate). With the row surviving, the
-                # ON DELETE CASCADE never fires - the explicit embeddings delete below is now
-                # load-bearing, not the SQLite-era belt it used to be.
+            cap = self._fact_cap()
+            if cap:
+                # the budget line: over the FACT cap, the worst NEVER-RECALLED facts go first
+                # (lowest confidence, then oldest) - a fact the recall has served is never deleted
+                # without a human. The row just written is exempt: an eviction that eats its own
+                # input makes the store a sieve. DOC chunks are NOT facts and are never counted or
+                # evicted here (everos-port 0.6, 2026-12-16: the old count included 33,475 doc rows).
+                # Audit 09 finding 1 (Grok, 2026-10-18): eviction stamps invalid_at (never DELETE),
+                # so the culled text stays walkable forever and the vector goes with the recall.
                 # The taboo lane's durability law (item 4, 2026-10-23): a never-recalled prohibition
-                # is NOT a stale fact - a rule you have not needed yet is a rule you have not
-                # outgrown - so taboos (provenance->>'lane' = 'taboo', the trust-axis jsonb) are
-                # LAST OUT, ordered after every ordinary zero-hits row, not exempt: the cap still
-                # holds even if the store ever becomes nothing but rules. Pre-lane rows have no
-                # lane key and evict as before; the lane marker only ever PROTECTS, never exposes.
-                n = self.conn.execute("select count(*) from memories where invalid_at is null").fetchone()[0]
-                over = n - self.max_memories
+                # is LAST OUT, ordered after ordinary zero-hits rows, not exempt.
+                n = self.conn.execute("select count(*) from memories where invalid_at is null"
+                                      " and source not like %s", ("doc-index%",)).fetchone()[0]
+                over = n - cap
                 if over > 0:
                     gone = self.conn.execute(
                         "select id from memories where hits=0 and invalid_at is null and id != %s"
-                        " and not pinned"
+                        " and not pinned and source not like %s"
                         " order by (coalesce(provenance->>'lane','') = 'taboo') asc,"
-                        " confidence asc, created_at asc limit %s", (new_id, over)).fetchall()
+                        " confidence asc, created_at asc limit %s",
+                        (new_id, "doc-index%", over)).fetchall()
                     if gone:
                         self._execmany("update memories set invalid_at=%s, updated_at=%s"
                                        " where id = %s and invalid_at is null",
@@ -2257,6 +2261,30 @@ class MemoryService:
                         self._execmany("delete from embeddings where id = %s",
                                        [(g[0],) for g in gone])
                         evicted = [g[0] for g in gone]
+                # DERIVED SHARE CAP (everos-port 0.6): a derived (curation-%) fact may fill at most
+                # derived_share_cap of the fact budget. Over that share, the worst never-recalled
+                # derived facts are retired (same invalid_at law, pinned rows refuse, the new row
+                # is exempt); stated rows are never touched by this cap.
+                if self.derived_share_cap > 0 and str(source).startswith("curation-"):
+                    allowed = int(cap * self.derived_share_cap)
+                    nd = self.conn.execute(
+                        "select count(*) from memories where invalid_at is null and source like %s",
+                        ("curation-%",)).fetchone()[0]
+                    over_d = nd - allowed
+                    if over_d > 0:
+                        gone_d = self.conn.execute(
+                            "select id from memories where hits=0 and invalid_at is null and id != %s"
+                            " and not pinned and source like %s"
+                            " order by confidence asc, created_at asc limit %s",
+                            (new_id, "curation-%", over_d)).fetchall()
+                        if gone_d:
+                            ids_d = [g[0] for g in gone_d]
+                            self._execmany("update memories set invalid_at=%s, updated_at=%s"
+                                           " where id = %s and invalid_at is null",
+                                           [(self._dt(now), self._dt(now), g) for g in ids_d])
+                            self._execmany("delete from embeddings where id = %s",
+                                           [(g,) for g in ids_d])
+                            evicted += ids_d
             self._bump()
             self.conn.commit()
             self._touched((new_id,) + ((supersede,) if supersede else ()) + tuple(evicted),
@@ -5050,6 +5078,12 @@ class MemoryService:
     # ---- stats ----------------------------------------------------------------
 
     @_heals
+    def _fact_cap(self) -> int:
+        """The effective FACT budget: the smaller armed cap of max_facts and the legacy
+        max_memories (both count non-DOC facts); 0 when neither is armed."""
+        caps = [c for c in (self.max_memories, self.max_facts) if c]
+        return min(caps) if caps else 0
+
     def stats(self) -> dict:
         with self.lock:
             memories = self.conn.execute("select count(*) from memories where invalid_at is null").fetchone()[0]
@@ -5077,6 +5111,7 @@ class MemoryService:
             pending = self.conn.execute("select count(*) from turns where processed=0").fetchone()[0]
             turns = self.conn.execute("select count(*) from turns").fetchone()[0]
             self.conn.commit()
+        cap = self._fact_cap()
         out = {"version": self.version(), "memories": memories,
                 "facts": memories - doc_chunks, "doc_chunks": doc_chunks,
                 "trust_tier": {"weight": self.derived_weight, "derived_rows": derived_rows},
@@ -5087,7 +5122,9 @@ class MemoryService:
                 "turn_recall_agg": self.turn_recall_agg,
                 "by_scope": by_scope, "by_class": by_class,
                 "turns": turns, "turns_pending": pending, "inject": self.inject,
-                "max_memories": self.max_memories, "invalid": invalid,
+                "max_memories": self.max_memories, "max_facts": self.max_facts,
+                "fact_cap": cap, "derived_share_cap": self.derived_share_cap,
+                "invalid": invalid,
                 "dedup_recall": self.dedup_recall,
                 "at_rest": ("off" if not self.encrypt else {
                     "mode": "pgdata-0700 + key-file" + ("+passphrase-env" if self.passphrase_env else ""),
@@ -5102,7 +5139,7 @@ class MemoryService:
                     "backups": "encrypted pg_dump - tools/m6_backup.py (round trip verified "
                                "2026-10-16: live-store backup 1.7 s, restore byte-verified by "
                                "identical lexical rankings)"}),
-                "pressure": bool(self.max_memories) and memories >= 0.8 * self.max_memories,
+                "pressure": bool(cap) and (memories - doc_chunks) >= 0.8 * cap,
                 # THE CAP CAN MISS (review 2026-10-24): eviction only dares touch never-recalled rows, so
                 # once every row has been served the store sits OVER an armed cap with nothing left to
                 # evict - quietly, unless something reports the distance. This box runs max_memories=0
@@ -5110,7 +5147,7 @@ class MemoryService:
                 # budget, is the only thing still shrinking the store. The hits ledger guarding that pool
                 # was fixed the same review: it counted candidates, not serves, and filled faster than
                 # the law assumed (see _router_search).
-                "over_cap": max(0, memories - self.max_memories) if self.max_memories else 0,
+                "over_cap": max(0, (memories - doc_chunks) - cap) if cap else 0,
                 "recall_limit": self.recall_limit, "max_block_chars": self.max_block_chars,
                 "per_turn": self.per_turn, "turn_recall_limit": self.turn_recall_limit,
                 "turn_block_chars": self.turn_block_chars,
@@ -5723,6 +5760,8 @@ def service_from_config(directory: str, mcfg: dict, *, pg_uri: str | None = None
         turn_recall_limit=num("turn_recall_limit", 8),
         turn_block_chars=num("turn_block_chars", 2000),
         max_memories=num("max_memories", 0),
+        max_facts=num("max_facts", 2000),                    # everos-port 0.6: facts only, not DOC
+        derived_share_cap=num("derived_share_cap", 0.5, float),
         dedup_recall=flag("dedup_recall", True),
         encrypt=mcfg.get("encrypt") not in (None, False, 0, "", "off"),
         key_file=str(mcfg.get("key_file") or ""),

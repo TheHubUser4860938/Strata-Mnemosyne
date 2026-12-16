@@ -1597,6 +1597,89 @@ class ProposalQuarantine(unittest.TestCase):
         self.assertIn("proposals", body["error"]["message"])
 
 
+class FactBudget(unittest.TestCase):
+    """everos-port 0.6 (2026-12-16): the fact budget counts FACTS (non-DOC), has its own
+    max_facts knob (default 2,000), and derived_share_cap bounds the curation-% share of it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_defaults_and_stats_expose_the_fact_budget(self):
+        m = MemoryService(os.path.join(self.tmp.name, "a"))
+        try:
+            self.assertEqual(m.max_facts, 2000)
+            self.assertEqual(m.derived_share_cap, 0.5)
+            st = m.stats()
+            self.assertEqual(st["max_facts"], 2000)
+            self.assertEqual(st["fact_cap"], 2000)
+            self.assertEqual(st["derived_share_cap"], 0.5)
+        finally:
+            m.close()
+
+    def test_pressure_and_eviction_count_facts_not_doc_chunks(self):
+        m = MemoryService(os.path.join(self.tmp.name, "b"), max_facts=2)
+        try:
+            for i in range(3):
+                m.remember(f"doc passage {i}", scope="doc", source="doc-index-test",
+                           guard=False, exact=False)
+            m.remember("fact one", scope="fw")
+            st = m.stats()
+            self.assertEqual(st["doc_chunks"], 3)
+            self.assertEqual(st["facts"], 1)
+            self.assertFalse(st["pressure"], "doc chunks do not count toward max_facts")
+            self.assertEqual(st["over_cap"], 0)
+            m.remember("fact two", scope="fw")
+            self.assertTrue(m.stats()["pressure"], "2/2 facts >= 80% of the fact cap")
+            r3 = m.remember("fact three", scope="fw")
+            self.assertIn("evicted", r3)
+            self.assertEqual(m.stats()["facts"], 2)
+            self.assertEqual(m.stats()["doc_chunks"], 3,
+                             "DOC rows are never evicted by the fact budget")
+        finally:
+            m.close()
+
+    def test_derived_share_cap_bounds_curation_rows(self):
+        m = MemoryService(os.path.join(self.tmp.name, "c"), max_facts=4, derived_share_cap=0.5)
+        try:
+            for i in range(2):
+                m.remember(f"stated fact {i}", scope="fw", confidence=0.9)
+            d1 = m.remember("curation fact one", scope="fw", source="curation-2026-12-16",
+                            confidence=0.9)
+            d2 = m.remember("curation fact two", scope="fw", source="curation-2026-12-16",
+                            confidence=0.6)
+            self.assertNotIn("evicted", d1)
+            self.assertNotIn("evicted", d2, "2 of 4 is exactly the 0.5 share")
+            self.assertEqual(m.stats()["trust_tier"]["derived_rows"], 2)
+            d3 = m.remember("curation fact three", scope="fw", source="curation-2026-12-16",
+                            confidence=0.95)
+            self.assertIn("evicted", d3)
+            self.assertEqual(d3["evicted"], [d2["id"]],
+                             "the lowest-confidence derived row goes first, stated rows untouched")
+            self.assertEqual(m.stats()["trust_tier"]["derived_rows"], 2)
+            ids = {x["id"] for x in m.list_memories(limit=50)}
+            self.assertIn(d1["id"], ids)
+        finally:
+            m.close()
+
+    def test_max_memories_remains_an_armed_fact_cap(self):
+        m = MemoryService(os.path.join(self.tmp.name, "d"), max_memories=3, max_facts=2000)
+        try:
+            self.assertEqual(m._fact_cap(), 3, "whichever armed cap is smaller wins")
+            for i in range(3):
+                m.remember(f"doc chunk {i}", scope="doc", source="doc-index-x",
+                           guard=False, exact=False)
+            self.assertFalse(m.stats()["pressure"], "3 doc chunks do not fill a fact cap of 3")
+            m.remember("fact a", scope="fw")
+            m.remember("fact b", scope="fw")
+            m.remember("fact c", scope="fw")
+            self.assertTrue(m.stats()["pressure"])
+        finally:
+            m.close()
+
+
 class Cartridge(unittest.TestCase):
     """M3b tier-2 standing cartridge (2026-10-12): the standing shelves ride every prompt as its
     FIRST system bytes, and their K/V comes back from the engine session file instead of being

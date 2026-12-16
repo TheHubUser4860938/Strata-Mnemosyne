@@ -41,10 +41,12 @@ curl -sf --max-time 10 "$URL/memory" >/dev/null 2>&1 || {
     echo "$(date '+%F %T') tidy skipped: server down at $URL"; exit 0; }
 
 echo "===== $(date '+%F %T') tidy start"
+STORE_DIR=${STRATA_STORE_DIR:-/tank/store/memory-eval}
 flock -n -E 9 tools/state/tidy.lock bash -c "
   $PY tools/m4_shelves.py --min 5 &&
   $PY tools/m4_reshelve.py --class WILD --apply &&
-  $PY tools/m4_shelftidy.py --tops --roll --apply
+  $PY tools/m4_shelftidy.py --tops --roll --apply &&
+  $PY tools/m4_invalid_tidy.py --dir '$STORE_DIR' --apply --days 30
 " >> "$LOG" 2>&1
 rc=$?
 case "$rc" in

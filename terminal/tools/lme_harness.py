@@ -502,9 +502,11 @@ def main(argv=None) -> int:
         q["answer"] = str(q["answer"])
     st = get(a.url, "/memory", {"limit": 1}).get("stats", {})
     cap = st.get("max_memories") or 0
-    if cap:
-        print(f"[lme] store cap {cap} (rows {st.get('memories')}): a full run wants max_memories 0 "
-              "on a dedicated venue store - the oracle set alone is ~6k rows", file=sys.stderr)
+    facts_cap = st.get("max_facts") or 0
+    if cap or facts_cap:
+        print(f"[lme] store caps max_memories={cap} max_facts={facts_cap} (facts {st.get('facts')}): "
+              "a full run wants both 0 on a dedicated venue store - the oracle set alone is ~6k facts",
+              file=sys.stderr)
     got = run(a.url, data, a.out, a.repeats, a.recall_k, {t.strip() for t in a.types.split(",")
             if t.strip()}, a.skip_ingest, not a.no_judge, a.muted_control, a.limit, a.style, a.map_path,
                    no_embedder=a.no_embedder, browse=a.browse, per_type=a.per_type)
