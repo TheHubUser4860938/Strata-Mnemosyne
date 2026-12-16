@@ -8399,7 +8399,7 @@ def _debug_req(api, req, messages, tools, max_new, thinking, prompt_tokens):
 
 # ------------------------------------------------------------------------------------------------ MCP tool loop
 def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new, max_req, sampling, cancel,
-                 mcp_names, memory_name=None, memory_ctx=None, reason_name=None):
+                 mcp_names, memory_tools=None, memory_ctx=None, reason_name=None):
     """Service.run with the MCP tools executed here: the model writes a call to an MCP tool, the server runs it, adds
     the call and its result to the conversation and lets the model continue - up to `max_rounds` times (0: no
     round limit at all; the rounds end when the model stops writing calls, when the context fills or on cancel).
@@ -8411,16 +8411,19 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
     turn as always (the client answers it).  MCP calls written in the same answer are then not run (their results
     could not reach the model before the client's).
 
-    `memory_name`/`memory_ctx` (C, agentic recall 2026-10-12): when set, the memory_search tool is served HERE too -
-    the same loop, the same client-visible trace, but the executor is the local store (no hub, no thread: an FTS
-    search is milliseconds).  `hub` may be None when only the memory tool runs.
+    `memory_tools`/`memory_ctx` (C, agentic recall 2026-10-12; everos-port 0.2 widened one name to a set): the set of
+    local memory tool names this request offered - memory_search is served HERE (tool_result) and memory_remember
+    too (tool_remember: the server-side write gate) - the same loop, the same client-visible trace, but the executor
+    is the local store (no hub, no thread: an FTS search is milliseconds, a write is one row).  `hub` may be None
+    when only a memory tool runs.
 
     `reason_name` (v1.5, 2026-10-17): the same local-executor deal for the reason_mode tool - the model steers its
     own mode, the answer pins to `messages`' conversation (the loop holds the conversation, so the HTTP door's
     "last" race does not exist here).  Both local tools can ride one loop at once."""
+    memory_tools = set(memory_tools or ())
     max_rounds = int(hub.settings["max_rounds"]) if hub is not None else 3
-    if memory_name:
-        mcp_names = set(mcp_names) | {memory_name}
+    if memory_tools:
+        mcp_names = set(mcp_names) | memory_tools
         # the memory tool's own per-request budget (config memory.tool_rounds, 2026-10-17): the
         # loop's cap is the WIDEST family it serves, so an MCP hub's number never throttles the
         # local search tool below its own, and 0 (unlimited) lets the model browse its store at
@@ -8463,15 +8466,22 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
         rounds += 1
         results = []
         for c in calls:
-            if memory_name and c.name == memory_name:
+            if c.name in memory_tools:
                 # the local store answers in milliseconds: no worker thread, no heartbeats - the same
                 # events in the same order, so the client's trace and the loop below never fork
+                is_remember = c.name == memory_api.MEMORY_REMEMBER_TOOL["name"]
                 yield "mcp", {"event": "call", "id": c.id, "name": c.name, "server": "memory",
-                              "tool": "search", "arguments": c.arguments, "round": rounds}
-                r = memory_api.tool_result(svc.memory, c.arguments,
-                                           (memory_ctx or {}).get("scope") or "default",
-                                           (memory_ctx or {}).get("classes"),
-                                           semantic=(memory_ctx or {}).get("semantic", True))
+                              "tool": "remember" if is_remember else "search",
+                              "arguments": c.arguments, "round": rounds}
+                if is_remember:
+                    r = memory_api.tool_remember(svc.memory, c.arguments,
+                                                 (memory_ctx or {}).get("scope") or "default",
+                                                 memory_ctx or {})
+                else:
+                    r = memory_api.tool_result(svc.memory, c.arguments,
+                                               (memory_ctx or {}).get("scope") or "default",
+                                               (memory_ctx or {}).get("classes"),
+                                               semantic=(memory_ctx or {}).get("semantic", True))
                 print(f"[strata] tool {c.name}: {'ok' if r['ok'] else 'error'}, {r['chars']:,} characters in "
                       f"{r['ms']} ms", flush=True)
                 results.append(r["text"])
@@ -11773,13 +11783,14 @@ def make_handler(svc: Service):
             # memory-core C (agentic recall, 2026-10-12): memory_search as a tool the MODEL calls and the SERVER
             # runs - config "tool": true for every conversation, or the X-Strata-Memory-Tool header for this one.
             # Off (the default): no tool joins the list, run stays None unless MCP runs, the prompt bytes as before.
-            memory_name = None
+            memory_tools = set()
             if svc.memory is not None and mem_ctx is not None and not no_tools and (
                     svc.memory.tool or (self.headers.get("X-Strata-Memory-Tool") or "").strip().lower()
                     in ("1", "on", "true")):
-                if "memory_search" not in own:                    # the request's own tool wins the name (MCP rule)
-                    tools = (tools or []) + [memory_api.MEMORY_TOOL]
-                    memory_name = "memory_search"
+                for tool in (memory_api.MEMORY_TOOL, memory_api.MEMORY_REMEMBER_TOOL):
+                    if tool["name"] not in own:                   # the request's own tool wins the name (MCP rule)
+                        tools = (tools or []) + [tool]
+                        memory_tools.add(tool["name"])
             # the fork's reason modes v1.5 (2026-10-17): reason_mode as a tool the MODEL calls and the SERVER
             # runs - offered only when the config's "reason_modes" switch is on and the template answers to
             # modes (both halves, always).  Off (the default): no tool joins the list, the prompt bytes as before.
@@ -11819,8 +11830,8 @@ def make_handler(svc: Service):
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             run = run_with_mcp(svc, svc.mcp, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
                                {t["name"] for t in extra} if use_mcp else set(),
-                               memory_name=memory_name, memory_ctx=mem_ctx, reason_name=reason_name) \
-                if (use_mcp or memory_name or reason_name) else None
+                               memory_tools=memory_tools, memory_ctx=mem_ctx, reason_name=reason_name) \
+                if (use_mcp or memory_tools or reason_name) else None
             chunks = openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run, force=force)
             if mem_ctx is not None:                       # memory-core: journal this exchange when it completes
                 chunks = memory_api.journal_chunks(chunks, svc.memory, mem_ctx)
@@ -11932,11 +11943,12 @@ def make_handler(svc: Service):
             # render in _responses_prepare (mem_ctx says so), and the loop feeds results back internally.
             run = None
             mem_tool = mem_ctx is not None and bool(mem_ctx.get("memory_tool"))
-            if mem_tool or reason_name:                          # either local tool, either alone, both together
+            memory_tools = set(mem_ctx.get("memory_tools") or ()) if mem_tool else set()
+            if memory_tools or reason_name:                      # either local tool, either alone, both together
                 run = run_with_mcp(svc, None, messages, tools, kw, ids, thinking, max_new,
                                    int(req.get("max_output_tokens") or 0), req, cancel, set(),
-                                   memory_name="memory_search" if mem_tool else None,
-                                   memory_ctx=mem_ctx if mem_tool else None, reason_name=reason_name)
+                                   memory_tools=memory_tools,
+                                   memory_ctx=mem_ctx if memory_tools else None, reason_name=reason_name)
 
             def check(text, finish):
                 return validated_json(text, validator, finish)
@@ -12098,9 +12110,15 @@ def make_handler(svc: Service):
             if svc.memory is not None and mem_ctx is not None and req.get("tool_choice") != "none" and (
                     svc.memory.tool or (self.headers.get("X-Strata-Memory-Tool") or "").strip().lower()
                     in ("1", "on", "true")):
-                if "memory_search" not in {t.get("name") for t in tools or [] if isinstance(t, dict)}:
-                    tools = (tools or []) + [memory_api.MEMORY_TOOL]
+                names = {t.get("name") for t in tools or [] if isinstance(t, dict)}
+                added = []
+                for tool in (memory_api.MEMORY_TOOL, memory_api.MEMORY_REMEMBER_TOOL):
+                    if tool["name"] not in names:
+                        tools = (tools or []) + [tool]
+                        added.append(tool["name"])
+                if added:
                     mem_ctx["memory_tool"] = True
+                    mem_ctx["memory_tools"] = added
             # reason modes v1.5 parity (2026-10-17): Codex gets the self-steering tool too, and INDEPENDENT
             # of mem_ctx - the memory store may be off on this box while the modes are on (or the reverse);
             # the flag rides the return tuple beside mem_ctx, which is exactly how memory_tool travels.
@@ -12246,13 +12264,15 @@ def make_handler(svc: Service):
             # memory-core C parity (2026-10-13): the browse tool rides this dialect too - same gate, same
             # server-side loop, and the internal rounds never reach the client (anthropic_events skips them).
             # Tools here are already in the template's flat form, which is exactly what MEMORY_TOOL carries.
-            memory_name = None
+            memory_tools = set()
             if svc.memory is not None and mem_ctx is not None and not no_tools and (
                     svc.memory.tool or (self.headers.get("X-Strata-Memory-Tool") or "").strip().lower()
                     in ("1", "on", "true")):
-                if "memory_search" not in {t.get("name") for t in tools or [] if isinstance(t, dict)}:
-                    tools = (tools or []) + [memory_api.MEMORY_TOOL]
-                    memory_name = "memory_search"
+                names = {t.get("name") for t in tools or [] if isinstance(t, dict)}
+                for tool in (memory_api.MEMORY_TOOL, memory_api.MEMORY_REMEMBER_TOOL):
+                    if tool["name"] not in names:
+                        tools = (tools or []) + [tool]
+                        memory_tools.add(tool["name"])
             # reason modes v1.5 parity (2026-10-17): Claude Code and every Anthropic-shape client gets the
             # self-steering tool too - tools here are already flat, which is what REASON_TOOL carries.
             reason_name = None
@@ -12288,8 +12308,8 @@ def make_handler(svc: Service):
                     raise ValueError(e.anthropic_text()) from None
             _debug_req("anthropic", req, messages, tools, max_new, thinking, len(ids))
             run = run_with_mcp(svc, None, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
-                               set(), memory_name=memory_name, memory_ctx=mem_ctx, reason_name=reason_name) \
-                if (memory_name or reason_name) else None
+                               set(), memory_tools=memory_tools, memory_ctx=mem_ctx, reason_name=reason_name) \
+                if (memory_tools or reason_name) else None
             events = anthropic_events(svc, req, ids, thinking, callable_tools, max_new, cancel, force=force,
                                       run=run, deferred=deferred)
             events = self._capture(events, "anthropic")

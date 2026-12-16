@@ -1204,6 +1204,245 @@ class MemoryToolRounds(unittest.TestCase):
                     m.close()
 
 
+class MemoryRememberTool(unittest.TestCase):
+    """memory_remember (everos-port Phase 0.2, 2026-12-16): the model's explicit write tool.
+    The scripted engine writes one memory_remember call and then the answer; every promise the
+    tool description makes is enforced SERVER-SIDE, so each test asserts the store row (or its
+    absence) and the client-visible trace, never the model's intent."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tok = ByteTokenizer()
+        self.svc = None
+        self.httpd = None
+
+    def _teardown(self):
+        if self.httpd is not None:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+            self.httpd = None
+        if self.svc is not None:
+            if self.svc.memory is not None:
+                self.svc.memory.close()
+            self.svc = None
+
+    def tearDown(self):
+        self._teardown()
+        self.tmp.cleanup()
+
+    def boot(self, *scripts):
+        self._teardown()
+        self.engine = MockEngine(self.tok, list(scripts) + ["the mock answer after tool"],
+                                 max_context=131072)
+        self.svc = Service(self.engine, self.tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        self.svc.memory = MemoryService(self.tmp.name, tool=True)
+        self.httpd = serve(self.svc, port=0)
+        self.port = self.httpd.server_address[1]
+
+    @staticmethod
+    def call(text, **params):
+        """One template tool call; `class` rides as **{'class': ...} (a Python keyword)."""
+        p = {"text": text, **params}
+        parts = []
+        for k, v in p.items():
+            val = json.dumps(list(v)) if isinstance(v, (list, tuple)) else str(v)
+            parts.append(f"<parameter={k}>\n{val}\n</parameter>")
+        return ("<tool_call>\n<function=memory_remember>\n" + "\n".join(parts)
+                + "\n</function>\n</tool_call>")
+
+    def http(self, verb, path, body=None, headers=()):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        hdrs = {"Content-Type": "application/json"}
+        hdrs.update({k: v for k, v in headers})
+        conn.request(verb, path, json.dumps(body) if body is not None else None, hdrs)
+        r = conn.getresponse()
+        data = r.read().decode()
+        conn.close()
+        try:
+            return r.status, json.loads(data)
+        except ValueError:
+            return r.status, data
+
+    def chat(self, content, extra=None, headers=()):
+        req = {"model": "m", "max_tokens": 1024, "reasoning_effort": "off",
+               "messages": [{"role": "user", "content": content}]}
+        req.update(extra or {})
+        st, body = self.http("POST", "/v1/chat/completions", req, headers=headers)
+        self.assertEqual(st, 200, body)
+        return body["choices"][0]["message"]
+
+    def results(self, trace):
+        return [e for e in (trace or []) if e.get("event") == "result"]
+
+    def rows(self, text=None):
+        with self.svc.memory.lock:
+            if text is None:
+                r = self.svc.memory.conn.execute(
+                    "select id, scope, text, source, confidence, class, provenance from memories"
+                    " where invalid_at is null order by id").fetchall()
+            else:
+                r = self.svc.memory.conn.execute(
+                    "select id, scope, text, source, confidence, class, provenance from memories"
+                    " where invalid_at is null and text=%s order by id", (text,)).fetchall()
+            self.svc.memory.conn.commit()
+        return r
+
+    def test_chat_roundtrip_stores_a_stated_row_with_provenance(self):
+        text = "The user prefers tabs over spaces in Go files"
+        self.boot(self.call(text, **{"class": "USR/PREF", "why": "standing style preference",
+                                     "evidence": [12]}))
+        msg = self.chat("please remember: I prefer tabs over spaces in Go files",
+                        headers=[("X-Strata-Memory-Scope", "fw")])
+        self.assertEqual(msg["content"], "the mock answer after tool",
+                         "round-2 answer is the reply; the tool round stays internal")
+        trace = msg.get("strata_mcp") or []
+        calls = [e for e in trace if e.get("event") == "call" and e.get("name") == "memory_remember"]
+        self.assertEqual(len(calls), 1, "the server ran memory_remember itself (trace carries the round)")
+        self.assertEqual(calls[0].get("tool"), "remember")
+        res = self.results(trace)
+        self.assertTrue(res and res[0]["ok"], res)
+        stored = json.loads(res[0]["text"])
+        self.assertTrue(stored["stored"])
+        rows = self.rows(text)
+        self.assertEqual(len(rows), 1, "exactly one row landed")
+        row = rows[0]
+        self.assertEqual(row[0], stored["id"])
+        self.assertEqual(row[1], "fw", "the conversation's scope, not the user profile by accident")
+        self.assertEqual(row[3], "stated")
+        self.assertAlmostEqual(row[4], 0.9)
+        self.assertEqual(row[5], "USR/PREF")
+        self.assertEqual(row[6].get("tool"), "memory_remember")
+        self.assertEqual(row[6].get("why"), "standing style preference")
+        self.assertEqual(row[6].get("evidence"), [12])
+        self.assertEqual(self.svc.memory.stats()["tool"]["remembers"], 1)
+
+    def test_anthropic_route_runs_the_same_loop(self):
+        text = "The user prefers Neovim as their editor"
+        self.boot(self.call(text, **{"class": "USR/PREF"}))
+        st, body = self.http("POST", "/v1/messages",
+                             {"model": "m", "max_tokens": 1024, "thinking": {"type": "disabled"},
+                              "messages": [{"role": "user",
+                                            "content": "remember that I prefer Neovim"}]},
+                             headers=[("X-Strata-Memory-Scope", "fw")])
+        self.assertEqual(st, 200, body)
+        self.assertEqual([b["text"] for b in body["content"] if b["type"] == "text"],
+                         ["the mock answer after tool"])
+        self.assertEqual(len(self.rows(text)), 1, "the Claude-route call wrote the row too")
+
+    def test_responses_route_runs_the_same_loop(self):
+        text = "The user's build machine runs Fedora"
+        self.boot(self.call(text, **{"class": "USR"}))
+        st, body = self.http("POST", "/v1/responses",
+                             {"model": "m", "max_output_tokens": 1024,
+                              "reasoning": {"effort": "off"},
+                              "input": "remember that my build machine runs Fedora"},
+                             headers=[("X-Strata-Memory-Scope", "fw")])
+        self.assertEqual(st, 200, body)
+        texts = [c["text"] for item in body["output"] if item["type"] == "message"
+                 for c in item.get("content", []) if c.get("type") == "output_text"]
+        self.assertEqual(texts, ["the mock answer after tool"])
+        self.assertFalse([i for i in body["output"] if i["type"] == "function_call"])
+        self.assertEqual(len(self.rows(text)), 1, "the Codex-route call wrote the row too")
+
+    def test_class_allowlist_rejects_doc_and_other_shelves(self):
+        self.boot(self.call("the engine stores documents as DOC rows", **{"class": "DOC"}))
+        msg = self.chat("store this")
+        res = self.results(msg.get("strata_mcp"))
+        self.assertTrue(res and not res[0]["ok"])
+        self.assertIn("class must be one of", res[0]["text"])
+        self.assertEqual(self.rows(), [], "a refused class never reaches the store")
+        self.assertEqual(self.svc.memory.stats()["tool"]["remembers"], 0)
+
+    def test_task_state_is_rejected(self):
+        self.boot(self.call("The user plans to implement the router after rebooting",
+                            **{"class": "USR"}))
+        msg = self.chat("what's next?")
+        res = self.results(msg.get("strata_mcp"))
+        self.assertTrue(res and not res[0]["ok"])
+        self.assertIn("task/session state", res[0]["text"])
+        self.assertEqual(self.rows(), [])
+
+    def test_sensitive_politics_without_quote_is_refused(self):
+        self.boot(self.call("The user is a registered Democrat", **{"class": "POL"}))
+        msg = self.chat("I prefer tabs over spaces in Go files")
+        res = self.results(msg.get("strata_mcp"))
+        self.assertTrue(res and not res[0]["ok"])
+        self.assertIn("sensitive subject (politics)", res[0]["text"])
+        self.assertIn("quote", res[0]["text"])
+        self.assertEqual(self.rows(), [])
+
+    def test_sensitive_politics_with_a_verbatim_quote_is_stored(self):
+        quote = "I voted Green in the last election"
+        text = "The user voted for the Green party in the last election"
+        self.boot(self.call(text, **{"class": "POL", "quote": quote}))
+        msg = self.chat("I voted Green in the last election, and I prefer tabs over spaces",
+                        headers=[("X-Strata-Memory-Scope", "fw")])
+        res = self.results(msg.get("strata_mcp"))
+        self.assertTrue(res and res[0]["ok"], res)
+        rows = self.rows(text)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][3], "stated")
+        self.assertEqual(rows[0][6].get("quote"), quote)
+
+    def test_a_paraphrased_quote_does_not_ground_a_sensitive_write(self):
+        self.boot(self.call("The user is Catholic",
+                            **{"class": "USR", "quote": "the user is a devout catholic"}))
+        msg = self.chat("I like tea in the morning")
+        res = self.results(msg.get("strata_mcp"))
+        self.assertTrue(res and not res[0]["ok"])
+        self.assertIn("sensitive subject (religion)", res[0]["text"])
+        self.assertEqual(self.rows(), [])
+
+    def test_duplicate_call_dedupes_to_the_same_row(self):
+        text = "The user's preferred editor is Neovim"
+        call = self.call(text, **{"class": "USR/PREF"})
+        self.boot(call, "answer one", call, "answer two")
+        m1 = self.chat("remember I prefer Neovim")
+        m2 = self.chat("remember I prefer Neovim")
+        self.assertEqual(m1["content"], "answer one")
+        self.assertEqual(m2["content"], "answer two")
+        r1 = json.loads(self.results(m1.get("strata_mcp"))[0]["text"])
+        r2 = json.loads(self.results(m2.get("strata_mcp"))[0]["text"])
+        self.assertFalse(r1["deduped"])
+        self.assertTrue(r2["deduped"])
+        self.assertEqual(r1["id"], r2["id"], "a repeated write answers the existing row")
+        self.assertEqual(len(self.rows(text)), 1, "one active row, not two")
+
+    def prompt_text(self):
+        return bytes(t for t in self.engine.last_prompt if t < 256).decode("utf-8", "replace")
+
+    def test_tool_is_absent_when_tool_choice_is_none(self):
+        call = self.call("The user prefers tabs", **{"class": "USR/PREF"})
+        # chat
+        self.boot(call)
+        msg = self.chat("remember I prefer tabs", extra={"tool_choice": "none"})
+        self.assertNotIn("strata_mcp", msg)
+        self.assertNotIn("memory_remember", self.prompt_text(),
+                         "tool_choice:none offers no memory tool to the model")
+        self.assertEqual(self.rows(), [])
+        # /v1/messages
+        self.boot(call)
+        st, body = self.http("POST", "/v1/messages",
+                             {"model": "m", "max_tokens": 1024, "thinking": {"type": "disabled"},
+                              "tool_choice": {"type": "none"},
+                              "messages": [{"role": "user", "content": "remember I prefer tabs"}]})
+        self.assertEqual(st, 200, body)
+        self.assertNotIn("memory_remember", self.prompt_text())
+        self.assertEqual(self.rows(), [])
+        # /v1/responses (the Responses route leaves declared_only off by design, so an undeclared
+        # call comes back as a function_call item for the client - what must not happen is the
+        # server OFFERING or EXECUTING the tool)
+        self.boot(call)
+        st, body = self.http("POST", "/v1/responses",
+                             {"model": "m", "max_output_tokens": 1024,
+                              "reasoning": {"effort": "off"}, "tool_choice": "none",
+                              "input": "remember I prefer tabs"})
+        self.assertEqual(st, 200, body)
+        self.assertNotIn("memory_remember", self.prompt_text(),
+                         "tool_choice:none offered no memory tool to the model")
+        self.assertEqual(self.rows(), [], "and the server did not run the undeclared call")
+
+
 class Cartridge(unittest.TestCase):
     """M3b tier-2 standing cartridge (2026-10-12): the standing shelves ride every prompt as its
     FIRST system bytes, and their K/V comes back from the engine session file instead of being

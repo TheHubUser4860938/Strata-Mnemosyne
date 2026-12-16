@@ -51,6 +51,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from serve.codegraph import CodeGraph, default_graph   # the row↔code seam (2026-11-24, the merge)
+from serve import memory_gate   # the write-policy gate for memory_remember (everos-port 0.2)
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -542,6 +543,50 @@ MEMORY_TOOL = {
 }
 }
 
+# The explicit WRITE tool (everos-port Phase 0.2, 2026-12-16): the model may remember a durable
+# fact the user stated - standing preference/rule, dated decision, or reusable procedure - so the
+# store gets an exact stated row at the moment it matters instead of only a sweep-derived guess.
+# Ported idea: EverOS's typed memory write with explicit provenance and the do-not-record law
+# (https://github.com/EverMind-AI/EverOS, Apache-2.0, @ 6ddd190). Server-side validation, never
+# the model's promise: allowlisted class, task-state reject, sensitive needs a verbatim user quote
+# (serve/memory_gate.py); source="stated", confidence=0.9, provenance {tool, why, evidence, quote}.
+MEMORY_REMEMBER_TOOL = {
+    "name": "memory_remember",
+    "description": ("Store ONE durable fact the user explicitly asks you to remember, or states as a "
+                    "standing preference, rule, dated decision, correction, or reusable procedure. "
+                    "Do NOT call this for task progress, plans, TODOs, session state, tool output, "
+                    "file paths, code details, or anything that would be stale in 90 days - the "
+                    "journal already keeps the conversation and the curation sweep proposes from it. "
+                    "When unsure, do not write. 'class' must be one of: "
+                    + ", ".join(memory_gate.REMEMBER_CLASSES) + " (USR about the user, USR/PREF a "
+                    "preference, DEC a decision, POL politics, SKILL a reusable procedure, CASE a "
+                    "worked case). Sensitive subjects (politics, religion, health, finance, family) "
+                    "require 'quote': words copied verbatim from the user's own message - without it "
+                    "the write is refused. One call = one fact, text <= "
+                    + str(memory_gate.REMEMBER_MAX_CHARS) + " characters."),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string",
+                     "description": "the fact as one self-contained sentence (<= "
+                                    + str(memory_gate.REMEMBER_MAX_CHARS) + " chars)"},
+            "class": {"type": "string", "enum": list(memory_gate.REMEMBER_CLASSES),
+                      "description": "shelf: USR, USR/PREF, DEC, POL, SKILL, or CASE"},
+            "scope": {"type": "string",
+                      "description": "optional: 'user' for a standing profile fact, or leave out "
+                                     "for this conversation's project scope"},
+            "why": {"type": "string",
+                    "description": "optional one clause: why keep it / what it was decided against"},
+            "evidence": {"type": "array", "items": {"type": "integer"},
+                         "description": "optional: turn ids that back the fact"},
+            "quote": {"type": "string",
+                      "description": "verbatim words from the user's message; required for "
+                                     "sensitive subjects"},
+        },
+        "required": ["text", "class"],
+    },
+}
+
 
 def _payload_text(mem: "MemoryService", out: dict) -> str:
     """The tool result's bytes (2026-11-24, item 2c). Measured on this store, one `memory_search`
@@ -924,6 +969,92 @@ def tool_result(mem: "MemoryService", arguments, scope: str = "default",
     mem.note_tool("searches", not facts)
     return _tool_done(t0, True, _payload_text(mem, out),
                       truncated=bool(stats.get("cap_bound")))
+
+
+def tool_remember(mem: "MemoryService", arguments, scope: str = "default",
+                  ctx: dict | None = None) -> dict:
+    """Run one memory_remember call from the model (everos-port Phase 0.2, 2026-12-16).
+
+    The model proposes, the server decides - every promise the tool description makes is enforced
+    here, in code: class allowlist (USR | USR/PREF | DEC | POL | SKILL | CASE only - a model may
+    not self-certify DOC/MEM/TECH/OPS rows), task/session-state reject (memory_gate.reject_reason),
+    sensitive subjects need a `quote` copied verbatim from the user's own words in this
+    conversation (ctx["user_all"], built by request_state), text <= 1000 chars, one fact. A
+    passing write lands as source="stated", confidence=0.9, provenance {tool, why, evidence,
+    quote}; remember()'s exact/semantic dedupe still applies, so a repeated call updates the same
+    row and answers deduped=true. Returns the tool_result shape (ok/text/chars/truncated/ms)."""
+    t0 = time.perf_counter()
+    ctx = ctx or {}
+    args = dict(arguments or {})
+
+    def fail(msg: str) -> dict:
+        return _tool_done(t0, False, json.dumps({"error": msg}, ensure_ascii=False))
+
+    text = " ".join(str(args.get("text") or "").split())
+    if not text:
+        return fail("text is empty - one durable fact sentence is required")
+    if len(text) > memory_gate.REMEMBER_MAX_CHARS:
+        return fail(f"text is {len(text)} characters (max {memory_gate.REMEMBER_MAX_CHARS}) - "
+                    "keep one fact per call")
+    try:
+        klass = class_name(args.get("class") or "")
+    except ValueError as e:
+        return fail(str(e))
+    if klass not in memory_gate.REMEMBER_CLASSES:
+        return fail("class must be one of: " + ", ".join(memory_gate.REMEMBER_CLASSES)
+                    + " - other shelves belong to the store's own tools, not memory_remember")
+    why_refused = memory_gate.reject_reason(text, klass)
+    if why_refused:
+        return fail(why_refused)
+    # scope: this conversation's project scope (ctx) or the shared 'user' profile; a model cannot
+    # drop a fact into some other project's scope.
+    cur = scope_name(ctx.get("scope") or scope, DEFAULT_PROJECT)
+    want = str(args.get("scope") or "").strip()
+    if want:
+        sc = scope_name(want, "")
+        if not sc:
+            return fail("scope must be a plain name (letters, digits, -, _, .) or 'user'")
+        if sc not in (cur, USER_SCOPE):
+            return fail(f"scope {sc!r} is not this conversation's scope ({cur!r}) or 'user'")
+    else:
+        sc = cur
+    why = str(args.get("why") or "").strip()[:300]
+    evidence = args.get("evidence")
+    ev: list[int] = []
+    if evidence is not None:
+        if isinstance(evidence, (str, bytes)) or not isinstance(evidence, (list, tuple)):
+            return fail("evidence: a list of integer turn ids")
+        for x in list(evidence)[:20]:
+            if isinstance(x, bool):
+                return fail("evidence: a list of integer turn ids")
+            try:
+                ev.append(int(x))
+            except (TypeError, ValueError):
+                return fail("evidence: a list of integer turn ids")
+    kind = memory_gate.sensitive_kind(text, klass)
+    quote = str(args.get("quote") or "").strip()[:400]
+    if kind:
+        if not quote:
+            return fail(f"sensitive subject ({kind}): include quote copied verbatim from the "
+                        "user's message")
+        said = ctx.get("user_all") or ctx.get("user") or ""
+        if not memory_gate.quote_in(quote, said):
+            return fail(f"sensitive subject ({kind}): quote must be words the user actually wrote "
+                        "in this conversation (a paraphrase is not a quote)")
+    prov = {"tool": "memory_remember", "why": why, "evidence": ev}
+    if quote:
+        prov["quote"] = quote
+    try:
+        out = mem.remember(text, scope=sc, source="stated", confidence=0.9,
+                           provenance=prov, klass=klass)
+    except ValueError as e:
+        return fail(str(e))
+    stored = {"stored": True, "id": out.get("id"), "class": klass, "scope": sc,
+              "deduped": out.get("deduped", False)}
+    if out.get("superseded"):
+        stored["superseded"] = out["superseded"]
+    mem.note_tool("remembers", False)
+    return _tool_done(t0, True, json.dumps(stored, ensure_ascii=False))
 
 
 def prepend_head(messages: list[dict], text: str) -> list[dict]:
@@ -1488,7 +1619,7 @@ class MemoryService:
         # call lands here by mode. Counters, not facts - no lock: one lost increment in a busy boot
         # is honest noise; a wrong block byte is not. See note_tool() and stats().
         self._tool = {"calls": 0, "searches": 0, "walks": 0, "maps": 0, "cites": 0, "pages": 0, "code": 0,
-                      "empty": 0}
+                      "remembers": 0, "empty": 0}
         # BLOCK FLOOR (cap-not-quota, m4_blockrule 2026-10-16): _render_block stops taking
         # candidates once the fused RRF score falls below this floor - the budget stays as the
         # hard ceiling, but a full block of weak rows no longer beats an honest short one.
@@ -5294,6 +5425,9 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
     semantic = (headers.get("X-Strata-Memory-Embedder") or "").strip().lower() not in ("off", "mute", "0")
     users = [text_of(m.get("content")) for m in messages if isinstance(m, dict) and m.get("role") == "user"]
     last_user = next((u for u in reversed(users) if u.strip()), "")
+    # what the USER actually wrote in this conversation, for the memory_remember sensitive gate:
+    # a quote must be a span of the user's own turns (everos-port 0.2, 2026-12-16).
+    user_all = "\n\n".join(u for u in users if u.strip())
     # The BROWSE SWITCH (2026-10-24, Browse Day pre-registration): X-Strata-Memory-Block: off
     # declines the injected block for THIS request only - the picker is not consulted, no bytes join
     # the prompt, no serve is credited (an honest zero, not an empty one) - while the turn still
@@ -5332,7 +5466,7 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
                 in ("1", "on", "true")) and str(req.get("tool_choice") or "").lower() != "none":
             notice = MEMORY_OFF_NOTICE
         return (prepend_head(messages, notice) if notice else messages), {
-            "scope": scope, "user": last_user, "model": req.get("model"),
+            "scope": scope, "user": last_user, "user_all": user_all, "model": req.get("model"),
             "query": last_user, "classes": classes, "hits": [],
             # the request's embedder arm, so the TOOL the model calls searches the same arm the
             # block rode (2026-11-22): an arm-C A/B muted the passive arm only, and a "lexical vs
@@ -5361,7 +5495,8 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
         # request with no user text journals an answer nobody asked for: skip it).
         if not last_user.strip():
             return messages, None
-        return messages, {"scope": scope, "user": last_user, "model": req.get("model"), "query": query,
+        return messages, {"scope": scope, "user": last_user, "user_all": user_all,
+                          "model": req.get("model"), "query": query,
                           "classes": classes, "hits": [], "semantic": semantic}
     tblock, thits = None, None
     if rust is not None:
@@ -5374,7 +5509,8 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
     if tblock is None and thits is None:
         tblock, thits = mem.turn_block_for(messages, scope, [h["id"] for h in hits], classes,
                                            semantic=semantic)
-    ctx = {"scope": scope, "user": last_user, "model": req.get("model"), "query": query,
+    ctx = {"scope": scope, "user": last_user, "user_all": user_all, "model": req.get("model"),
+           "query": query,
            "classes": classes, "hits": [h["id"] for h in hits] + [h["id"] for h in thits],
            "semantic": semantic}
     # The Qwen chat template allows ONE system message, at index 0 ("System message must be at the
