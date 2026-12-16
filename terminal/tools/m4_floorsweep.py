@@ -25,7 +25,7 @@ back the exam's own recorded answer instead of fresh recall (the smoke-two lesso
 Abstention questions have no gold; their junk rows are the whole story - a floor that empties
 their blocks is the answerability gate's shape showing up in numbers.
 
-    python3 tools/m4_floorsweep.py [--venue Strata-data/venue2] [--out Strata-data/bench/...]
+    python3 tools/m4_floorsweep.py [--venue /tank/Memory-Tests/lme/venue2] [--out /tank/Memory-Tests/lme/...]
 """
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ from _storeclone import clone_store                             # the honest liv
 from serve.memory import MemoryService, attach
 from serve.embedder import Embedder
 from strata_control.datafolder import data_dir
+from memtest_paths import LME_DATA, lme_path
 
 FLOORS = (0.15, 0.25, 0.35, 0.45)
 
@@ -52,10 +53,10 @@ def qtype(q: dict) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     _d = data_dir(ROOT)          # the one data folder law (strata_control.datafolder) - my own
-    ap.add_argument("--venue", default=str(_d / "venue2"))        # ROOT.parent guess walked into
-    ap.add_argument("--data", default=str(_d / "bench" / "longmemeval_oracle.json"))
+    ap.add_argument("--venue", default=lme_path("venue2"))        # ROOT.parent guess walked into
+    ap.add_argument("--data", default=str(LME_DATA))
     ap.add_argument("--map", dest="map_path", default="")
-    ap.add_argument("--out", default=str(_d / "bench" / "floorsweep_2026-10-24.json"))
+    ap.add_argument("--out", default=lme_path("floorsweep_2026-10-24.json"))
     ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings" / "bge-small-en-v1.5"))
     ap.add_argument("--threads", type=int, default=4)
     a = ap.parse_args()
@@ -67,7 +68,7 @@ def main() -> int:
         o = json.loads(line)
         golds[o["question_id"]] = {int(k) for k, v in o["where"].items() if v[0]}
 
-    scratch = Path("/tmp/opencode/floorsweep")
+    scratch = Path(lme_path("floorsweep"))
     shutil.rmtree(scratch, ignore_errors=True)
     clone_store(a.venue, scratch)
     con = attach(str(scratch), autocommit=True)

@@ -24,6 +24,10 @@ set -u
 cd "$(dirname "$0")/.."
 URL=${STRATA_URL:-http://127.0.0.1:8005}
 PENDING_MAX=${PENDING_MAX:-5}
+# The store 8005 and 8006 share (terminal profile memory.dir since 2026-12-15): the tools'
+# --db default is the frozen ~/Strata-data/memory-eval snapshot, which trips the guard's
+# row-count check against the live server and skips every write tick.
+STORE_DIR=${STRATA_STORE_DIR:-/tank/store/memory-eval}
 
 nums=$(curl -sf --max-time 5 "$URL/memory" 2>/dev/null | python3 -c \
   'import json,sys; s=json.load(sys.stdin)["stats"]; print(int(bool(s.get("pressure"))), s["turns_pending"])' 2>/dev/null) \
@@ -34,13 +38,13 @@ read -r pressure pending <<<"$nums"
 # SQL reads + API writes only - no engine touch, no embedder; --quiet prints only when a shelf's
 # WORDS actually moved, and "|| true" means the catalog never fails a sweep tick. Reads attach
 # the store directly, writes ride $URL - the m2 pattern, live-server caches included.
-.venv/bin/python tools/m4_catalog.py --apply --quiet --url "$URL" >> tools/state/cron.log 2>&1 || true
+.venv/bin/python tools/m4_catalog.py --apply --quiet --db "$STORE_DIR" --url "$URL" >> tools/state/cron.log 2>&1 || true
 
 # The S3 re-mint window (2026-10-25): stale carts catch up HERE, never on a request path (the
 # staleness law). The scan is one SQL attach; a remint rides the API and costs one engine seed
 # per stale cart - rare by construction (an idle ledger prints nothing). --quiet per the m4 law;
 # "|| true": the window never fails a sweep tick. Venue days freeze this timer with the sweep.
-.venv/bin/python tools/m8_remint.py --apply --quiet --url "$URL" >> tools/state/cron.log 2>&1 || true
+.venv/bin/python tools/m8_remint.py --apply --quiet --db "$STORE_DIR" --url "$URL" >> tools/state/cron.log 2>&1 || true
 
 if [ "${pressure:-0}" = "1" ] || [ "${pending:-0}" -gt "$PENDING_MAX" ]; then
     echo "$(date '+%F %T') sweep: pressure=$pressure pending=$pending"
@@ -57,6 +61,7 @@ if [ "${pressure:-0}" = "1" ] || [ "${pending:-0}" -gt "$PENDING_MAX" ]; then
     # username policy is what lands WITHOUT that guard).
     flock -n -E 9 tools/state/sweep.lock \
         .venv/bin/python tools/curate_loop.py --sweep --batches 2 --idle-window 90 --tag cron \
+        --url "$URL" \
         --clerk-batch 8 --graphify --graphify-threshold 48 --pages 6 >> tools/state/cron.log 2>&1
 # THE SHELVING QUEUE (2026-11-24, Phase 4). The clerk files every fact the keyword map cannot
 # name, and it used to cost ONE decode per fact. Measured on the label panel over 40

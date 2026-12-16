@@ -13677,7 +13677,12 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
               f"(inject {'on' if svc.memory.inject else 'off'}, recall {svc.memory.recall_limit} notes "
               f"<= {svc.memory.max_block_chars} chars; per-turn {'on ' if svc.memory.per_turn else 'off'}"
               f"{svc.memory.turn_recall_limit} notes <= {svc.memory.turn_block_chars} chars; "
-              f"budget {svc.memory.max_memories or 'unlimited'}; "
+              # everos-port 0.6: the effective cap is min(max_memories, max_facts) over the
+              # armed ones, and 0 on EITHER knob alone does not disarm the other. Printing
+              # max_memories here said "unlimited" while the default 2,000-fact cap was armed.
+              f"budget {svc.memory._fact_cap() or 'unlimited'} "
+              f"(facts; max_memories {svc.memory.max_memories or 'unlimited'}, "
+              f"max_facts {svc.memory.max_facts or 'unlimited'}); "
               f"floor cos {svc.memory.floor_cosine or 'off'}; "
               f"auto-shelve {svc.memory.auto_shelve and 'on (sub-shelves only)' or 'off'}; "
               f"block floor {svc.memory.block_min_score or 'off (quota)'}; "

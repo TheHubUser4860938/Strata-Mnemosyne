@@ -1664,6 +1664,34 @@ class FactBudget(unittest.TestCase):
         finally:
             m.close()
 
+    def test_zero_on_both_caps_means_unlimited(self):
+        """Owner, 2026-12-16: 0 means UNLIMITED on each cap; a venue store runs both 0."""
+        m = MemoryService(os.path.join(self.tmp.name, "zero"), max_memories=0, max_facts=0)
+        try:
+            self.assertEqual(m._fact_cap(), 0)
+            for i in range(6):
+                r = m.remember(f"fact {i}", scope="fw")
+                self.assertNotIn("evicted", r)
+            st = m.stats()
+            self.assertEqual(st["facts"], 6)
+            self.assertEqual(st["fact_cap"], 0)
+            self.assertFalse(st["pressure"])
+            self.assertEqual(st["over_cap"], 0)
+        finally:
+            m.close()
+
+    def test_zero_on_one_cap_does_not_disarm_the_other(self):
+        m = MemoryService(os.path.join(self.tmp.name, "onezero"), max_memories=0, max_facts=2)
+        try:
+            self.assertEqual(m._fact_cap(), 2, "0 is unlimited, not 'the smaller cap'")
+            m.remember("fact a", scope="fw")
+            m.remember("fact b", scope="fw")
+            r = m.remember("fact c", scope="fw")
+            self.assertIn("evicted", r)
+            self.assertEqual(m.stats()["facts"], 2)
+        finally:
+            m.close()
+
     def test_max_memories_remains_an_armed_fact_cap(self):
         m = MemoryService(os.path.join(self.tmp.name, "d"), max_memories=3, max_facts=2000)
         try:

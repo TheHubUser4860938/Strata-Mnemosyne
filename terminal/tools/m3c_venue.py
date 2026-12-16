@@ -7,7 +7,8 @@ restart. This script measures exactly that on a live box and nothing it does not
 Run it LAST in a window, backgrounded, with nothing else touching the port (the standing
 rule for anything timing-sensitive).
 
-Three measures, each >=3 repeats, temp 0.8, max_tokens 500, fresh conversation per ask:
+Three measures, each >=3 repeats, temp 0.8, reasoning_effort xhigh, max_tokens 65536
+(the safe cap: Qwen4 thinking is never truncated; owner 2026-12-16), fresh conversation per ask:
 
 M1  restore cost - POST /slots/0?action=restore of the cartridge file named by
     GET /memory stats; the answer carries timings.restore_ms directly (no log parsing:
@@ -46,6 +47,8 @@ from __future__ import annotations
 
 import argparse, datetime, json, re, sys, time, urllib.error, urllib.parse, urllib.request as U
 
+from lme_harness import ANSWER_MAX_TOKENS, REASONING_EFFORT   # owner 2026-12-16 protocol
+
 
 def scrub(s: str) -> str:
     return (s or "").replace("<|", "< |").replace("|>", "| >")
@@ -77,7 +80,7 @@ def ask(url: str, model: str, prompt: str, muted: bool) -> dict:
     hdrs = {"X-Strata-Memory": "off"} if muted else {}
     r = call(url, "/v1/chat/completions",
              {"model": model, "messages": [{"role": "user", "content": f"{prompt}\n\n{ANSWER_RULE}"}],
-              "max_tokens": 500, "temperature": 0.8, "reasoning_effort": "off"}, headers=hdrs)
+              "max_tokens": ANSWER_MAX_TOKENS, "temperature": 0.8, "reasoning_effort": REASONING_EFFORT}, headers=hdrs)
     t = r.get("timings") or {}
     return {"hypothesis": scrub((r["choices"][0]["message"].get("content") or "").strip()),
             "prompt_tokens": (r.get("usage") or {}).get("prompt_tokens"),
@@ -158,7 +161,7 @@ def main(argv=None) -> int:
         cont = {"model": a.model, "messages": [{"role": "user", "content": a.ask},
                                                {"role": "assistant", "content": d0["hypothesis"]},
                                                {"role": "user", "content": "Name one color. One word only."}],
-                "max_tokens": 500, "temperature": 0.8, "reasoning_effort": "off"}
+                "max_tokens": ANSWER_MAX_TOKENS, "temperature": 0.8, "reasoning_effort": REASONING_EFFORT}
         rc = call(a.url, "/v1/chat/completions", cont)
         t = rc.get("timings") or {}
         d1 = {"prompt_tokens": (rc.get("usage") or {}).get("prompt_tokens"), "cache_n": t.get("cache_n"),
@@ -176,7 +179,7 @@ def main(argv=None) -> int:
         call(a.url, "/v1/chat/completions",
              {"model": a.model, "messages": [{"role": "user",
                                               "content": "Today we only discuss photosynthesis. Reply OK."}],
-              "max_tokens": 500, "temperature": 0.8, "reasoning_effort": "off"},
+              "max_tokens": ANSWER_MAX_TOKENS, "temperature": 0.8, "reasoning_effort": REASONING_EFFORT},
              headers={"X-Strata-Memory": "off"})
         call(a.url, "/slots/0?action=save", {"filename": ctrl})
         call(a.url, "/slots/0?action=restore", {"filename": ctrl})

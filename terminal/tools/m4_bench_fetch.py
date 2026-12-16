@@ -7,7 +7,7 @@ exactly the two properties the fork's measurement law needs: DETERMINISTIC scori
 match or exec'd unit tests - no LLM judge anywhere) and published headroom on this class of model
 (nothing here is at 1.00 for frontier smalls, so saturation cannot hide a mode effect).
 
-What gets fetched into --dir (default Strata-data/bench, git-ignored and OUTSIDE /tmp - the
+What gets fetched into --dir (default /tank/Memory-Tests/bench, on the HDD array and OUTSIDE /tmp - the
 LongMemEval corpus got eaten by a /tmp cleanup once and the venue work lost a day to it):
 
   gsm_symbolic_test.jsonl  apple/GSM-Symbolic main (v1), ICLR 2025 - GSM8K problems regenerated
@@ -48,6 +48,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from strata_control.datafolder import data_dir                    # noqa: E402  the one data folder (2026-10-23)
+from memtest_paths import path as memtest_path                   # noqa: E402
 
 # task -> (HF config name, rows to keep) for the BIG-Bench Hard pulls
 BBH_TASKS = ["boolean_expressions", "multistep_arithmetic_two", "date_understanding",
@@ -99,7 +100,7 @@ def bbh_rows(task: str, n=100) -> list:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--dir", default=str(data_dir(ROOT) / "bench"))
+    ap.add_argument("--dir", default=memtest_path("bench"))
     ap.add_argument("--verify", action="store_true", help="re-hash existing files, no network")
     a = ap.parse_args()
     d = Path(a.dir)

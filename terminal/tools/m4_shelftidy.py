@@ -44,6 +44,7 @@ for _p in (str(ROOT), str(ROOT / "serve")):
         sys.path.insert(0, _p)
 
 from strata_control.datafolder import data_dir                     # noqa: E402
+from memtest_paths import path as memtest_path                   # noqa: E402
 from serve.memory import MemoryService, SHELF_BAR, class_name      # noqa: E402
 
 CANON = ("MEM", "OPS", "HW", "AI", "TECH", "DEC", "USR", "POL", "EVAL", "DOC", "STR",
@@ -131,8 +132,8 @@ def main() -> int:
         svc.close()
         return 0
 
-    out = Path(a.out or str("/tank/store/bench" /
-                            f"m4-shelftidy-{time.strftime('%Y-%m-%d')}.jsonl"))
+    out = Path(a.out or memtest_path("shelftidy",
+                                     f"m4-shelftidy-{time.strftime('%Y-%m-%d')}.jsonl"))
     out.parent.mkdir(parents=True, exist_ok=True)
     print(f"store: {sum(shelves.values()):,} classified rows on {len(shelves)} shelves; "
           f"bar {a.bar}; {'APPLY' if a.apply else 'dry run'}; log {out}")

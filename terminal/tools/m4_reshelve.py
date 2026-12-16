@@ -26,7 +26,7 @@ dirty the matrix leaves the cosine arm answering for the OLD shelf).
       [--batch 8] [--limit N] [--min-rows 2]   the menu: shelves with >= N rows
       [--url http://127.0.0.1:8005/v1/chat/completions]
       [--apply]   write the moves (classify, op=classify's own path); default is dry
-      [--out FILE] review log, JSONL (default ~/Strata-data/bench/m4-reshelve-<date>-<class>.jsonl)
+      [--out FILE] review log, JSONL (default /tank/Memory-Tests/reshelve/m4-reshelve-<date>-<class>.jsonl)
 
 Read the log before trusting a number: the clerk is a small local model, and a
 plausible shelf is not a proven one.
@@ -48,6 +48,7 @@ for _p in (str(ROOT), str(ROOT / "serve")):
         sys.path.insert(0, _p)
 
 from strata_control.datafolder import data_dir                     # noqa: E402
+from memtest_paths import path as memtest_path                   # noqa: E402
 from serve.memory import MemoryService, class_name                 # noqa: E402
 
 PROMPT = """You are a librarian filing facts onto shelves. A shelf code is a call \
@@ -204,8 +205,8 @@ def main() -> int:
     svc = MemoryService(a.dir)
     menu, known = menu_of(svc, a.min_rows)
     rows = rows_to_sort(svc, a.klass, a.limit)
-    out = Path(a.out or str(data_dir(ROOT) / "bench" /
-                            f"m4-reshelve-{time.strftime('%Y-%m-%d')}-{a.klass.lower()}.jsonl"))
+    out = Path(a.out or memtest_path("reshelve",
+                                     f"m4-reshelve-{time.strftime('%Y-%m-%d')}-{a.klass.lower()}.jsonl"))
     out.parent.mkdir(parents=True, exist_ok=True)
     print(f"menu {len(menu)} shelves | queue {len(rows)} rows | "
           f"{'APPLY' if a.apply else 'dry run'} | log {out}")

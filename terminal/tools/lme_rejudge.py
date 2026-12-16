@@ -2,7 +2,7 @@
 """Re-score a LongMemEval venue run with a DIFFERENT judge.
 
 Why this exists: the venue harness judges with the box's own served model (tools/lme_harness.py::judge
-- same weights as the model that wrote the answer, memory muted, temp 0, 10 tokens). That is a
+- same weights as the model that wrote the answer, memory muted, temp 0, xhigh, 65536-token cap). That is a
 self-answering instrument: the judge's quirks are correlated with the answerer's. The LongMemEval
 paper judges with GPT-4o and meta-evaluates the prompt against human experts at >=90% agreement,
 weakest on single-session-preference and abstention (paper Table 6, arXiv 2410.10813). An external
@@ -33,7 +33,7 @@ Notes that bite:
   the batching is not. The metrics line says "batched".
 - Abstention questions use the paper's unanswerable template, and their "answer" is the explanation -
   only the dataset carries it, so the questions come from the frozen data file, never the .jsonl.
-- A reasoning judge needs room to think: max_tokens 512, not the harness's 10, and the parse is the
+- A reasoning judge needs room to think: max_tokens 65536 (owner 2026-12-16), and the parse is the
   LAST yes/no in the text (a chain of thought can say "yes" mid-sentence). Both parses are recorded.
 - A failed call counts incorrect, as in the harness; the line says why.
 """
@@ -53,6 +53,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lme_harness import anscheck_prompt  # noqa: E402  the ONE checker prompt, shared by both arms
+from memtest_paths import LME_DATA       # noqa: E402
 
 YES_NO = re.compile(r"\b(yes|no)\b", re.I)
 # USD per million tokens, xAI docs 2026-11-08 (grok-4.7: $2 in / $6 out; the non-reasoning
@@ -225,7 +226,7 @@ def parse_reply(path: Path, n_items: int = 0) -> dict[int, bool]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--in", dest="src", required=True, help="a venue .jsonl from lme_harness")
-    ap.add_argument("--data", default=str(Path.home() / "Strata-data/bench/longmemeval_oracle.json"))
+    ap.add_argument("--data", default=str(LME_DATA))
     ap.add_argument("--field", default="hypothesis", choices=["hypothesis", "cold_hypothesis"],
                     help="which answer text to judge (the muted control arm is the cold baseline)")
     ap.add_argument("--limit", type=int, default=0, help="judge only the first N lines")
@@ -237,7 +238,7 @@ def main() -> int:
     ap.add_argument("--model", default="grok-4.7", help="'' for a server that infers the model (Strata)")
     ap.add_argument("--key-env", default="XAI_API_KEY", help="env var holding the bearer token; '' for none")
     ap.add_argument("--workers", type=int, default=6)
-    ap.add_argument("--max-tokens", type=int, default=512)
+    ap.add_argument("--max-tokens", type=int, default=65536)
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--timeout", type=float, default=180.0)
     ap.add_argument("--in-per-m", type=float, default=-1.0, help="USD/M input; -1 = look up the model")

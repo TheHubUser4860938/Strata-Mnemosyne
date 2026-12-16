@@ -20,18 +20,22 @@ Design decisions, recorded where they bite:
   how top-1/top-3 (the Primnox metric) is scored against `has_answer` and
   `answer_session_ids`.
 - ANSWERS ride the live engine: fresh conversation per ask, temp 0.8 (never 0), >=3
-  repeats per question with a majority verdict, probe max_tokens 500. Muted vs unmuted is
+  repeats per question with a majority verdict, reasoning_effort xhigh (Qwen4-35B-A3B is
+  fast with thinking on: ~200 tok/s decode, ~9000 tok/s prefill), max_tokens 65536 per
+  call so xhigh thinking is never truncated (owner, 2026-12-16). Muted vs unmuted is
   the A/B: --muted-control runs the same question with memory off for the cold baseline.
 - JUDGE: the OFFICIAL checker prompt (type-specific templates, verbatim from the repo's
-  evaluate_qa.py) with the official decoding (temp 0, 10 tokens - the no-zero discipline
-  governs the answer under measurement, not the scorer), but the judge MODEL is this server
-  with memory MUTED, since the box has no OpenAI key. The metrics line says exactly that:
-  paper-comparable prompt and params, non-paper model (disclosure is part of the claim).
+  evaluate_qa.py) with temp 0 (the no-zero discipline governs the answer under measurement,
+  not the scorer) and a 65536-token cap at reasoning_effort xhigh (owner, 2026-12-16 - Qwen4
+  thinks before the verdict, so the old 10-token cap would truncate it), but the judge MODEL
+  is this server with memory MUTED, since the box has no OpenAI key. The metrics line says
+  exactly that: official checker prompt, local non-paper judge (disclosure is part of the claim).
 - Scrub at the choke: every string written out passes the pipe-splitter (the serving
   template's delimiter must never re-enter any file a later prompt reads back).
 
-Venue-day protocol: dedicated store (memory.dir to a venue dir, max_memories 0 - the
-oracle set alone is ~6k rows), nothing else on the port, THE CURATION SWEEP STOPPED
+Venue-day protocol: dedicated store under /tank/Memory-Tests (memory.dir to a venue dir,
+max_memories 0 AND max_facts 0 - 0 means unlimited on both, and the oracle set alone is
+~6k rows), nothing else on the port, THE CURATION SWEEP STOPPED
 (measured 2026-10-16: a live sweep curated the replay's own journal into 1,103 fresh
 user-scope facts mid-venue-day; user scope rides every search, rows/q went 15.8 -> 63.6
 and the harness's coverage flags fell 0.18 - contamination, not regression: a clean copy
@@ -39,8 +43,9 @@ restored from a mid-run backup reproduced the offline gate numbers exactly), pil
 --limit 5 first, then the full run backgrounded (resumable: completed questions are
 skipped from --out).
 
-Usage:
-  python3 tools/lme_harness.py --data longmemeval_oracle.json --out lme_oracle.jsonl \
+Usage (both paths shown are the defaults; all test artifacts live on the HDD array):
+  python3 tools/lme_harness.py --data /tank/Memory-Tests/lme/data/longmemeval_oracle.json \
+      --out /tank/Memory-Tests/lme/lme_hypotheses.jsonl \
       [--url http://127.0.0.1:8005] [--limit N] [--repeats 3] [--recall-k 10] \
       [--types single-session-user,...] [--skip-ingest] [--no-judge] [--muted-control]
       [--no-embedder]
@@ -48,6 +53,7 @@ Usage:
 from __future__ import annotations
 
 import argparse, json, re, sys, time, urllib.error, urllib.parse, urllib.request as U
+from memtest_paths import LME_DATA, lme_path
 
 DATE_RE = re.compile(r"^\s*(\d{4})[-/](\d{2})[-/](\d{2})")
 # BOTH separators, measured 2026-10-15: the oracle's haystack_dates are SLASH-delimited
@@ -56,6 +62,14 @@ DATE_RE = re.compile(r"^\s*(\d{4})[-/](\d{2})[-/](\d{2})")
 # silent no-op with zero test coverage: the ingest's `[{day}] ` prefix never landed (0 of 10,973
 # venue rows carry one), the extraction A/B's dated arm was told "unknown date" for every pair,
 # and a chronological-render probe sorted on empty strings. day_of now normalizes to hyphens.
+# Protocol caps (owner, 2026-12-16): Qwen4-35B-A3B runs with thinking ON at xhigh here;
+# a 64k max_tokens ceiling on every call (answer AND judge) is a safe cap that cannot
+# truncate the reasoning before the answer or the verdict. The old 500/10 caps with
+# reasoning_effort "off" were tuned for a pre-Qwen4 model and would cut Qwen4's thinking
+# off mid-stream if left in place.
+REASONING_EFFORT = "xhigh"
+ANSWER_MAX_TOKENS = 65536
+JUDGE_MAX_TOKENS = 65536
 ANSWER_RULES = {
     "direct": ("Answer in a few words from the memory you carry. If it does not hold what "
                "is needed, reply exactly: idk"),
@@ -241,9 +255,9 @@ def ask(url: str, q: dict, scope: str, muted: bool, style: str = "direct",
                  | ({"X-Strata-Memory-Embedder": "off"} if no_embedder else {})
                  | ({"X-Strata-Memory-Block": "off", "X-Strata-Memory-Tool": "1"} if browse else {}))
     body = {"model": "", "messages": [{"role": "user",
-                                       "content": "{REASON:off}\n\n"
-                                                  f"{q['question']}\n\n{ANSWER_RULES[style]}"}],
-            "max_tokens": 500, "temperature": 0.8, "reasoning_effort": "off"}
+                                       "content": f"{q['question']}\n\n{ANSWER_RULES[style]}"}],
+            "max_tokens": ANSWER_MAX_TOKENS, "temperature": 0.8,
+            "reasoning_effort": REASONING_EFFORT}
     t0 = time.time()
     r = post(url, "/v1/chat/completions", body, headers=hdrs)
     msg = r["choices"][0]["message"]
@@ -306,16 +320,19 @@ def anscheck_prompt(qtype: str, question: str, answer: str, response: str, absta
 
 
 def judge(url: str, q: dict, hypothesis: str) -> bool:
-    """The official checker, run locally: same prompt and decoding as the paper's gpt-4o judge
-    (temp 0, 10 max tokens - the no-zero discipline governs the answer UNDER measurement, not
-    the scorer), but the judge model is this server with memory MUTED (it sees only the three
-    texts), which the metrics file discards no ambiguity about. A failed call counts incorrect."""
+    """The official checker, run locally: same prompt as the paper's gpt-4o judge and temp 0
+    (the no-zero discipline governs the answer UNDER measurement, not the scorer), but the
+    judge model is this server with memory MUTED (it sees only the three texts), which the
+    metrics file leaves no ambiguity about. The token cap is 64k with reasoning_effort xhigh
+    (owner, 2026-12-16) so Qwen4's thinking is never cut off before the yes/no. A failed call
+    counts incorrect."""
     prompt = anscheck_prompt(q["question_type"], q["question"], q["answer"],
                              hypothesis or "(empty)", q["question_id"].endswith("_abs"))
     try:
         r = post(url, "/v1/chat/completions",
-                 {"model": "", "messages": [{"role": "user", "content": "{REASON:off}\n\n" + prompt}],
-                  "max_tokens": 10, "temperature": 0, "reasoning_effort": "off"},
+                 {"model": "", "messages": [{"role": "user", "content": prompt}],
+                  "max_tokens": JUDGE_MAX_TOKENS, "temperature": 0,
+                  "reasoning_effort": REASONING_EFFORT},
                  headers={"X-Strata-Memory": "off"})
         out = (r["choices"][0]["message"].get("content") or "").strip().lower()
     except Exception:                                       # noqa: BLE001 - a failed judge says no
@@ -409,7 +426,7 @@ def run(url: str, data: list[dict], out_path: str, repeats: int, k: int, types: 
                        "hypothesis": hyp, "gold": scrub(q["answer"]), "correct": ok,
                        "cold_hypothesis": cold, "judge": None if ok is None else
                        "official LongMemEval checker prompt; local judge (same model, memory "
-                       "muted, temp 0, 10 tokens - paper-comparable decoding, non-paper model)",
+                       "muted, temp 0, xhigh reasoning, 65536-token cap - non-paper model)",
                        **{kk: rec.get(kk) for kk in ("turn_top1", "turn_top3", "session_top1",
                                                      "session_top3", "row_coverage",
                                                      "session_coverage", "gold_sessions",
@@ -466,9 +483,9 @@ def metrics(out_path: str) -> dict:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="LongMemEval-V1 venue harness for Strata memory")
-    ap.add_argument("--data", required=True)
+    ap.add_argument("--data", default=str(LME_DATA))
     ap.add_argument("--url", default="http://127.0.0.1:8005")
-    ap.add_argument("--out", default="lme_hypotheses.jsonl")
+    ap.add_argument("--out", default=lme_path("lme_hypotheses.jsonl"))
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--recall-k", type=int, default=10)
     ap.add_argument("--limit", type=int, default=0)

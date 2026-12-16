@@ -44,7 +44,11 @@ class Harness(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         tok = ByteTokenizer()
-        self.engine = MockEngine(tok, "the mock answer", max_context=131072)
+        # The harness now asks at reasoning_effort xhigh (owner, 2026-12-16): Qwen4's
+        # generation prompt ends INSIDE <think>, so a mock reply with no closer is all
+        # reasoning and an empty answer. Close the thought, then answer - the real model
+        # does the same, and the old 500/off protocol hid this fixture mismatch.
+        self.engine = MockEngine(tok, "</think>the mock answer", max_context=131072)
         self.svc = Service(self.engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
         self.svc.memory = MemoryService(self.tmp.name)
         self.httpd = serve(self.svc, port=0)

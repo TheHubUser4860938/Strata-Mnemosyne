@@ -41,6 +41,7 @@ from strata_control.datafolder import data_dir                    # noqa: E402  
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 import lme_harness as H                                          # noqa: E402
+from memtest_paths import LME_DATA, lme_path                     # noqa: E402
 from serve.memory import MemoryService                           # noqa: E402
 from m4_xref import subjects_of, vote_subjects                   # noqa: E402  one subject law, two tools
 
@@ -52,10 +53,10 @@ def mean(xs):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--work", default="/tmp/opencode/venue-ab-store",
+    ap.add_argument("--work", default=lme_path("venue-ab-store"),
                     help="the A/B tool's --work dir (holds the embedded 'hyb' and 'lex' copies)")
-    ap.add_argument("--data", default="/tmp/opencode/longmemeval/data/longmemeval_oracle.json")
-    ap.add_argument("--map", dest="mpath", default="/tmp/opencode/lme_oracle_full.jsonl.map")
+    ap.add_argument("--data", default=str(LME_DATA))
+    ap.add_argument("--map", dest="mpath", default=lme_path("lme_oracle_full.jsonl.map"))
     ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
     ap.add_argument("--budgets", default="96:24000,192:48000",
                     help="note-cap:char-cap pairs to compare, comma separated")

@@ -38,6 +38,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from serve.memory import MemoryService, STOP, norm_text            # noqa: E402
 from serve.embedder import Embedder                                # noqa: E402
 from lme_harness import load_map, recall_metrics                   # noqa: E402
+from memtest_paths import LME_DATA, lme_path                    # noqa: E402
 
 
 def subjects(texts, tab):
@@ -72,10 +73,10 @@ def gather(wide, tab, anchor_n, min_shared):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dir", default=str(data_dir(ROOT) / "memory-venue"))
-    ap.add_argument("--work", default="/tmp/opencode/venue-ab-store/hyb",
+    ap.add_argument("--work", default=lme_path("venue-ab-store", "hyb"),
                     help="an already-embedded copy (the A/B tool's --work dir), so no re-embedding")
-    ap.add_argument("--data", default="/tmp/opencode/longmemeval/data/longmemeval_oracle.json")
-    ap.add_argument("--map", dest="mpath", default="/tmp/opencode/lme_oracle_full.jsonl.map")
+    ap.add_argument("--data", default=str(LME_DATA))
+    ap.add_argument("--map", dest="mpath", default=lme_path("lme_oracle_full.jsonl.map"))
     ap.add_argument("--wide", type=int, default=64, help="how deep to search before gathering")
     ap.add_argument("--show", type=int, default=16, help="slots the block would actually show")
     ap.add_argument("--anchors", type=int, default=3)

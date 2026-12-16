@@ -20,8 +20,9 @@ from typing import Any, Iterable
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from serve.memory_gate import is_task_state, sensitive_kind  # noqa: E402
+from memtest_paths import EVEROS                              # noqa: E402
 
-DEFAULT_DIR = "/tank/store/everos-port/corpus"
+DEFAULT_DIR = str(EVEROS / "corpus")
 REJECT_FILE = "purge-ledger-2026-12-16.reject.jsonl"
 ACCEPT_FILE = "purge-ledger-2026-12-16.accept.jsonl"
 

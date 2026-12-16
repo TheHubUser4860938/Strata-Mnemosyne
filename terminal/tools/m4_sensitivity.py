@@ -35,6 +35,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from memtest_paths import lme_path                              # noqa: E402
 
 
 def is_idk(r):
@@ -72,7 +73,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--records", default="spikes/lme/armc-20261015-1rep.jsonl",
                     help="a filed lme_harness out-file (recall_ids + correct + coverage fields)")
-    ap.add_argument("--store", default="/tmp/opencode/venue-ab-store/hyb",
+    ap.add_argument("--store", default=lme_path("venue-ab-store", "hyb"),
                     help="the embedded venue copy, for resolving fact ids to text (optional)")
     ap.add_argument("--pairs", type=int, default=12, help="how many co-shown pairs to print")
     ap.add_argument("--types", default="", help="restrict to these question types, comma separated")

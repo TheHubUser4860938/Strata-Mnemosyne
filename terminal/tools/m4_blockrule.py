@@ -25,11 +25,11 @@ Search is deterministic (embedder + bm25, no sampling, no temperature): every nu
 no 3-repeat protocol needed - the ±0.047 answer-noise floor belongs to the judge, not retrieval.
 The replay store is copied before the sweep (search bumps hits - the feedback-counter law).
 
-    python3 tools/m4_blockrule.py [--store /tmp/opencode/ground-new-replay]
-                                  [--data /tmp/opencode/longmemeval/data/longmemeval_oracle.json]
+    python3 tools/m4_blockrule.py [--store /tank/Memory-Tests/lme/ground-new-replay]
+                                  [--data /tank/Memory-Tests/lme/data/longmemeval_oracle.json]
                                   [--map spikes/lme/oracle-20261013-full.map]
                                   [--floors 0,0.010,0.012,0.013,0.014,0.015,0.0164]
-                                  [--shapes 96:24000,8:2000] [--work /tmp/opencode/blockrule-work]
+                                  [--shapes 96:24000,8:2000] [--work /tank/Memory-Tests/lme/blockrule-work]
 """
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ from strata_control.datafolder import data_dir                    # noqa: E402  
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 import lme_harness as H                                       # noqa: E402
+from memtest_paths import LME_DATA, lme_path                  # noqa: E402
 import lme_retrieval_ab as AB                                 # noqa: E402
 
 STOP = set("a an and are as at be by can could did do does for from had has have he her his how i "
@@ -77,14 +78,14 @@ def render(hits: list[dict], floor: float, budget: int) -> list[dict]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--store", default="/tmp/opencode/ground-new-replay")
-    ap.add_argument("--data", default="/tmp/opencode/longmemeval/data/longmemeval_oracle.json")
+    ap.add_argument("--store", default=lme_path("ground-new-replay"))
+    ap.add_argument("--data", default=str(LME_DATA))
     ap.add_argument("--map", dest="map_path", default=str(ROOT / "spikes/lme/oracle-20261013-full.map"))
     ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--floors", default="0,0.010,0.011,0.012,0.0125,0.013,0.0135,0.014,0.0145,0.015,0.0164")
     ap.add_argument("--shapes", default="96:24000,8:2000", help="k:budget pairs - the head block and the per-turn block")
-    ap.add_argument("--work", default="/tmp/opencode/blockrule-work")
+    ap.add_argument("--work", default=lme_path("blockrule-work"))
     ap.add_argument("--out", default="", help="optional jsonl: per-question per-floor detail")
     a = ap.parse_args()
 

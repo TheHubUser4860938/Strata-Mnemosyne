@@ -31,7 +31,7 @@ to the overall one - and why the honest summary is "no consistent position effec
 can help).
 
     python3 tools/lme_posrank.py --record spikes/lme/armc2-20261014-full.jsonl \
-        --map /tmp/opencode/lme_oracle_full.jsonl.map
+        --map /tank/Memory-Tests/lme/lme_oracle_full.jsonl.map
 """
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lme_harness import load_map                                   # noqa: E402
+from memtest_paths import lme_path                                 # noqa: E402
 
 
 def gold_position(ids, gmap) -> int:
@@ -53,7 +54,7 @@ def gold_position(ids, gmap) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--record", default="spikes/lme/armc2-20261014-full.jsonl")
-    ap.add_argument("--map", dest="mpath", default="/tmp/opencode/lme_oracle_full.jsonl.map")
+    ap.add_argument("--map", dest="mpath", default=lme_path("lme_oracle_full.jsonl.map"))
     ap.add_argument("--json", default="", help="optional path for the aggregate record")
     a = ap.parse_args()
 

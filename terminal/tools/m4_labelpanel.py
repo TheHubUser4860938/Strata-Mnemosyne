@@ -43,6 +43,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))     # terminal/ on the path
 from curate_loop import clerk_class                                  # noqa: E402
+from lme_harness import ANSWER_MAX_TOKENS, REASONING_EFFORT           # noqa: E402
+from memtest_paths import path as memtest_path                          # noqa: E402
 
 URL = os.environ.get("STRATA_URL", "http://127.0.0.1:8005")
 
@@ -60,10 +62,12 @@ def ask_factory(model: str, temp: float):
     from curate_loop import VERB_TEMP
 
     def ask(text, maxtok, want_geom=None, kind=""):
+        # owner 2026-12-16: xhigh + a 64k safe cap on every memory-test call; maxtok stays in
+        # the signature because the panel's call sites pass the old per-verb budgets.
         body = {"model": model,
-                "messages": [{"role": "user", "content": "{REASON:off}\n\n" + text}],
-                "temperature": VERB_TEMP.get(kind, temp), "reasoning_effort": "off",
-                "max_tokens": maxtok, "stream": False}
+                "messages": [{"role": "user", "content": text}],
+                "temperature": VERB_TEMP.get(kind, temp), "reasoning_effort": REASONING_EFFORT,
+                "max_tokens": ANSWER_MAX_TOKENS, "stream": False}
         req = urllib.request.Request(URL + "/v1/chat/completions", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json",
                                               "X-Strata-Memory": "off"})
@@ -163,7 +167,7 @@ def main():
         print(f"\nAGREEMENT {agree}/{n} = {agree/n:.2f}   WILD {n-named}/{n} = {(n-named)/n:.2f}"
               f"   new-cutter {cutter}/{n} = {cutter/n:.2f}   calls {calls}")
         print("where it files: " + ", ".join(f"{k}×{v}" for k, v in shelves.most_common(10)))
-        out = Path(os.environ.get("STRATA_BENCH", "/home/eugene/Strata-data/bench")) / "p1"
+        out = Path(os.environ.get("STRATA_BENCH", memtest_path("bench"))) / "p1"
         out.mkdir(parents=True, exist_ok=True)
         (out / f"labelpanel-b{a.batch}-{date.today().isoformat()}.jsonl").write_text(
             "\n".join(json.dumps(d) for d in detail) + "\n", encoding="utf-8")
@@ -186,7 +190,7 @@ def main():
     print(f"\nAGREEMENT {agree}/{n} = {agree/n:.2f}   WILD {n-named}/{n} = {(n-named)/n:.2f}"
           f"   new-cutter {cutter}/{n} = {cutter/n:.2f}")
     print("where it files: " + ", ".join(f"{k}×{v}" for k, v in shelves.most_common(10)))
-    out = Path(os.environ.get("STRATA_BENCH", "/home/eugene/Strata-data/bench")) / "p1"
+    out = Path(os.environ.get("STRATA_BENCH", memtest_path("bench"))) / "p1"
     out.mkdir(parents=True, exist_ok=True)
     (out / f"labelpanel-{date.today().isoformat()}.jsonl").write_text(
         "\n".join(json.dumps(d) for d in detail) + "\n", encoding="utf-8")
