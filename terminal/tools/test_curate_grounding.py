@@ -81,13 +81,24 @@ class DatedPrompt(unittest.TestCase):
         # 2026-11-16 - the "NAME THE SUBJECT" law was in no harvest ask), which costs +313 bytes
         # and is the fifth paragraph this budget counts: measured 2537, shipped prompt 3214.
         # 2400 -> 2800: measured 2537 plus one law of headroom.
-        self.assertLess(delta, 2800)
+        # RE-BASED 2026-12-16 (everos-port 0.5): the DURABILITY paragraph ("would a fresh
+        # session 90 days from now still need this?") adds one more question the harvest must
+        # ask before writing; measured delta rises to ~2900. 2800 -> 3300: one law of headroom.
+        self.assertLess(delta, 3300)
         # and the paragraph this bar exists to budget must actually be in the ask (2026-11-22:
         # it was defined and joined nowhere for six days, which no size check can see).
         self.assertIn("NAME THE SUBJECT", EXTRACT_PROMPT,
                       "the owner's 2026-11-16 law rides the shipped arm")
         self.assertNotIn("NAME THE SUBJECT", EXTRACT_PROMPT_UNDATED,
                          "and the control arm stays byte-identical: one variable")
+
+    def test_durability_rule_rides_the_shipped_arm_only(self):
+        # everos-port 0.5: the 90-day durability question + the session alternative + the
+        # negative list live in the SHIPPED prompt; the control arm must not carry them.
+        for needle in ("90 days from now", "LANE: session", "Skip anything true only",
+                       "Never store what is only being discussed"):
+            self.assertIn(needle, EXTRACT_PROMPT)
+            self.assertNotIn(needle, EXTRACT_PROMPT_UNDATED)
 
     def test_both_arms_see_the_same_conversation(self):
         dated, ctl = extract_prompt(TURN, 3), extract_prompt(TURN, 3, dated=False)

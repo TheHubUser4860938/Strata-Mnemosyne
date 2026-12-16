@@ -29,9 +29,10 @@ questions the gold line in the block is not what produces the answer, and adding
 that line will not either - the grounding ingest would be buying something the metric cannot cash.
 Flip rate above ~0.60 says the block is load-bearing and the arm is worth its hours.
 
-Protocol, same as every venue measurement here: answers at temperature 0.8 (never 0), max_tokens 500,
-one fresh conversation per ask, the judge is the official LongMemEval checker prompt run locally
-(temp 0, 10 tokens - the no-zero rule governs the answer under measurement, not the scorer). One
+Protocol, same as every venue measurement here: answers at temperature 0.8 (never 0), max_tokens 65536
+and reasoning_effort xhigh (owner 2026-12-16: the safe cap never truncates Qwen4 thinking), one fresh
+conversation per ask, the judge is the official LongMemEval checker prompt run locally (temp 0, same
+xhigh/65536 cap - the no-zero rule governs the answer under measurement, not the scorer). One
 caveat stated plainly: the block is injected by this process in a fixed shape, so the CONTROL arm's
 absolute accuracy is a fidelity check on this probe, not a product claim - the product path was
 measured by lme_harness (0.760 on 2026-10-15). What this probe prices is the DIFFERENCE between arms,
@@ -52,15 +53,16 @@ from strata_control.datafolder import data_dir                    # noqa: E402  
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 import lme_harness as H                                          # noqa: E402
+from memtest_paths import LME_DATA, lme_path                     # noqa: E402
 from serve.memory import MemoryService                           # noqa: E402
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--records", default="spikes/lme/armc-20261015-1rep.jsonl")
-    ap.add_argument("--data", default="/tmp/opencode/longmemeval/data/longmemeval_oracle.json")
-    ap.add_argument("--map", dest="mpath", default="/tmp/opencode/lme_oracle_full.jsonl.map")
-    ap.add_argument("--store", default="/tmp/opencode/venue-ab-store/hyb",
+    ap.add_argument("--data", default=str(LME_DATA))
+    ap.add_argument("--map", dest="mpath", default=lme_path("lme_oracle_full.jsonl.map"))
+    ap.add_argument("--store", default=lme_path("venue-ab-store", "hyb"),
                     help="the embedded venue copy (the same one m4_blockcov measures coverage on)")
     ap.add_argument("--url", default="http://127.0.0.1:8005")
     ap.add_argument("--n", type=int, default=30, help="lines to probe (deterministic sample)")
@@ -68,7 +70,7 @@ def main() -> int:
     ap.add_argument("--need-full-cov", action="store_true", default=True,
                     help="restrict to lines whose gold coverage was complete (the default)")
     ap.add_argument("--seed", type=int, default=11)
-    ap.add_argument("--out", default="/tmp/opencode/mutation-probe.jsonl")
+    ap.add_argument("--out", default=lme_path("mutation-probe.jsonl"))
     a = ap.parse_args()
 
     data = {q["question_id"]: q for q in json.load(open(a.data))}
@@ -123,7 +125,7 @@ def main() -> int:
             try:
                 hyp = H.post(a.url, "/v1/chat/completions",
                              {"model": "", "messages": msgs,
-                              "max_tokens": 500, "temperature": 0.8, "reasoning_effort": "off"},
+                              "max_tokens": H.ANSWER_MAX_TOKENS, "temperature": 0.8, "reasoning_effort": H.REASONING_EFFORT},
                              headers={"X-Strata-Memory": "off"}, timeout=300.0)
                 text = (hyp["choices"][0]["message"].get("content") or "").strip()
             except Exception as e:                                        # noqa: BLE001

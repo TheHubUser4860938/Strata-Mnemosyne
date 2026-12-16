@@ -51,6 +51,8 @@ from collections import OrderedDict
 from pathlib import Path
 
 from serve.codegraph import CodeGraph, default_graph   # the row↔code seam (2026-11-24, the merge)
+from serve import memory_gate   # the write-policy gate for memory_remember (everos-port 0.2)
+from serve import memory_proposals   # the proposals quarantine table (everos-port 0.4)
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -542,6 +544,50 @@ MEMORY_TOOL = {
 }
 }
 
+# The explicit WRITE tool (everos-port Phase 0.2, 2026-12-16): the model may remember a durable
+# fact the user stated - standing preference/rule, dated decision, or reusable procedure - so the
+# store gets an exact stated row at the moment it matters instead of only a sweep-derived guess.
+# Ported idea: EverOS's typed memory write with explicit provenance and the do-not-record law
+# (https://github.com/EverMind-AI/EverOS, Apache-2.0, @ 6ddd190). Server-side validation, never
+# the model's promise: allowlisted class, task-state reject, sensitive needs a verbatim user quote
+# (serve/memory_gate.py); source="stated", confidence=0.9, provenance {tool, why, evidence, quote}.
+MEMORY_REMEMBER_TOOL = {
+    "name": "memory_remember",
+    "description": ("Store ONE durable fact the user explicitly asks you to remember, or states as a "
+                    "standing preference, rule, dated decision, correction, or reusable procedure. "
+                    "Do NOT call this for task progress, plans, TODOs, session state, tool output, "
+                    "file paths, code details, or anything that would be stale in 90 days - the "
+                    "journal already keeps the conversation and the curation sweep proposes from it. "
+                    "When unsure, do not write. 'class' must be one of: "
+                    + ", ".join(memory_gate.REMEMBER_CLASSES) + " (USR about the user, USR/PREF a "
+                    "preference, DEC a decision, POL politics, SKILL a reusable procedure, CASE a "
+                    "worked case). Sensitive subjects (politics, religion, health, finance, family) "
+                    "require 'quote': words copied verbatim from the user's own message - without it "
+                    "the write is refused. One call = one fact, text <= "
+                    + str(memory_gate.REMEMBER_MAX_CHARS) + " characters."),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string",
+                     "description": "the fact as one self-contained sentence (<= "
+                                    + str(memory_gate.REMEMBER_MAX_CHARS) + " chars)"},
+            "class": {"type": "string", "enum": list(memory_gate.REMEMBER_CLASSES),
+                      "description": "shelf: USR, USR/PREF, DEC, POL, SKILL, or CASE"},
+            "scope": {"type": "string",
+                      "description": "optional: 'user' for a standing profile fact, or leave out "
+                                     "for this conversation's project scope"},
+            "why": {"type": "string",
+                    "description": "optional one clause: why keep it / what it was decided against"},
+            "evidence": {"type": "array", "items": {"type": "integer"},
+                         "description": "optional: turn ids that back the fact"},
+            "quote": {"type": "string",
+                      "description": "verbatim words from the user's message; required for "
+                                     "sensitive subjects"},
+        },
+        "required": ["text", "class"],
+    },
+}
+
 
 def _payload_text(mem: "MemoryService", out: dict) -> str:
     """The tool result's bytes (2026-11-24, item 2c). Measured on this store, one `memory_search`
@@ -926,6 +972,92 @@ def tool_result(mem: "MemoryService", arguments, scope: str = "default",
                       truncated=bool(stats.get("cap_bound")))
 
 
+def tool_remember(mem: "MemoryService", arguments, scope: str = "default",
+                  ctx: dict | None = None) -> dict:
+    """Run one memory_remember call from the model (everos-port Phase 0.2, 2026-12-16).
+
+    The model proposes, the server decides - every promise the tool description makes is enforced
+    here, in code: class allowlist (USR | USR/PREF | DEC | POL | SKILL | CASE only - a model may
+    not self-certify DOC/MEM/TECH/OPS rows), task/session-state reject (memory_gate.reject_reason),
+    sensitive subjects need a `quote` copied verbatim from the user's own words in this
+    conversation (ctx["user_all"], built by request_state), text <= 1000 chars, one fact. A
+    passing write lands as source="stated", confidence=0.9, provenance {tool, why, evidence,
+    quote}; remember()'s exact/semantic dedupe still applies, so a repeated call updates the same
+    row and answers deduped=true. Returns the tool_result shape (ok/text/chars/truncated/ms)."""
+    t0 = time.perf_counter()
+    ctx = ctx or {}
+    args = dict(arguments or {})
+
+    def fail(msg: str) -> dict:
+        return _tool_done(t0, False, json.dumps({"error": msg}, ensure_ascii=False))
+
+    text = " ".join(str(args.get("text") or "").split())
+    if not text:
+        return fail("text is empty - one durable fact sentence is required")
+    if len(text) > memory_gate.REMEMBER_MAX_CHARS:
+        return fail(f"text is {len(text)} characters (max {memory_gate.REMEMBER_MAX_CHARS}) - "
+                    "keep one fact per call")
+    try:
+        klass = class_name(args.get("class") or "")
+    except ValueError as e:
+        return fail(str(e))
+    if klass not in memory_gate.REMEMBER_CLASSES:
+        return fail("class must be one of: " + ", ".join(memory_gate.REMEMBER_CLASSES)
+                    + " - other shelves belong to the store's own tools, not memory_remember")
+    why_refused = memory_gate.reject_reason(text, klass)
+    if why_refused:
+        return fail(why_refused)
+    # scope: this conversation's project scope (ctx) or the shared 'user' profile; a model cannot
+    # drop a fact into some other project's scope.
+    cur = scope_name(ctx.get("scope") or scope, DEFAULT_PROJECT)
+    want = str(args.get("scope") or "").strip()
+    if want:
+        sc = scope_name(want, "")
+        if not sc:
+            return fail("scope must be a plain name (letters, digits, -, _, .) or 'user'")
+        if sc not in (cur, USER_SCOPE):
+            return fail(f"scope {sc!r} is not this conversation's scope ({cur!r}) or 'user'")
+    else:
+        sc = cur
+    why = str(args.get("why") or "").strip()[:300]
+    evidence = args.get("evidence")
+    ev: list[int] = []
+    if evidence is not None:
+        if isinstance(evidence, (str, bytes)) or not isinstance(evidence, (list, tuple)):
+            return fail("evidence: a list of integer turn ids")
+        for x in list(evidence)[:20]:
+            if isinstance(x, bool):
+                return fail("evidence: a list of integer turn ids")
+            try:
+                ev.append(int(x))
+            except (TypeError, ValueError):
+                return fail("evidence: a list of integer turn ids")
+    kind = memory_gate.sensitive_kind(text, klass)
+    quote = str(args.get("quote") or "").strip()[:400]
+    if kind:
+        if not quote:
+            return fail(f"sensitive subject ({kind}): include quote copied verbatim from the "
+                        "user's message")
+        said = ctx.get("user_all") or ctx.get("user") or ""
+        if not memory_gate.quote_in(quote, said):
+            return fail(f"sensitive subject ({kind}): quote must be words the user actually wrote "
+                        "in this conversation (a paraphrase is not a quote)")
+    prov = {"tool": "memory_remember", "why": why, "evidence": ev}
+    if quote:
+        prov["quote"] = quote
+    try:
+        out = mem.remember(text, scope=sc, source="stated", confidence=0.9,
+                           provenance=prov, klass=klass)
+    except ValueError as e:
+        return fail(str(e))
+    stored = {"stored": True, "id": out.get("id"), "class": klass, "scope": sc,
+              "deduped": out.get("deduped", False)}
+    if out.get("superseded"):
+        stored["superseded"] = out["superseded"]
+    mem.note_tool("remembers", False)
+    return _tool_done(t0, True, json.dumps(stored, ensure_ascii=False))
+
+
 def prepend_head(messages: list[dict], text: str) -> list[dict]:
     """Merge standing text at the very front of the prompt system - BEFORE the volatile recall
     block that request_state merged in, because the restored cartridge prefix is reused only
@@ -1241,6 +1373,12 @@ _PG_DDL: tuple[str, ...] = (
          stale_reason text not null default '',
          previous_file text not null default '',
          remint_count integer not null default 0)""",
+    # everos-port 0.5 (2026-12-16): the user's do-not-record fingerprints. Only the sha256 of
+    # the normalized text is kept (never the text itself); remember/tool_remember/propose/
+    # promote all consult it, so a refused fact cannot be re-proposed or resurface.
+    """create table if not exists do_not_record(
+         fp text primary key,
+         created_at timestamptz not null default now())""",
 )
 
 @contextlib.contextmanager
@@ -1358,7 +1496,8 @@ class MemoryService:
                  max_block_chars: int = 6000, recall_limit: int = 8,
                  cache_entries: int = 64, inject: bool = True, per_turn: bool = True,
                  turn_recall_limit: int = 8, turn_block_chars: int = 2000,
-                 max_memories: int = 0, dedup_recall: bool = True,
+                 max_memories: int = 0, max_facts: int = 2000, derived_share_cap: float = 0.5,
+                 dedup_recall: bool = True,
                  encrypt: bool = False, key_file: str = "", passphrase_env: str = "",
                  tool: bool = False, tool_rounds: int = 3, embedder=None, floor_cosine: float = 0.0,
                  block_position: str = "head",
@@ -1488,7 +1627,7 @@ class MemoryService:
         # call lands here by mode. Counters, not facts - no lock: one lost increment in a busy boot
         # is honest noise; a wrong block byte is not. See note_tool() and stats().
         self._tool = {"calls": 0, "searches": 0, "walks": 0, "maps": 0, "cites": 0, "pages": 0, "code": 0,
-                      "empty": 0}
+                      "remembers": 0, "empty": 0}
         # BLOCK FLOOR (cap-not-quota, m4_blockrule 2026-10-16): _render_block stops taking
         # candidates once the fused RRF score falls below this floor - the budget stays as the
         # hard ceiling, but a full block of weak rows no longer beats an honest short one.
@@ -1625,6 +1764,14 @@ class MemoryService:
         # or the curation loop.  stats() reports "pressure" at 80% of the cap (the MemGPT watermark idea:
         # say so before the wall, so the sweep consolidates instead of the store silently overflowing).
         self.max_memories = max(0, int(max_memories))
+        # everos-port 0.6 (2026-12-16): the fact budget. max_memories used to count EVERY active
+        # row, so on this box's 33,475 DOC chunks a cap of 2,000 fired before one fact was stored.
+        # The budget now counts FACTS only (source not like 'doc-index%'); max_facts is the new
+        # fact cap (default 2,000), max_memories kept as the legacy cap on the same fact subset
+        # (whichever armed cap is smaller wins). derived_share_cap bounds the derived (curation-%)
+        # share of that fact budget (0.5 = at most half the cap; 0 = off).
+        self.max_facts = max(0, int(max_facts))
+        self.derived_share_cap = min(1.0, max(0.0, float(derived_share_cap)))
         self.lock = threading.RLock()   # re-entrant: the write path now reads its own caches
                                         # (_vec_matrix / _dedupe_tables) from inside remember(), and
                                         # a plain Lock would deadlock the first near-dupe check.
@@ -1700,6 +1847,9 @@ class MemoryService:
             for stmt in _PG_DDL:
                 self.conn.execute(stmt)
             self.conn.commit()
+            # everos-port 0.4: the proposals quarantine table rides the same idempotent schema
+            # open (its own module so tools/CLI can use the CRUD without a MemoryService).
+            memory_proposals.ensure_schema(self.conn)
             row = self.conn.execute("select value from meta where key='version'").fetchone()
             if row is None:
                 self.conn.execute("insert into meta values('version','1')")
@@ -1978,6 +2128,12 @@ class MemoryService:
         # vector (honest: it stays recallable by bm25) - tools/m4_embed.py closes those gaps.
         vec = self.embedder.embed_docs([text])[0] if self.embedder is not None else None
         with self.lock:
+            # the do-not-record veto (everos-port 0.5): checked for every write path that ends in
+            # remember() - a refused fact can never be re-stored or resurface.
+            if self.conn.execute("select 1 from do_not_record where fp = %s",
+                                 (memory_gate.fingerprint(text),)).fetchone():
+                self.conn.commit()
+                raise ValueError("this text is on the user's do-not-record list")
             if exact:
                 same = self.conn.execute(
                     "select id, text, class from memories where invalid_at is null"
@@ -2077,32 +2233,27 @@ class MemoryService:
                     "insert into links(a_id,b_id,kind,created_at) values(%s,%s,'about',%s)"
                     " on conflict (a_id,b_id) do nothing", (new_id, about, self._dt(now)))
             evicted: list[int] = []
-            if self.max_memories:
-                # the budget line: over cap, the worst NEVER-RECALLED rows go first (lowest confidence,
-                # then oldest) - a fact the recall has served is never deleted without a human. The row
-                # just written is exempt: an eviction that eats its own input makes the store a sieve.
-                # Audit 09 finding 1 (Grok, 2026-10-18): the going-used-to-be a DELETE, which the
-                # supersession law forbids under EITHER reading of the chain-vs-text question - a
-                # deleted row has no chain at all. Eviction now stamps the same invalid_at that
-                # invalidate() sets: the cap still holds (the count above sees active rows only),
-                # the culled text stays walkable forever, and the vector still goes with the recall
-                # (the owner's dead-weight ruling, see invalidate). With the row surviving, the
-                # ON DELETE CASCADE never fires - the explicit embeddings delete below is now
-                # load-bearing, not the SQLite-era belt it used to be.
+            cap = self._fact_cap()
+            if cap:
+                # the budget line: over the FACT cap, the worst NEVER-RECALLED facts go first
+                # (lowest confidence, then oldest) - a fact the recall has served is never deleted
+                # without a human. The row just written is exempt: an eviction that eats its own
+                # input makes the store a sieve. DOC chunks are NOT facts and are never counted or
+                # evicted here (everos-port 0.6, 2026-12-16: the old count included 33,475 doc rows).
+                # Audit 09 finding 1 (Grok, 2026-10-18): eviction stamps invalid_at (never DELETE),
+                # so the culled text stays walkable forever and the vector goes with the recall.
                 # The taboo lane's durability law (item 4, 2026-10-23): a never-recalled prohibition
-                # is NOT a stale fact - a rule you have not needed yet is a rule you have not
-                # outgrown - so taboos (provenance->>'lane' = 'taboo', the trust-axis jsonb) are
-                # LAST OUT, ordered after every ordinary zero-hits row, not exempt: the cap still
-                # holds even if the store ever becomes nothing but rules. Pre-lane rows have no
-                # lane key and evict as before; the lane marker only ever PROTECTS, never exposes.
-                n = self.conn.execute("select count(*) from memories where invalid_at is null").fetchone()[0]
-                over = n - self.max_memories
+                # is LAST OUT, ordered after ordinary zero-hits rows, not exempt.
+                n = self.conn.execute("select count(*) from memories where invalid_at is null"
+                                      " and source not like %s", ("doc-index%",)).fetchone()[0]
+                over = n - cap
                 if over > 0:
                     gone = self.conn.execute(
                         "select id from memories where hits=0 and invalid_at is null and id != %s"
-                        " and not pinned"
+                        " and not pinned and source not like %s"
                         " order by (coalesce(provenance->>'lane','') = 'taboo') asc,"
-                        " confidence asc, created_at asc limit %s", (new_id, over)).fetchall()
+                        " confidence asc, created_at asc limit %s",
+                        (new_id, "doc-index%", over)).fetchall()
                     if gone:
                         self._execmany("update memories set invalid_at=%s, updated_at=%s"
                                        " where id = %s and invalid_at is null",
@@ -2110,6 +2261,30 @@ class MemoryService:
                         self._execmany("delete from embeddings where id = %s",
                                        [(g[0],) for g in gone])
                         evicted = [g[0] for g in gone]
+                # DERIVED SHARE CAP (everos-port 0.6): a derived (curation-%) fact may fill at most
+                # derived_share_cap of the fact budget. Over that share, the worst never-recalled
+                # derived facts are retired (same invalid_at law, pinned rows refuse, the new row
+                # is exempt); stated rows are never touched by this cap.
+                if self.derived_share_cap > 0 and str(source).startswith("curation-"):
+                    allowed = int(cap * self.derived_share_cap)
+                    nd = self.conn.execute(
+                        "select count(*) from memories where invalid_at is null and source like %s",
+                        ("curation-%",)).fetchone()[0]
+                    over_d = nd - allowed
+                    if over_d > 0:
+                        gone_d = self.conn.execute(
+                            "select id from memories where hits=0 and invalid_at is null and id != %s"
+                            " and not pinned and source like %s"
+                            " order by confidence asc, created_at asc limit %s",
+                            (new_id, "curation-%", over_d)).fetchall()
+                        if gone_d:
+                            ids_d = [g[0] for g in gone_d]
+                            self._execmany("update memories set invalid_at=%s, updated_at=%s"
+                                           " where id = %s and invalid_at is null",
+                                           [(self._dt(now), self._dt(now), g) for g in ids_d])
+                            self._execmany("delete from embeddings where id = %s",
+                                           [(g,) for g in ids_d])
+                            evicted += ids_d
             self._bump()
             self.conn.commit()
             self._touched((new_id,) + ((supersede,) if supersede else ()) + tuple(evicted),
@@ -2243,6 +2418,40 @@ class MemoryService:
         return ("about", about) if about is not None else None
 
     @_heals
+    def is_do_not_record(self, text: str) -> bool:
+        """True when this text's normalized fingerprint is on the user's do-not-record list
+        (everos-port 0.5): a rephrase differing only in case/punctuation still matches."""
+        fp = memory_gate.fingerprint(text)
+        if not fp:
+            return False
+        with self.lock, _rollback_on_error(self.conn):
+            row = self.conn.execute("select 1 from do_not_record where fp = %s", (fp,)).fetchone()
+            self.conn.commit()
+        return row is not None
+
+    def do_not_record(self, text: str) -> dict:
+        """The user's 'do not record this' veto (everos-port 0.5): store the normalized text
+        hash, retire any active fact with the same fingerprint, and make every later write path
+        (remember, memory_remember, propose, promote) refuse it. The hash is the only record -
+        the text itself is never stored here."""
+        text = " ".join(str(text or "").split())
+        if not text:
+            raise ValueError("do_not_record requires non-empty text")
+        fp = memory_gate.fingerprint(text)
+        with self.lock:
+            cur = self.conn.execute(
+                "insert into do_not_record(fp) values(%s) on conflict (fp) do nothing", (fp,))
+            recorded = cur.rowcount > 0
+            rows = self.conn.execute(
+                "select id, text from memories where invalid_at is null and " + DOC_FACT_SQL).fetchall()
+            self.conn.commit()
+        hits = [int(r[0]) for r in rows if memory_gate.fingerprint(r[1]) == fp]
+        retired = []
+        for mid in hits:
+            if self.invalidate(mid, force=True):
+                retired.append(mid)
+        return {"fingerprint": fp, "recorded": recorded, "retired": retired}
+
     def forget(self, memory_id: int, reason: str = "") -> bool:
         """The honest forget (audit 09 finding 2, Grok Q2 split, 2026-10-18): op=forget used
         to hard-DELETE - explicit on the surface, but it left no record of WHAT was removed.
@@ -4869,6 +5078,12 @@ class MemoryService:
     # ---- stats ----------------------------------------------------------------
 
     @_heals
+    def _fact_cap(self) -> int:
+        """The effective FACT budget: the smaller armed cap of max_facts and the legacy
+        max_memories (both count non-DOC facts); 0 when neither is armed."""
+        caps = [c for c in (self.max_memories, self.max_facts) if c]
+        return min(caps) if caps else 0
+
     def stats(self) -> dict:
         with self.lock:
             memories = self.conn.execute("select count(*) from memories where invalid_at is null").fetchone()[0]
@@ -4896,6 +5111,7 @@ class MemoryService:
             pending = self.conn.execute("select count(*) from turns where processed=0").fetchone()[0]
             turns = self.conn.execute("select count(*) from turns").fetchone()[0]
             self.conn.commit()
+        cap = self._fact_cap()
         out = {"version": self.version(), "memories": memories,
                 "facts": memories - doc_chunks, "doc_chunks": doc_chunks,
                 "trust_tier": {"weight": self.derived_weight, "derived_rows": derived_rows},
@@ -4906,7 +5122,9 @@ class MemoryService:
                 "turn_recall_agg": self.turn_recall_agg,
                 "by_scope": by_scope, "by_class": by_class,
                 "turns": turns, "turns_pending": pending, "inject": self.inject,
-                "max_memories": self.max_memories, "invalid": invalid,
+                "max_memories": self.max_memories, "max_facts": self.max_facts,
+                "fact_cap": cap, "derived_share_cap": self.derived_share_cap,
+                "invalid": invalid,
                 "dedup_recall": self.dedup_recall,
                 "at_rest": ("off" if not self.encrypt else {
                     "mode": "pgdata-0700 + key-file" + ("+passphrase-env" if self.passphrase_env else ""),
@@ -4921,7 +5139,7 @@ class MemoryService:
                     "backups": "encrypted pg_dump - tools/m6_backup.py (round trip verified "
                                "2026-10-16: live-store backup 1.7 s, restore byte-verified by "
                                "identical lexical rankings)"}),
-                "pressure": bool(self.max_memories) and memories >= 0.8 * self.max_memories,
+                "pressure": bool(cap) and (memories - doc_chunks) >= 0.8 * cap,
                 # THE CAP CAN MISS (review 2026-10-24): eviction only dares touch never-recalled rows, so
                 # once every row has been served the store sits OVER an armed cap with nothing left to
                 # evict - quietly, unless something reports the distance. This box runs max_memories=0
@@ -4929,7 +5147,7 @@ class MemoryService:
                 # budget, is the only thing still shrinking the store. The hits ledger guarding that pool
                 # was fixed the same review: it counted candidates, not serves, and filled faster than
                 # the law assumed (see _router_search).
-                "over_cap": max(0, memories - self.max_memories) if self.max_memories else 0,
+                "over_cap": max(0, (memories - doc_chunks) - cap) if cap else 0,
                 "recall_limit": self.recall_limit, "max_block_chars": self.max_block_chars,
                 "per_turn": self.per_turn, "turn_recall_limit": self.turn_recall_limit,
                 "turn_block_chars": self.turn_block_chars,
@@ -5294,6 +5512,9 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
     semantic = (headers.get("X-Strata-Memory-Embedder") or "").strip().lower() not in ("off", "mute", "0")
     users = [text_of(m.get("content")) for m in messages if isinstance(m, dict) and m.get("role") == "user"]
     last_user = next((u for u in reversed(users) if u.strip()), "")
+    # what the USER actually wrote in this conversation, for the memory_remember sensitive gate:
+    # a quote must be a span of the user's own turns (everos-port 0.2, 2026-12-16).
+    user_all = "\n\n".join(u for u in users if u.strip())
     # The BROWSE SWITCH (2026-10-24, Browse Day pre-registration): X-Strata-Memory-Block: off
     # declines the injected block for THIS request only - the picker is not consulted, no bytes join
     # the prompt, no serve is credited (an honest zero, not an empty one) - while the turn still
@@ -5332,7 +5553,7 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
                 in ("1", "on", "true")) and str(req.get("tool_choice") or "").lower() != "none":
             notice = MEMORY_OFF_NOTICE
         return (prepend_head(messages, notice) if notice else messages), {
-            "scope": scope, "user": last_user, "model": req.get("model"),
+            "scope": scope, "user": last_user, "user_all": user_all, "model": req.get("model"),
             "query": last_user, "classes": classes, "hits": [],
             # the request's embedder arm, so the TOOL the model calls searches the same arm the
             # block rode (2026-11-22): an arm-C A/B muted the passive arm only, and a "lexical vs
@@ -5361,7 +5582,8 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
         # request with no user text journals an answer nobody asked for: skip it).
         if not last_user.strip():
             return messages, None
-        return messages, {"scope": scope, "user": last_user, "model": req.get("model"), "query": query,
+        return messages, {"scope": scope, "user": last_user, "user_all": user_all,
+                          "model": req.get("model"), "query": query,
                           "classes": classes, "hits": [], "semantic": semantic}
     tblock, thits = None, None
     if rust is not None:
@@ -5374,7 +5596,8 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
     if tblock is None and thits is None:
         tblock, thits = mem.turn_block_for(messages, scope, [h["id"] for h in hits], classes,
                                            semantic=semantic)
-    ctx = {"scope": scope, "user": last_user, "model": req.get("model"), "query": query,
+    ctx = {"scope": scope, "user": last_user, "user_all": user_all, "model": req.get("model"),
+           "query": query,
            "classes": classes, "hits": [h["id"] for h in hits] + [h["id"] for h in thits],
            "semantic": semantic}
     # The Qwen chat template allows ONE system message, at index 0 ("System message must be at the
@@ -5537,6 +5760,8 @@ def service_from_config(directory: str, mcfg: dict, *, pg_uri: str | None = None
         turn_recall_limit=num("turn_recall_limit", 8),
         turn_block_chars=num("turn_block_chars", 2000),
         max_memories=num("max_memories", 0),
+        max_facts=num("max_facts", 2000),                    # everos-port 0.6: facts only, not DOC
+        derived_share_cap=num("derived_share_cap", 0.5, float),
         dedup_recall=flag("dedup_recall", True),
         encrypt=mcfg.get("encrypt") not in (None, False, 0, "", "off"),
         key_file=str(mcfg.get("key_file") or ""),

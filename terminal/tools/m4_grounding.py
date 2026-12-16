@@ -14,8 +14,8 @@ session coverage, and the mutation probe says the gold row present in the block 
 answer 0.808 of the time - so the evidence is there and the model still fails to ORDER it, which is
 the one job dates are for.
 
-Two arms, same 127 temporal questions, same sessions, same model, same decode (temp 0.8, 256 tok,
-reasoning off, memory muted - the shipped loop's own channel), two scratch stores built IN-PROCESS:
+Two arms, same 127 temporal questions, same sessions, same model, same decode (temp 0.8, 65536-token
+safe cap, reasoning_effort xhigh, memory muted; owner 2026-12-16), two scratch stores built IN-PROCESS:
 
   old    facts extracted with the pre-grounding prompt (the control, byte-identical prompt)
   new    facts extracted with the shipped dated prompt
@@ -35,8 +35,8 @@ GPU the engine owns. No venue boot, no second server: the current :8005 answers 
 and the scoring asks, with memory muted on every one.
 
 Score stage: per question, render the block from each scratch store (192/48k - the budget the filed
-arm C run used, so the probe shape matches m4_mutation's), answer at temp 0.8 / 500 tok / fresh
-conversation, judge with the official checker prompt locally (temp 0, 10 tok). Retrieval metrics
+arm C run used, so the probe shape matches m4_mutation's), answer at temp 0.8 / 65536-token cap / xhigh / fresh
+conversation, judge with the official checker prompt locally (temp 0, same xhigh/65536 cap). Retrieval metrics
 come from the provenance each fact carries {sid, pair, gold}: turn_top1/3, session_top1/3, and
 row_coverage - all defined against the EXTRACTED store, so the arms are comparable to each other;
 the venue's verbatim numbers (0.517 turn_top1, temporal 0.479 at full coverage) are the anchor of a
@@ -65,6 +65,7 @@ from strata_control.datafolder import data_dir                    # noqa: E402  
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 import lme_harness as H                                          # noqa: E402
+from memtest_paths import LME_DATA, lme_path                     # noqa: E402
 from curate_loop import extract_prompt, scrub, IDK               # noqa: E402  (the shipped prompt)
 from gate1_driver import norm                                    # noqa: E402  (the shipped dedupe key)
 from serve.memory import MemoryService                           # noqa: E402
@@ -113,13 +114,13 @@ def pairs_of(session: list[dict]) -> list[tuple[str, str, bool]]:
 
 
 def common(ap: argparse.ArgumentParser) -> None:
-    ap.add_argument("--data", default="/tmp/opencode/longmemeval/data/longmemeval_oracle.json")
+    ap.add_argument("--data", default=str(LME_DATA))
     ap.add_argument("--records", default="spikes/lme/armc-20261015-1rep.jsonl",
                     help="the filed venue run: whose type labels select the pool")
     ap.add_argument("--types", default="temporal-reasoning")
     ap.add_argument("--url", default="http://127.0.0.1:8005")
-    ap.add_argument("--store-old", default="/tmp/opencode/ground-old")
-    ap.add_argument("--store-new", default="/tmp/opencode/ground-new")
+    ap.add_argument("--store-old", default=lme_path("ground-old"))
+    ap.add_argument("--store-new", default=lme_path("ground-new"))
     ap.add_argument("--limit-q", type=int, default=0, help="first N questions only (smoke)")
     ap.add_argument("--max-facts", type=int, default=2, help="k in the extract ask (loop default)")
 
@@ -149,7 +150,7 @@ def store(a, arm: str) -> MemoryService:
 
 
 def ckpt_path(a, stage: str, arm: str) -> Path:
-    return Path(f"/tmp/opencode/ground-{stage}-{arm}.jsonl")
+    return Path(lme_path(f"ground-{stage}-{arm}.jsonl"))
 
 
 # ------------------------------------------------------------------ ingest ---------------------
@@ -158,7 +159,7 @@ def ingest(a) -> int:
     qs = questions(a)
     npairs = sum(sum(len(pairs_of(s)) for s in q["haystack_sessions"]) for q in qs)
     print(f"{len(qs)} questions, {npairs} pairs per arm, {len(ARMS)} arms = "
-          f"{2 * npairs} extraction asks (temp 0.8 / 256 tok / muted) - the cost of this arm",
+          f"{2 * npairs} extraction asks (temp 0.8 / 65536 tok / xhigh / muted) - the cost of this arm",
           flush=True)
     for arm, dated in ARMS:
         done = set()
@@ -191,7 +192,7 @@ def ingest(a) -> int:
                     try:
                         r = H.post(a.url, "/v1/chat/completions",
                                    {"model": "", "messages": [{"role": "user", "content": prompt}],
-                                    "max_tokens": 256, "temperature": 0.8, "reasoning_effort": "off"},
+                                    "max_tokens": H.ANSWER_MAX_TOKENS, "temperature": 0.8, "reasoning_effort": H.REASONING_EFFORT},
                                    headers={"X-Strata-Memory": "off"}, timeout=300.0)
                         ans = (r["choices"][0]["message"].get("content") or "").strip()
                     except Exception as e:                                        # noqa: BLE001
@@ -281,8 +282,8 @@ def score(a) -> int:
                 msgs = [{"role": "user", "content": f"{q['question']}\n\n{H.ANSWER_RULES['con']}"}]
             try:
                 r = H.post(a.url, "/v1/chat/completions",
-                           {"model": "", "messages": msgs, "max_tokens": 500, "temperature": 0.8,
-                            "reasoning_effort": "off"},
+                           {"model": "", "messages": msgs, "max_tokens": H.ANSWER_MAX_TOKENS, "temperature": 0.8,
+                            "reasoning_effort": H.REASONING_EFFORT},
                            headers={"X-Strata-Memory": "off"}, timeout=300.0)
                 hyp = (r["choices"][0]["message"].get("content") or "").strip()
             except Exception:                                                       # noqa: BLE001

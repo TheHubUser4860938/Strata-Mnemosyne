@@ -10,8 +10,9 @@ import collections
 import json
 import statistics
 import sys
+from memtest_paths import lme_path
 
-out = sys.argv[1] if len(sys.argv) > 1 else "/tmp/opencode/lme_oracle_full.jsonl"
+out = sys.argv[1] if len(sys.argv) > 1 else lme_path("lme_oracle_full.jsonl")
 lines = [json.loads(l) for l in open(out) if l.strip()]
 by_q = collections.defaultdict(list)
 for l in lines:

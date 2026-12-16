@@ -260,7 +260,7 @@ def main() -> int:
     ap.add_argument("--bank", choices=("r1", "r2"), default="r1", help="r1 = the built-in probes; "
                     "r2 = the published-benchmark bank (tools/m4_bank_r2.py, fetch first with "
                     "tools/m4_bench_fetch.py)")
-    ap.add_argument("--bench-dir", default="", help="r2 data dir (default Strata-data/bench)")
+    ap.add_argument("--bench-dir", default="", help="r2 data dir (default /tank/Memory-Tests/bench)")
     ap.add_argument("--force", action="store_true", help="r2: load even if file hashes moved")
     ap.add_argument("--full", action="store_true", help="r2: every row of every suite - the full "
                     "sets, not the fixed-stride samples (the owner's call, 2026-10-22)")

@@ -30,6 +30,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from serve.memory import attach, MemoryService                        # noqa: E402
+from memtest_paths import LME_DATA                                  # noqa: E402
 
 WORD = re.compile(r"[a-z0-9]+")
 
@@ -63,7 +64,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dir", default=os.environ.get("STRATA_STORE", "/home/eugene/Strata-data/memory-eval"))
     ap.add_argument("--corpus", default=os.environ.get(
-        "LME_CORPUS", os.path.expanduser("~/Strata-data/bench/longmemeval_oracle.json")))
+        "LME_CORPUS", str(LME_DATA)))
     ap.add_argument("--extra-ids", default="", help="comma list of ids the owner named")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--sample", type=int, default=25)

@@ -55,6 +55,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # the offline arm opens serve.memory
 import lme_harness as H                                          # noqa: E402
+from memtest_paths import LME_DATA                              # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -220,7 +221,7 @@ def prepare_offline(store_dir: str, model: str, threads: int, work: Path) -> tup
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--data", required=True)
+    ap.add_argument("--data", default=str(LME_DATA))
     ap.add_argument("--map", dest="map_path", required=True, help="the gold sidecar the ingest wrote")
     ap.add_argument("--url", default="http://127.0.0.1:8005")
     ap.add_argument("--offline", default="", help="run against a COPY of this store dir, in-process")

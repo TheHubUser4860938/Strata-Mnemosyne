@@ -269,5 +269,37 @@ class StateLaneKey(unittest.TestCase):
         self.assertEqual(state_text("", "no key, no prefix"), "no key, no prefix")
 
 
+class AttrSubclass(unittest.TestCase):
+    """everos-port 0.5 (2026-12-16): fact_class reads ATTR - a personal claim is shelved by
+    whose words ground it. ATTR: attributed never lands on plain USR (the third-party
+    family/religion row that was laundered into USR); observed carries USR/OBS; user-stated
+    facts keep their USR / USR/PREF subclasses; non-USR shelves are untouched."""
+
+    def test_attributed_family_claim_never_plain_usr(self):
+        text = "The user's family and daughter follow the Catholic religion"
+        self.assertEqual(fact_class(text, "user", "fact"), "USR", "keyword law alone lands on USR")
+        self.assertEqual(fact_class(text, "user", "fact", "attributed"), "USR/ATTRIB")
+
+    def test_attributed_preference_is_not_a_user_preference(self):
+        self.assertEqual(fact_class("The user prefers tabs over spaces", "user", "fact", "attributed"),
+                         "USR/ATTRIB")
+
+    def test_observed_personal_fact_is_usr_obs(self):
+        self.assertEqual(fact_class("The user's family moved house", "user", "fact", "observed"),
+                         "USR/OBS")
+        self.assertEqual(fact_class("The user prefers tabs over spaces", "user", "fact", "observed"),
+                         "USR/OBS")
+
+    def test_user_attr_keeps_the_user_subclasses(self):
+        self.assertEqual(fact_class("The user prefers tabs over spaces", "user", "fact", "user"),
+                         "USR/PREF")
+        self.assertEqual(fact_class("The user's family lives in a house", "user", "fact", "user"),
+                         "USR")
+
+    def test_non_usr_shelves_are_untouched_by_attr(self):
+        self.assertEqual(fact_class("decided to ship the router", "project", "fact", "attributed"),
+                         "DEC")
+
+
 if __name__ == "__main__":
     sys.exit(unittest.main(verbosity=2))

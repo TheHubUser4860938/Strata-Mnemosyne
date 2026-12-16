@@ -14,7 +14,7 @@ the gold map instead: row-id -> session-id (the sidecar every probe already trus
 haystack date. The store never carried the benchmark's dates; the sidecar always did.
 
 Two arms per question, in-process from the embedded venue copy, memory muted, the shipped shape
-(block in the system head, question from the user, temp 0.8 / 500 tok, official checker judge):
+(block in the system head, question from the user, temp 0.8 / 65536-token cap / xhigh, official checker judge):
 
   default   the block exactly as recall ranks it (the product's order: RRF fusion)
   chrono    the SAME hits re-sorted ASCENDING by their session's date (stable, so same-date rows
@@ -60,20 +60,21 @@ from strata_control.datafolder import data_dir                    # noqa: E402  
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 import lme_harness as H                                          # noqa: E402
+from memtest_paths import LME_DATA, lme_path                     # noqa: E402
 from serve.memory import MemoryService                           # noqa: E402
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--records", default="spikes/lme/armc-20261015-1rep.jsonl")
-    ap.add_argument("--data", default="/tmp/opencode/longmemeval/data/longmemeval_oracle.json")
-    ap.add_argument("--map", dest="mpath", default="/tmp/opencode/lme_oracle_full.jsonl.map",
+    ap.add_argument("--data", default=str(LME_DATA))
+    ap.add_argument("--map", dest="mpath", default=lme_path("lme_oracle_full.jsonl.map"),
                     help="row-id -> (has_answer, session_id); the dates come from here, not the rows")
-    ap.add_argument("--store", default="/tmp/opencode/venue-ab-store/hyb")
+    ap.add_argument("--store", default=lme_path("venue-ab-store", "hyb"))
     ap.add_argument("--url", default="http://127.0.0.1:8005")
     ap.add_argument("--types", default="temporal-reasoning")
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--out", default="/tmp/opencode/rerank-temporal.jsonl")
+    ap.add_argument("--out", default=lme_path("rerank-temporal.jsonl"))
     a = ap.parse_args()
 
     data = {q["question_id"]: q for q in json.load(open(a.data))}
@@ -121,8 +122,8 @@ def main() -> int:
                     {"role": "user", "content": f"{q['question']}\n\n{H.ANSWER_RULES['con']}"}]
             try:
                 resp = H.post(a.url, "/v1/chat/completions",
-                              {"model": "", "messages": msgs, "max_tokens": 500, "temperature": 0.8,
-                               "reasoning_effort": "off"},
+                              {"model": "", "messages": msgs, "max_tokens": H.ANSWER_MAX_TOKENS, "temperature": 0.8,
+                               "reasoning_effort": H.REASONING_EFFORT},
                               headers={"X-Strata-Memory": "off"}, timeout=300.0)
                 text = (resp["choices"][0]["message"].get("content") or "").strip()
             except Exception:                                       # noqa: BLE001

@@ -19,7 +19,8 @@ from pathlib import Path
 
 from serve.frontend import ChatTemplate
 from serve.memory import (MemoryService as _BaseMemoryService, norm_text, request_state,
-                          time_bound, tool_result, glossary_map, shelf_vote, LINKS_PER_ROW)
+                          time_bound, tool_result, tool_remember, glossary_map, shelf_vote,
+                          LINKS_PER_ROW)
 from serve.server import (ByteTokenizer, Cartridges, CartMinter, MockEngine, Service, serve, stand_on,
                           curate_argv, curate_lock)
 
@@ -1202,6 +1203,509 @@ class MemoryToolRounds(unittest.TestCase):
                     self.assertEqual(m.tool_rounds, want)
                 finally:
                     m.close()
+
+
+class MemoryRememberTool(unittest.TestCase):
+    """memory_remember (everos-port Phase 0.2, 2026-12-16): the model's explicit write tool.
+    The scripted engine writes one memory_remember call and then the answer; every promise the
+    tool description makes is enforced SERVER-SIDE, so each test asserts the store row (or its
+    absence) and the client-visible trace, never the model's intent."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tok = ByteTokenizer()
+        self.svc = None
+        self.httpd = None
+
+    def _teardown(self):
+        if self.httpd is not None:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+            self.httpd = None
+        if self.svc is not None:
+            if self.svc.memory is not None:
+                self.svc.memory.close()
+            self.svc = None
+
+    def tearDown(self):
+        self._teardown()
+        self.tmp.cleanup()
+
+    def boot(self, *scripts):
+        self._teardown()
+        self.engine = MockEngine(self.tok, list(scripts) + ["the mock answer after tool"],
+                                 max_context=131072)
+        self.svc = Service(self.engine, self.tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        self.svc.memory = MemoryService(self.tmp.name, tool=True)
+        self.httpd = serve(self.svc, port=0)
+        self.port = self.httpd.server_address[1]
+
+    @staticmethod
+    def call(text, **params):
+        """One template tool call; `class` rides as **{'class': ...} (a Python keyword)."""
+        p = {"text": text, **params}
+        parts = []
+        for k, v in p.items():
+            val = json.dumps(list(v)) if isinstance(v, (list, tuple)) else str(v)
+            parts.append(f"<parameter={k}>\n{val}\n</parameter>")
+        return ("<tool_call>\n<function=memory_remember>\n" + "\n".join(parts)
+                + "\n</function>\n</tool_call>")
+
+    def http(self, verb, path, body=None, headers=()):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        hdrs = {"Content-Type": "application/json"}
+        hdrs.update({k: v for k, v in headers})
+        conn.request(verb, path, json.dumps(body) if body is not None else None, hdrs)
+        r = conn.getresponse()
+        data = r.read().decode()
+        conn.close()
+        try:
+            return r.status, json.loads(data)
+        except ValueError:
+            return r.status, data
+
+    def chat(self, content, extra=None, headers=()):
+        req = {"model": "m", "max_tokens": 1024, "reasoning_effort": "off",
+               "messages": [{"role": "user", "content": content}]}
+        req.update(extra or {})
+        st, body = self.http("POST", "/v1/chat/completions", req, headers=headers)
+        self.assertEqual(st, 200, body)
+        return body["choices"][0]["message"]
+
+    def results(self, trace):
+        return [e for e in (trace or []) if e.get("event") == "result"]
+
+    def rows(self, text=None):
+        with self.svc.memory.lock:
+            if text is None:
+                r = self.svc.memory.conn.execute(
+                    "select id, scope, text, source, confidence, class, provenance from memories"
+                    " where invalid_at is null order by id").fetchall()
+            else:
+                r = self.svc.memory.conn.execute(
+                    "select id, scope, text, source, confidence, class, provenance from memories"
+                    " where invalid_at is null and text=%s order by id", (text,)).fetchall()
+            self.svc.memory.conn.commit()
+        return r
+
+    def test_chat_roundtrip_stores_a_stated_row_with_provenance(self):
+        text = "The user prefers tabs over spaces in Go files"
+        self.boot(self.call(text, **{"class": "USR/PREF", "why": "standing style preference",
+                                     "evidence": [12]}))
+        msg = self.chat("please remember: I prefer tabs over spaces in Go files",
+                        headers=[("X-Strata-Memory-Scope", "fw")])
+        self.assertEqual(msg["content"], "the mock answer after tool",
+                         "round-2 answer is the reply; the tool round stays internal")
+        trace = msg.get("strata_mcp") or []
+        calls = [e for e in trace if e.get("event") == "call" and e.get("name") == "memory_remember"]
+        self.assertEqual(len(calls), 1, "the server ran memory_remember itself (trace carries the round)")
+        self.assertEqual(calls[0].get("tool"), "remember")
+        res = self.results(trace)
+        self.assertTrue(res and res[0]["ok"], res)
+        stored = json.loads(res[0]["text"])
+        self.assertTrue(stored["stored"])
+        rows = self.rows(text)
+        self.assertEqual(len(rows), 1, "exactly one row landed")
+        row = rows[0]
+        self.assertEqual(row[0], stored["id"])
+        self.assertEqual(row[1], "fw", "the conversation's scope, not the user profile by accident")
+        self.assertEqual(row[3], "stated")
+        self.assertAlmostEqual(row[4], 0.9)
+        self.assertEqual(row[5], "USR/PREF")
+        self.assertEqual(row[6].get("tool"), "memory_remember")
+        self.assertEqual(row[6].get("why"), "standing style preference")
+        self.assertEqual(row[6].get("evidence"), [12])
+        self.assertEqual(self.svc.memory.stats()["tool"]["remembers"], 1)
+
+    def test_anthropic_route_runs_the_same_loop(self):
+        text = "The user prefers Neovim as their editor"
+        self.boot(self.call(text, **{"class": "USR/PREF"}))
+        st, body = self.http("POST", "/v1/messages",
+                             {"model": "m", "max_tokens": 1024, "thinking": {"type": "disabled"},
+                              "messages": [{"role": "user",
+                                            "content": "remember that I prefer Neovim"}]},
+                             headers=[("X-Strata-Memory-Scope", "fw")])
+        self.assertEqual(st, 200, body)
+        self.assertEqual([b["text"] for b in body["content"] if b["type"] == "text"],
+                         ["the mock answer after tool"])
+        self.assertEqual(len(self.rows(text)), 1, "the Claude-route call wrote the row too")
+
+    def test_responses_route_runs_the_same_loop(self):
+        text = "The user's build machine runs Fedora"
+        self.boot(self.call(text, **{"class": "USR"}))
+        st, body = self.http("POST", "/v1/responses",
+                             {"model": "m", "max_output_tokens": 1024,
+                              "reasoning": {"effort": "off"},
+                              "input": "remember that my build machine runs Fedora"},
+                             headers=[("X-Strata-Memory-Scope", "fw")])
+        self.assertEqual(st, 200, body)
+        texts = [c["text"] for item in body["output"] if item["type"] == "message"
+                 for c in item.get("content", []) if c.get("type") == "output_text"]
+        self.assertEqual(texts, ["the mock answer after tool"])
+        self.assertFalse([i for i in body["output"] if i["type"] == "function_call"])
+        self.assertEqual(len(self.rows(text)), 1, "the Codex-route call wrote the row too")
+
+    def test_class_allowlist_rejects_doc_and_other_shelves(self):
+        self.boot(self.call("the engine stores documents as DOC rows", **{"class": "DOC"}))
+        msg = self.chat("store this")
+        res = self.results(msg.get("strata_mcp"))
+        self.assertTrue(res and not res[0]["ok"])
+        self.assertIn("class must be one of", res[0]["text"])
+        self.assertEqual(self.rows(), [], "a refused class never reaches the store")
+        self.assertEqual(self.svc.memory.stats()["tool"]["remembers"], 0)
+
+    def test_task_state_is_rejected(self):
+        self.boot(self.call("The user plans to implement the router after rebooting",
+                            **{"class": "USR"}))
+        msg = self.chat("what's next?")
+        res = self.results(msg.get("strata_mcp"))
+        self.assertTrue(res and not res[0]["ok"])
+        self.assertIn("task/session state", res[0]["text"])
+        self.assertEqual(self.rows(), [])
+
+    def test_sensitive_politics_without_quote_is_refused(self):
+        self.boot(self.call("The user is a registered Democrat", **{"class": "POL"}))
+        msg = self.chat("I prefer tabs over spaces in Go files")
+        res = self.results(msg.get("strata_mcp"))
+        self.assertTrue(res and not res[0]["ok"])
+        self.assertIn("sensitive subject (politics)", res[0]["text"])
+        self.assertIn("quote", res[0]["text"])
+        self.assertEqual(self.rows(), [])
+
+    def test_sensitive_politics_with_a_verbatim_quote_is_stored(self):
+        quote = "I voted Green in the last election"
+        text = "The user voted for the Green party in the last election"
+        self.boot(self.call(text, **{"class": "POL", "quote": quote}))
+        msg = self.chat("I voted Green in the last election, and I prefer tabs over spaces",
+                        headers=[("X-Strata-Memory-Scope", "fw")])
+        res = self.results(msg.get("strata_mcp"))
+        self.assertTrue(res and res[0]["ok"], res)
+        rows = self.rows(text)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][3], "stated")
+        self.assertEqual(rows[0][6].get("quote"), quote)
+
+    def test_a_paraphrased_quote_does_not_ground_a_sensitive_write(self):
+        self.boot(self.call("The user is Catholic",
+                            **{"class": "USR", "quote": "the user is a devout catholic"}))
+        msg = self.chat("I like tea in the morning")
+        res = self.results(msg.get("strata_mcp"))
+        self.assertTrue(res and not res[0]["ok"])
+        self.assertIn("sensitive subject (religion)", res[0]["text"])
+        self.assertEqual(self.rows(), [])
+
+    def test_duplicate_call_dedupes_to_the_same_row(self):
+        text = "The user's preferred editor is Neovim"
+        call = self.call(text, **{"class": "USR/PREF"})
+        self.boot(call, "answer one", call, "answer two")
+        m1 = self.chat("remember I prefer Neovim")
+        m2 = self.chat("remember I prefer Neovim")
+        self.assertEqual(m1["content"], "answer one")
+        self.assertEqual(m2["content"], "answer two")
+        r1 = json.loads(self.results(m1.get("strata_mcp"))[0]["text"])
+        r2 = json.loads(self.results(m2.get("strata_mcp"))[0]["text"])
+        self.assertFalse(r1["deduped"])
+        self.assertTrue(r2["deduped"])
+        self.assertEqual(r1["id"], r2["id"], "a repeated write answers the existing row")
+        self.assertEqual(len(self.rows(text)), 1, "one active row, not two")
+
+    def prompt_text(self):
+        return bytes(t for t in self.engine.last_prompt if t < 256).decode("utf-8", "replace")
+
+    def test_tool_is_absent_when_tool_choice_is_none(self):
+        call = self.call("The user prefers tabs", **{"class": "USR/PREF"})
+        # chat
+        self.boot(call)
+        msg = self.chat("remember I prefer tabs", extra={"tool_choice": "none"})
+        self.assertNotIn("strata_mcp", msg)
+        self.assertNotIn("memory_remember", self.prompt_text(),
+                         "tool_choice:none offers no memory tool to the model")
+        self.assertEqual(self.rows(), [])
+        # /v1/messages
+        self.boot(call)
+        st, body = self.http("POST", "/v1/messages",
+                             {"model": "m", "max_tokens": 1024, "thinking": {"type": "disabled"},
+                              "tool_choice": {"type": "none"},
+                              "messages": [{"role": "user", "content": "remember I prefer tabs"}]})
+        self.assertEqual(st, 200, body)
+        self.assertNotIn("memory_remember", self.prompt_text())
+        self.assertEqual(self.rows(), [])
+        # /v1/responses (the Responses route leaves declared_only off by design, so an undeclared
+        # call comes back as a function_call item for the client - what must not happen is the
+        # server OFFERING or EXECUTING the tool)
+        self.boot(call)
+        st, body = self.http("POST", "/v1/responses",
+                             {"model": "m", "max_output_tokens": 1024,
+                              "reasoning": {"effort": "off"}, "tool_choice": "none",
+                              "input": "remember I prefer tabs"})
+        self.assertEqual(st, 200, body)
+        self.assertNotIn("memory_remember", self.prompt_text(),
+                         "tool_choice:none offered no memory tool to the model")
+        self.assertEqual(self.rows(), [], "and the server did not run the undeclared call")
+
+
+class ProposalQuarantine(unittest.TestCase):
+    """everos-port 0.4: op=propose / proposals / promote / reject over HTTP. A proposal is never
+    a memory row until promoted; promotion carries the same gate as memory_remember (task state
+    refused, sensitive subjects need user-stated attr + verbatim quote)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tok = ByteTokenizer()
+        self.engine = MockEngine(self.tok, "the mock answer", max_context=131072)
+        self.svc = Service(self.engine, self.tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        self.svc.memory = MemoryService(self.tmp.name, tool=True)
+        self.httpd = serve(self.svc, port=0)
+        self.port = self.httpd.server_address[1]
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.svc.memory.close()
+        self.tmp.cleanup()
+
+    def http(self, verb, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        conn.request(verb, path, json.dumps(body) if body is not None else None,
+                     {"Content-Type": "application/json"})
+        r = conn.getresponse()
+        data = r.read().decode()
+        conn.close()
+        try:
+            return r.status, json.loads(data)
+        except ValueError:
+            return r.status, data
+
+    def post(self, **body):
+        return self.http("POST", "/memory", body)
+
+    def test_propose_quarantines_and_dedupes(self):
+        before = self.svc.memory.stats()["facts"]
+        st, body = self.post(op="propose", kind="fact", scope="fw",
+                             payload={"text": "The Quillon cache is 64 MB", "class": "TECH",
+                                      "provenance": {"turn_id": 7, "attribution": "user",
+                                                     "source_quote": "the Quillon cache is 64 MB"}},
+                             evidence={"turn_id": 7}, confidence=0.7)
+        self.assertEqual(st, 200, body)
+        pid = body["proposal"]["id"]
+        self.assertFalse(body["proposal"]["deduped"])
+        st, body = self.post(op="propose", scope="fw",
+                             payload={"text": "the   Quillon cache is 64 mb!", "class": "TECH"},
+                             evidence={"turn_id": 8})
+        self.assertEqual(st, 200, body)
+        self.assertTrue(body["proposal"]["deduped"])
+        self.assertEqual(body["proposal"]["id"], pid)
+        self.assertEqual(self.svc.memory.stats()["facts"], before,
+                         "a proposal is not a memory row")
+        st, body = self.post(op="proposals", status="proposed", scope="fw")
+        self.assertEqual(st, 200, body)
+        self.assertEqual([p["id"] for p in body["proposals"]], [pid])
+        self.assertEqual(body["counts"]["proposed"], 1)
+        ev = body["proposals"][0]["evidence"]
+        self.assertEqual(ev["turn_id"], 8)
+        self.assertEqual(ev["turn_ids"], [7, 8], "distinct turns accumulate on dedupe")
+
+    def test_promote_moves_into_memories_with_provenance_and_decides(self):
+        st, body = self.post(op="propose", kind="fact", scope="fw",
+                             payload={"text": "The user decided: Postgres is the base of Strata.",
+                                      "class": "DEC", "source": "curation-2026-12-16",
+                                      "confidence": 0.85,
+                                      "provenance": {"turn_id": 7, "attribution": "user",
+                                                     "source_quote": "decide Postgres is the base"}},
+                             evidence={"turn_id": 7})
+        self.assertEqual(st, 200, body)
+        pid = body["proposal"]["id"]
+        st, body = self.post(op="promote", id=pid)
+        self.assertEqual(st, 200, body)
+        mid = body["proposal"]["memory_id"]
+        self.assertEqual(body["proposal"]["status"], "approved")
+        with self.svc.memory.lock:
+            row = self.svc.memory.conn.execute(
+                "select scope, text, source, confidence, class, provenance from memories where id=%s",
+                (mid,)).fetchone()
+            self.svc.memory.conn.commit()
+        self.assertEqual(row[0], "fw")
+        self.assertEqual(row[2], "curation-2026-12-16")
+        self.assertAlmostEqual(row[3], 0.85)
+        self.assertEqual(row[4], "DEC")
+        self.assertEqual(row[5].get("proposal_id"), pid)
+        st, body = self.post(op="promote", id=pid)
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["proposal"]["status"], "approved")
+        self.assertFalse(body["proposal"]["changed"])
+
+    def test_promote_refuses_task_state_and_sensitive_derived(self):
+        st, body = self.post(op="propose", kind="fact", scope="fw",
+                             payload={"text": "The user plans to implement the router after rebooting",
+                                      "class": "DEC"})
+        pid_task = body["proposal"]["id"]
+        st, body = self.post(op="promote", id=pid_task)
+        self.assertEqual(st, 400, body)
+        st, body = self.post(op="propose", kind="fact", scope="fw",
+                             payload={"text": "The user is Catholic", "class": "USR",
+                                      "provenance": {"attribution": "attributed"}})
+        pid_sens = body["proposal"]["id"]
+        st, body = self.post(op="promote", id=pid_sens)
+        self.assertEqual(st, 400, body)
+        st, body = self.post(op="propose", kind="fact", scope="fw",
+                             payload={"text": "The user is a practising Catholic", "class": "USR",
+                                      "provenance": {"attribution": "user",
+                                                     "source_quote": "I am a practising Catholic",
+                                                     "quote_ok": True}})
+        pid_ok = body["proposal"]["id"]
+        st, body = self.post(op="promote", id=pid_ok)
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["proposal"]["status"], "approved")
+
+    def test_do_not_record_vetoes_every_write_and_retires_the_row(self):
+        text = "The secret codename is blue-orchid"
+        st, body = self.post(op="remember", text=text, scope="fw", **{"class": "USR"})
+        self.assertEqual(st, 200, body)
+        mid = body["id"]
+        st, body = self.post(op="do_not_record", text="the secret codename is blue-orchid!")
+        self.assertEqual(st, 200, body)
+        d = body["do_not_record"]
+        self.assertTrue(d["recorded"])
+        self.assertIn(mid, d["retired"], "a matching active row is retired, never surfaced again")
+        st, body = self.post(op="remember", text=text, scope="fw")
+        self.assertEqual(st, 400, body)
+        st, body = self.post(op="propose", kind="fact", scope="fw",
+                             payload={"text": text, "class": "USR"})
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["proposal"]["status"], "skipped")
+        self.assertEqual(body["proposal"]["reason"], "do_not_record")
+        st, body = self.post(op="proposals", status="proposed")
+        self.assertEqual(body["proposals"], [], "a vetoed fact is never queued")
+        out = tool_remember(self.svc.memory, {"text": text, "class": "USR"}, "fw",
+                            {"scope": "fw", "user": "x", "user_all": "x"})
+        self.assertFalse(out["ok"])
+        self.assertIn("do-not-record", out["text"])
+
+    def test_reject_missing_and_menu(self):
+        st, body = self.post(op="propose", scope="fw",
+                             payload={"text": "something to reject", "class": "USR"})
+        pid = body["proposal"]["id"]
+        st, body = self.post(op="reject", id=pid, note="not durable")
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["proposal"]["status"], "rejected")
+        self.assertTrue(body["proposal"]["changed"])
+        st, body = self.post(op="reject", id=999999)
+        self.assertEqual(st, 400, body)
+        st, body = self.post(op="nope")
+        self.assertEqual(st, 400)
+        self.assertIn("propose", body["error"]["message"])
+        self.assertIn("proposals", body["error"]["message"])
+
+
+class FactBudget(unittest.TestCase):
+    """everos-port 0.6 (2026-12-16): the fact budget counts FACTS (non-DOC), has its own
+    max_facts knob (default 2,000), and derived_share_cap bounds the curation-% share of it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_defaults_and_stats_expose_the_fact_budget(self):
+        m = MemoryService(os.path.join(self.tmp.name, "a"))
+        try:
+            self.assertEqual(m.max_facts, 2000)
+            self.assertEqual(m.derived_share_cap, 0.5)
+            st = m.stats()
+            self.assertEqual(st["max_facts"], 2000)
+            self.assertEqual(st["fact_cap"], 2000)
+            self.assertEqual(st["derived_share_cap"], 0.5)
+        finally:
+            m.close()
+
+    def test_pressure_and_eviction_count_facts_not_doc_chunks(self):
+        m = MemoryService(os.path.join(self.tmp.name, "b"), max_facts=2)
+        try:
+            for i in range(3):
+                m.remember(f"doc passage {i}", scope="doc", source="doc-index-test",
+                           guard=False, exact=False)
+            m.remember("fact one", scope="fw")
+            st = m.stats()
+            self.assertEqual(st["doc_chunks"], 3)
+            self.assertEqual(st["facts"], 1)
+            self.assertFalse(st["pressure"], "doc chunks do not count toward max_facts")
+            self.assertEqual(st["over_cap"], 0)
+            m.remember("fact two", scope="fw")
+            self.assertTrue(m.stats()["pressure"], "2/2 facts >= 80% of the fact cap")
+            r3 = m.remember("fact three", scope="fw")
+            self.assertIn("evicted", r3)
+            self.assertEqual(m.stats()["facts"], 2)
+            self.assertEqual(m.stats()["doc_chunks"], 3,
+                             "DOC rows are never evicted by the fact budget")
+        finally:
+            m.close()
+
+    def test_derived_share_cap_bounds_curation_rows(self):
+        m = MemoryService(os.path.join(self.tmp.name, "c"), max_facts=4, derived_share_cap=0.5)
+        try:
+            for i in range(2):
+                m.remember(f"stated fact {i}", scope="fw", confidence=0.9)
+            d1 = m.remember("curation fact one", scope="fw", source="curation-2026-12-16",
+                            confidence=0.9)
+            d2 = m.remember("curation fact two", scope="fw", source="curation-2026-12-16",
+                            confidence=0.6)
+            self.assertNotIn("evicted", d1)
+            self.assertNotIn("evicted", d2, "2 of 4 is exactly the 0.5 share")
+            self.assertEqual(m.stats()["trust_tier"]["derived_rows"], 2)
+            d3 = m.remember("curation fact three", scope="fw", source="curation-2026-12-16",
+                            confidence=0.95)
+            self.assertIn("evicted", d3)
+            self.assertEqual(d3["evicted"], [d2["id"]],
+                             "the lowest-confidence derived row goes first, stated rows untouched")
+            self.assertEqual(m.stats()["trust_tier"]["derived_rows"], 2)
+            ids = {x["id"] for x in m.list_memories(limit=50)}
+            self.assertIn(d1["id"], ids)
+        finally:
+            m.close()
+
+    def test_zero_on_both_caps_means_unlimited(self):
+        """Owner, 2026-12-16: 0 means UNLIMITED on each cap; a venue store runs both 0."""
+        m = MemoryService(os.path.join(self.tmp.name, "zero"), max_memories=0, max_facts=0)
+        try:
+            self.assertEqual(m._fact_cap(), 0)
+            for i in range(6):
+                r = m.remember(f"fact {i}", scope="fw")
+                self.assertNotIn("evicted", r)
+            st = m.stats()
+            self.assertEqual(st["facts"], 6)
+            self.assertEqual(st["fact_cap"], 0)
+            self.assertFalse(st["pressure"])
+            self.assertEqual(st["over_cap"], 0)
+        finally:
+            m.close()
+
+    def test_zero_on_one_cap_does_not_disarm_the_other(self):
+        m = MemoryService(os.path.join(self.tmp.name, "onezero"), max_memories=0, max_facts=2)
+        try:
+            self.assertEqual(m._fact_cap(), 2, "0 is unlimited, not 'the smaller cap'")
+            m.remember("fact a", scope="fw")
+            m.remember("fact b", scope="fw")
+            r = m.remember("fact c", scope="fw")
+            self.assertIn("evicted", r)
+            self.assertEqual(m.stats()["facts"], 2)
+        finally:
+            m.close()
+
+    def test_max_memories_remains_an_armed_fact_cap(self):
+        m = MemoryService(os.path.join(self.tmp.name, "d"), max_memories=3, max_facts=2000)
+        try:
+            self.assertEqual(m._fact_cap(), 3, "whichever armed cap is smaller wins")
+            for i in range(3):
+                m.remember(f"doc chunk {i}", scope="doc", source="doc-index-x",
+                           guard=False, exact=False)
+            self.assertFalse(m.stats()["pressure"], "3 doc chunks do not fill a fact cap of 3")
+            m.remember("fact a", scope="fw")
+            m.remember("fact b", scope="fw")
+            m.remember("fact c", scope="fw")
+            self.assertTrue(m.stats()["pressure"])
+        finally:
+            m.close()
 
 
 class Cartridge(unittest.TestCase):

@@ -373,6 +373,7 @@ from serve.structured import StructuredOutputError, prepare_format, validated_js
 from serve import responses as responses_api  # noqa: E402
 from serve.responses import ResponsesError, error_body as responses_error_body  # noqa: E402
 from serve import memory as memory_api  # noqa: E402  # memory-core fork: built-in harness-independent recall
+from serve import memory_proposals     # noqa: E402  # everos-port 0.4: the proposals quarantine table
 from serve import images as images_api  # noqa: E402
 
 
@@ -8399,7 +8400,7 @@ def _debug_req(api, req, messages, tools, max_new, thinking, prompt_tokens):
 
 # ------------------------------------------------------------------------------------------------ MCP tool loop
 def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new, max_req, sampling, cancel,
-                 mcp_names, memory_name=None, memory_ctx=None, reason_name=None):
+                 mcp_names, memory_tools=None, memory_ctx=None, reason_name=None):
     """Service.run with the MCP tools executed here: the model writes a call to an MCP tool, the server runs it, adds
     the call and its result to the conversation and lets the model continue - up to `max_rounds` times (0: no
     round limit at all; the rounds end when the model stops writing calls, when the context fills or on cancel).
@@ -8411,16 +8412,19 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
     turn as always (the client answers it).  MCP calls written in the same answer are then not run (their results
     could not reach the model before the client's).
 
-    `memory_name`/`memory_ctx` (C, agentic recall 2026-10-12): when set, the memory_search tool is served HERE too -
-    the same loop, the same client-visible trace, but the executor is the local store (no hub, no thread: an FTS
-    search is milliseconds).  `hub` may be None when only the memory tool runs.
+    `memory_tools`/`memory_ctx` (C, agentic recall 2026-10-12; everos-port 0.2 widened one name to a set): the set of
+    local memory tool names this request offered - memory_search is served HERE (tool_result) and memory_remember
+    too (tool_remember: the server-side write gate) - the same loop, the same client-visible trace, but the executor
+    is the local store (no hub, no thread: an FTS search is milliseconds, a write is one row).  `hub` may be None
+    when only a memory tool runs.
 
     `reason_name` (v1.5, 2026-10-17): the same local-executor deal for the reason_mode tool - the model steers its
     own mode, the answer pins to `messages`' conversation (the loop holds the conversation, so the HTTP door's
     "last" race does not exist here).  Both local tools can ride one loop at once."""
+    memory_tools = set(memory_tools or ())
     max_rounds = int(hub.settings["max_rounds"]) if hub is not None else 3
-    if memory_name:
-        mcp_names = set(mcp_names) | {memory_name}
+    if memory_tools:
+        mcp_names = set(mcp_names) | memory_tools
         # the memory tool's own per-request budget (config memory.tool_rounds, 2026-10-17): the
         # loop's cap is the WIDEST family it serves, so an MCP hub's number never throttles the
         # local search tool below its own, and 0 (unlimited) lets the model browse its store at
@@ -8463,15 +8467,22 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
         rounds += 1
         results = []
         for c in calls:
-            if memory_name and c.name == memory_name:
+            if c.name in memory_tools:
                 # the local store answers in milliseconds: no worker thread, no heartbeats - the same
                 # events in the same order, so the client's trace and the loop below never fork
+                is_remember = c.name == memory_api.MEMORY_REMEMBER_TOOL["name"]
                 yield "mcp", {"event": "call", "id": c.id, "name": c.name, "server": "memory",
-                              "tool": "search", "arguments": c.arguments, "round": rounds}
-                r = memory_api.tool_result(svc.memory, c.arguments,
-                                           (memory_ctx or {}).get("scope") or "default",
-                                           (memory_ctx or {}).get("classes"),
-                                           semantic=(memory_ctx or {}).get("semantic", True))
+                              "tool": "remember" if is_remember else "search",
+                              "arguments": c.arguments, "round": rounds}
+                if is_remember:
+                    r = memory_api.tool_remember(svc.memory, c.arguments,
+                                                 (memory_ctx or {}).get("scope") or "default",
+                                                 memory_ctx or {})
+                else:
+                    r = memory_api.tool_result(svc.memory, c.arguments,
+                                               (memory_ctx or {}).get("scope") or "default",
+                                               (memory_ctx or {}).get("classes"),
+                                               semantic=(memory_ctx or {}).get("semantic", True))
                 print(f"[strata] tool {c.name}: {'ok' if r['ok'] else 'error'}, {r['chars']:,} characters in "
                       f"{r['ms']} ms", flush=True)
                 results.append(r["text"])
@@ -11396,6 +11407,111 @@ def make_handler(svc: Service):
                     # today's shape; {"op":"carts","full":false} asks for the thin rows the card reads.
                     r = {"carts": svc.carts.carts(str(req.get("name") or ""),
                                                   full=req.get("full") is not False)}
+            elif op == "do_not_record":
+                # everos-port 0.5: the user's veto. {"text"} or {"id"} -> stores only the
+                # normalized-text sha256 in do_not_record and retires any matching active fact;
+                # remember / memory_remember / propose / promote refuse the same fingerprint.
+                text = req.get("text")
+                if text is None and req.get("id") is not None:
+                    with svc.memory.lock:
+                        row = svc.memory.conn.execute(
+                            "select text from memories where id = %s", (int(req["id"]),)).fetchone()
+                        svc.memory.conn.commit()
+                    text = row[0] if row else ""
+                r = {"do_not_record": svc.memory.do_not_record(str(text or ""))}
+            elif op == "propose":
+                # everos-port 0.4: unreviewed writes wait in `proposals`, never in memories/search.
+                # {"kind"?: "fact"|"case"|"skill"|"profile", "scope"?, "payload": {...} (or flat
+                # text/class/lane/why/attr/quote/provenance/source), "evidence"?: {...},
+                # "confidence"?, "note"?} -> {"proposal": {"id","deduped","status"}}
+                payload = req.get("payload")
+                if not isinstance(payload, dict) or not payload:
+                    payload = {k: req[k] for k in ("text", "class", "lane", "why", "attr", "quote",
+                                                   "provenance", "source", "confidence")
+                               if k in req and req[k] is not None}
+                evidence = req.get("evidence")
+                if not isinstance(evidence, dict):
+                    evidence = {k: req[k] for k in ("turn_id", "turn_ids", "probe", "gold", "passes",
+                                                    "cls", "memory_ids", "case_ids")
+                                if k in req and req[k] is not None}
+                conf = req.get("confidence")
+                if conf is None and isinstance(payload, dict):
+                    conf = payload.get("confidence")
+                dtext = str(payload.get("text") or "") if isinstance(payload, dict) else ""
+                if dtext.strip() and svc.memory.is_do_not_record(dtext):
+                    # the do-not-record veto: never queued, never re-proposed
+                    r = {"proposal": {"id": None, "deduped": False, "status": "skipped",
+                                      "reason": "do_not_record"}}
+                else:
+                    with svc.memory.lock:
+                        got = memory_proposals.propose(
+                            svc.memory.conn, str(req.get("kind") or "fact"),
+                            str(req.get("scope") or "default"), payload, evidence,
+                            confidence=0.5 if conf is None else float(conf),
+                            note=str(req.get("note") or ""))
+                    r = {"proposal": got}
+            elif op == "proposals":
+                # read the quarantine queue: {"status"?: "proposed"|"approved"|"rejected"|
+                # "expired"|"all", "kind"?, "scope"?, "limit"?, "offset"?} -> {"proposals": [...],
+                # "counts": {...}}
+                status = req.get("status", "proposed")
+                status = None if str(status).strip().lower() in ("", "all", "any") else str(status)
+                with svc.memory.lock:
+                    rows = memory_proposals.list_proposals(
+                        svc.memory.conn, status=status, kind=req.get("kind"),
+                        scope=req.get("scope"), limit=int(req.get("limit") or 50),
+                        offset=int(req.get("offset") or 0))
+                    cs = memory_proposals.counts(svc.memory.conn)
+                r = {"proposals": rows, "counts": cs}
+            elif op == "promote":
+                # move one proposed fact into memories (the reviewed path): {"id"} -> {"proposal":
+                # {"id","status","changed","memory_id","deduped"}}. Same gate as memory_remember:
+                # task/session state refuses; sensitive subjects need a user-stated verbatim quote.
+                pid = int(req.get("id") or 0)
+                with svc.memory.lock:
+                    prop = memory_proposals.get_proposal(svc.memory.conn, pid)
+                    if prop is None:
+                        raise ValueError(f"no proposal {pid}")
+                    if prop["status"] != "proposed":
+                        r = {"proposal": {"id": pid, "status": prop["status"], "changed": False}}
+                    elif prop["kind"] != "fact":
+                        raise ValueError(f"proposal kind {prop['kind']!r} is not promotable yet (only fact)")
+                    else:
+                        payload = prop["payload"] or {}
+                        text = " ".join(str(payload.get("text") or "").split())
+                        if not text:
+                            raise ValueError("proposal payload has no text")
+                        if svc.memory.is_do_not_record(text):
+                            raise ValueError("this text is on the user's do-not-record list")
+                        if memory_api.memory_gate.is_task_state(text):
+                            raise ValueError("task/session state cannot be promoted")
+                        prov = dict(payload.get("provenance") or {})
+                        attr = str(payload.get("attr") or prov.get("attribution") or "").strip().lower()
+                        quote = str(payload.get("quote") or prov.get("source_quote") or "").strip()
+                        klass = memory_api.class_name(str(payload.get("class") or ""))
+                        sens = memory_api.memory_gate.sensitive_kind(text, klass)
+                        if sens and not (attr == "user" and quote and prov.get("quote_ok", True) is not False):
+                            raise ValueError(f"sensitive subject ({sens}) needs user-stated attr + a "
+                                             "verbatim quote to promote")
+                        prov["proposal_id"] = pid
+                        out = svc.memory.remember(
+                            text, scope=prop["scope"],
+                            source=str(payload.get("source") or "proposal")[:40],
+                            confidence=payload.get("confidence", prop["confidence"]),
+                            provenance=prov, klass=klass or None)
+                        dec = memory_proposals.decide(svc.memory.conn, pid, "approved",
+                                                      note=f"promoted to memory {out.get('id')}")
+                        r = {"proposal": {**dec, "memory_id": out.get("id"),
+                                          "deduped": out.get("deduped", False)}}
+            elif op == "reject":
+                # retire one proposed row without touching memories: {"id", "note"?}
+                pid = int(req.get("id") or 0)
+                with svc.memory.lock:
+                    dec = memory_proposals.decide(svc.memory.conn, pid, "rejected",
+                                                  note=str(req.get("note") or "") or None)
+                if dec["status"] is None:
+                    raise ValueError(f"no proposal {pid}")
+                r = {"proposal": dec}
             elif op == "turn":
                 r = {"id": svc.memory.journal_turn(str(req.get("scope") or "default"), str(req.get("user") or ""),
                                                    str(req.get("assistant") or ""), req.get("model"))}
@@ -11408,7 +11524,8 @@ def make_handler(svc: Service):
                 # and the menu moves with them, or the menu lies
                 raise ValueError('op: one of "remember", "forget", "purge", "invalidate", "correct", '
                                  '"classify", "pin", "link", "curate", "search", "turn", "turns", "cartridge", '
-                                 '"docs", "mint", "remint", "retire", "carts", "graph"')
+                                 '"docs", "mint", "remint", "retire", "carts", "graph", "propose", '
+                                 '"proposals", "promote", "reject", "do_not_record"')
             # EVERY op answers under its own key AND under `result` (audit 2026-11-07): the docs
             # verbs reply {"ok":true,"docs":{...}} while tools/m4_reshelve.py reads
             # out["result"]["docs"], and the two have been quietly out of step since the wire verb
@@ -11773,13 +11890,14 @@ def make_handler(svc: Service):
             # memory-core C (agentic recall, 2026-10-12): memory_search as a tool the MODEL calls and the SERVER
             # runs - config "tool": true for every conversation, or the X-Strata-Memory-Tool header for this one.
             # Off (the default): no tool joins the list, run stays None unless MCP runs, the prompt bytes as before.
-            memory_name = None
+            memory_tools = set()
             if svc.memory is not None and mem_ctx is not None and not no_tools and (
                     svc.memory.tool or (self.headers.get("X-Strata-Memory-Tool") or "").strip().lower()
                     in ("1", "on", "true")):
-                if "memory_search" not in own:                    # the request's own tool wins the name (MCP rule)
-                    tools = (tools or []) + [memory_api.MEMORY_TOOL]
-                    memory_name = "memory_search"
+                for tool in (memory_api.MEMORY_TOOL, memory_api.MEMORY_REMEMBER_TOOL):
+                    if tool["name"] not in own:                   # the request's own tool wins the name (MCP rule)
+                        tools = (tools or []) + [tool]
+                        memory_tools.add(tool["name"])
             # the fork's reason modes v1.5 (2026-10-17): reason_mode as a tool the MODEL calls and the SERVER
             # runs - offered only when the config's "reason_modes" switch is on and the template answers to
             # modes (both halves, always).  Off (the default): no tool joins the list, the prompt bytes as before.
@@ -11819,8 +11937,8 @@ def make_handler(svc: Service):
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             run = run_with_mcp(svc, svc.mcp, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
                                {t["name"] for t in extra} if use_mcp else set(),
-                               memory_name=memory_name, memory_ctx=mem_ctx, reason_name=reason_name) \
-                if (use_mcp or memory_name or reason_name) else None
+                               memory_tools=memory_tools, memory_ctx=mem_ctx, reason_name=reason_name) \
+                if (use_mcp or memory_tools or reason_name) else None
             chunks = openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run, force=force)
             if mem_ctx is not None:                       # memory-core: journal this exchange when it completes
                 chunks = memory_api.journal_chunks(chunks, svc.memory, mem_ctx)
@@ -11932,11 +12050,12 @@ def make_handler(svc: Service):
             # render in _responses_prepare (mem_ctx says so), and the loop feeds results back internally.
             run = None
             mem_tool = mem_ctx is not None and bool(mem_ctx.get("memory_tool"))
-            if mem_tool or reason_name:                          # either local tool, either alone, both together
+            memory_tools = set(mem_ctx.get("memory_tools") or ()) if mem_tool else set()
+            if memory_tools or reason_name:                      # either local tool, either alone, both together
                 run = run_with_mcp(svc, None, messages, tools, kw, ids, thinking, max_new,
                                    int(req.get("max_output_tokens") or 0), req, cancel, set(),
-                                   memory_name="memory_search" if mem_tool else None,
-                                   memory_ctx=mem_ctx if mem_tool else None, reason_name=reason_name)
+                                   memory_tools=memory_tools,
+                                   memory_ctx=mem_ctx if memory_tools else None, reason_name=reason_name)
 
             def check(text, finish):
                 return validated_json(text, validator, finish)
@@ -12098,9 +12217,15 @@ def make_handler(svc: Service):
             if svc.memory is not None and mem_ctx is not None and req.get("tool_choice") != "none" and (
                     svc.memory.tool or (self.headers.get("X-Strata-Memory-Tool") or "").strip().lower()
                     in ("1", "on", "true")):
-                if "memory_search" not in {t.get("name") for t in tools or [] if isinstance(t, dict)}:
-                    tools = (tools or []) + [memory_api.MEMORY_TOOL]
+                names = {t.get("name") for t in tools or [] if isinstance(t, dict)}
+                added = []
+                for tool in (memory_api.MEMORY_TOOL, memory_api.MEMORY_REMEMBER_TOOL):
+                    if tool["name"] not in names:
+                        tools = (tools or []) + [tool]
+                        added.append(tool["name"])
+                if added:
                     mem_ctx["memory_tool"] = True
+                    mem_ctx["memory_tools"] = added
             # reason modes v1.5 parity (2026-10-17): Codex gets the self-steering tool too, and INDEPENDENT
             # of mem_ctx - the memory store may be off on this box while the modes are on (or the reverse);
             # the flag rides the return tuple beside mem_ctx, which is exactly how memory_tool travels.
@@ -12246,13 +12371,15 @@ def make_handler(svc: Service):
             # memory-core C parity (2026-10-13): the browse tool rides this dialect too - same gate, same
             # server-side loop, and the internal rounds never reach the client (anthropic_events skips them).
             # Tools here are already in the template's flat form, which is exactly what MEMORY_TOOL carries.
-            memory_name = None
+            memory_tools = set()
             if svc.memory is not None and mem_ctx is not None and not no_tools and (
                     svc.memory.tool or (self.headers.get("X-Strata-Memory-Tool") or "").strip().lower()
                     in ("1", "on", "true")):
-                if "memory_search" not in {t.get("name") for t in tools or [] if isinstance(t, dict)}:
-                    tools = (tools or []) + [memory_api.MEMORY_TOOL]
-                    memory_name = "memory_search"
+                names = {t.get("name") for t in tools or [] if isinstance(t, dict)}
+                for tool in (memory_api.MEMORY_TOOL, memory_api.MEMORY_REMEMBER_TOOL):
+                    if tool["name"] not in names:
+                        tools = (tools or []) + [tool]
+                        memory_tools.add(tool["name"])
             # reason modes v1.5 parity (2026-10-17): Claude Code and every Anthropic-shape client gets the
             # self-steering tool too - tools here are already flat, which is what REASON_TOOL carries.
             reason_name = None
@@ -12288,8 +12415,8 @@ def make_handler(svc: Service):
                     raise ValueError(e.anthropic_text()) from None
             _debug_req("anthropic", req, messages, tools, max_new, thinking, len(ids))
             run = run_with_mcp(svc, None, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
-                               set(), memory_name=memory_name, memory_ctx=mem_ctx, reason_name=reason_name) \
-                if (memory_name or reason_name) else None
+                               set(), memory_tools=memory_tools, memory_ctx=mem_ctx, reason_name=reason_name) \
+                if (memory_tools or reason_name) else None
             events = anthropic_events(svc, req, ids, thinking, callable_tools, max_new, cancel, force=force,
                                       run=run, deferred=deferred)
             events = self._capture(events, "anthropic")
@@ -13550,7 +13677,12 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
               f"(inject {'on' if svc.memory.inject else 'off'}, recall {svc.memory.recall_limit} notes "
               f"<= {svc.memory.max_block_chars} chars; per-turn {'on ' if svc.memory.per_turn else 'off'}"
               f"{svc.memory.turn_recall_limit} notes <= {svc.memory.turn_block_chars} chars; "
-              f"budget {svc.memory.max_memories or 'unlimited'}; "
+              # everos-port 0.6: the effective cap is min(max_memories, max_facts) over the
+              # armed ones, and 0 on EITHER knob alone does not disarm the other. Printing
+              # max_memories here said "unlimited" while the default 2,000-fact cap was armed.
+              f"budget {svc.memory._fact_cap() or 'unlimited'} "
+              f"(facts; max_memories {svc.memory.max_memories or 'unlimited'}, "
+              f"max_facts {svc.memory.max_facts or 'unlimited'}); "
               f"floor cos {svc.memory.floor_cosine or 'off'}; "
               f"auto-shelve {svc.memory.auto_shelve and 'on (sub-shelves only)' or 'off'}; "
               f"block floor {svc.memory.block_min_score or 'off (quota)'}; "

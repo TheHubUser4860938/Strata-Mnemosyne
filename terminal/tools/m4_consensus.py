@@ -35,9 +35,9 @@ points between types buys a metric, not the product.
 
 Run the dump first (no engine, ~45 s):
     python3 tools/lme_retrieval_ab.py --data <oracle.json> --map <map> --offline Strata-data/memory-venue \
-        --work /tmp/opencode/venue-ab-store --dump /tmp/opencode/venue_ab_prov.jsonl
+        --work /tank/Memory-Tests/lme/venue-ab-store --dump /tank/Memory-Tests/lme/venue_ab_prov.jsonl
 then:
-    python3 tools/m4_consensus.py --dump /tmp/opencode/venue_ab_prov.jsonl
+    python3 tools/m4_consensus.py --dump /tank/Memory-Tests/lme/venue_ab_prov.jsonl
 """
 from __future__ import annotations
 
@@ -47,6 +47,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 from lme_harness import load_map, recall_metrics                     # noqa: E402
+from memtest_paths import lme_path                                 # noqa: E402
 
 K = 10                                          # the accuracy run's scored depth
 
@@ -77,9 +78,9 @@ VARIANTS = [("shipped (RRF k=1, equal arms)", v_shipped),
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--dump", default="/tmp/opencode/venue_ab_prov.jsonl",
+    ap.add_argument("--dump", default=lme_path("venue_ab_prov.jsonl"),
                     help="the A/B dump written with --dump; lines must carry 'prov'")
-    ap.add_argument("--map", dest="mpath", default="/tmp/opencode/lme_oracle_full.jsonl.map")
+    ap.add_argument("--map", dest="mpath", default=lme_path("lme_oracle_full.jsonl.map"))
     a = ap.parse_args()
 
     rows = [json.loads(l) for l in open(a.dump) if json.loads(l).get("label") == "hybrid"]

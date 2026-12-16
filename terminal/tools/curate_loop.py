@@ -121,12 +121,23 @@ _LANE_RULE = (
 _WHY_RULE = (
     "APPEND AFTER QUOTE: WHY: <what it was decided against, or why keep it>\n"
     "One clause: the cause, the measurement, or the refused alternative. Never invent one.\n")
+# DURABILITY (everos-port 0.5, 2026-12-16): the 2026-12-16 purge removed 5,040 task-progress /
+# session-state rows because the harvest stored what was true for the afternoon. The gate
+# asks the one question that separates a fact from a journal line: would a fresh session in
+# 90 days still need it? Added to the SHIPPED arm only; the control arm stays byte-identical.
+_DURABILITY_RULE = (
+    "DURABILITY: store only what a fresh session 90 days from now would still need - a preference, "
+    "rule, dated decision, durable project finding, or reusable procedure. Skip anything true only "
+    "for THIS task, session, or plan (progress, TODOs, next steps, test counts, 'now'/'currently', "
+    "'the user requested' task asks): use LANE: session if it must be kept, else omit it. Never "
+    "store what is only being discussed.\n")
 # audit 09 finding 4 (Grok Q3, 2026-10-18): ATTR/QUOTE join the SHIPPED prompt only.
 # EXTRACT_PROMPT_UNDATED stays byte-identical to the prompt every stored fact was written
 # with (sha256 pinned by tools/test_curate_grounding.py) - the control arm must not move.
 # WHY (2026-10-29) joins the same way, as its OWN constant ahead of _DATES_RULE: the control
 # arm is HEAD + TAIL, so adding a rule between the others cannot move its hash by one byte.
-EXTRACT_PROMPT = (_EXTRACT_HEAD + _ANCHOR_RULE + _ATTR_RULE + _LANE_RULE + _WHY_RULE + _DATES_RULE
+EXTRACT_PROMPT = (_EXTRACT_HEAD + _ANCHOR_RULE + _ATTR_RULE + _LANE_RULE + _WHY_RULE
+                  + _DURABILITY_RULE + _DATES_RULE
                   + _EXTRACT_TAIL)                    # the shipped shape
 # ANCHOR WAS DEAD (2026-11-22, found on the optimization pass): the constant existed since
 # 2026-11-16 and joined nothing - measured, the shipped prompt was 2,824 chars and carried no
@@ -234,42 +245,10 @@ def _norm(text):
 
 
 # WORK-STATE FILTER (2026-10-17 shelving audit, the owner's "that belongs in the journal, not
-# the store"): row counters, commit snapshots, session-local narration and in-progress plans
-# are true when journaled and lies within the hour - the store-381 fossil, the 2,655-row
-# counter and the mid-audit "95% too coarse" were all filed as facts and retired by hand the
-# same day. Mechanical, no engine, deliberately narrow: DECISIONS ("decided", "the user
-# instructed") and dated past events stay facts; only present-continuous state and
-# self-referential bookkeeping are refused. Every string here is a real shape from the census
-# (tools/test_curate_workstate.py keeps both sides honest).
-# THE TWO ARMS ARE NOT ONE LAW (2026-11-22, the optimization pass). The counter arm reports a
-# TALLY ("the store currently contains 2,655 active rows" - true when journaled, a lie by the
-# evening). The narration arm reports a PRESENT-CONTINUOUS state. A tally that names the
-# CONSTANT it bounds is a rule, not a tally: "the store's row ceiling is 4,000 characters" and
-# "the harvest drains 2 windows of 60 turns per tick" outlive the day, and measured 3 of 12
-# durable sentences were being refused. So: the counter arm yields to a date (the store's own
-# doctrine - a dated census is a fact) or to a constant word; the narration arm stands.
-_WS_CONST = re.compile(r"\b(ceiling|limit|cap\b|caps\b|budget|per tick|per pass|per boot|threshold|default)\b", re.I)
-_WS_DATE = re.compile(r"\b20\d\d-\d\d-\d\d\b")
-_WS_COUNTER = re.compile(
-    r"\b(store|memory|memories)\b[^.]{0,25}\b\d{2,4}\b"          # counters: "store 381", "memory 2,655 rows"
-    r"|\b\d{2,4}\b[^.]{0,25}\b(rows|active|vectors|pending|turns)\b", re.I)
-_WS_NARRATE = re.compile(
-    r"commit [0-9a-f]{7,8}|remote head|pushed as commit|head at commit"
-    r"|during this session|current conversation|at the moment|right now"
-    r"|\b(is|are|was|were)\s+(building|coding|developing|working on|planning|scheduled|preparing)\b"
-    r"|\b(plans|planning|going)\s+to\s|\bwill\s+(be\s+)?(build|implement|ship)\w*\b"
-    r"|\barm\s+[abc]\s+(test|run|result|configuration)\b|\bre-record\b|\bqueued behind\b", re.I)
-WORK_STATE = re.compile(_WS_COUNTER.pattern + "|" + _WS_NARRATE.pattern, re.I)   # the one-name view
-
-
-def is_work_state(fact: str) -> bool:
-    """The filter as the sweep applies it: a narration is always work-state; a tally is, UNLESS the
-    sentence names the constant it bounds ('row ceiling is 4,000 characters', '2 windows of 60
-    turns per tick') or carries a date - a dated census is a fact by the store's own doctrine."""
-    f = fact or ""
-    if _WS_NARRATE.search(f):
-        return True
-    return bool(_WS_COUNTER.search(f)) and not (_WS_CONST.search(f) or _WS_DATE.search(f))
+# the store"): the regexes and the law moved to serve/memory_gate.py on 2026-12-16 so the
+# model's memory_remember tool and this sweep share ONE truth; imported under the same names
+# the tests and the sweep already use (tools/test_curate_workstate.py pins both sides).
+from serve.memory_gate import WORK_STATE, is_work_state            # noqa: E402
 
 
 # words that never carry a fact's payload, whatever the corpus says - copied from serve/memory.py
@@ -910,7 +889,7 @@ def clerk_class_batch(facts: list[str], ask, budget_per: int = 16, floor: int = 
     return out
 
 
-def fact_class(fact: str, scope: str, lane: str = "fact") -> str:
+def fact_class(fact: str, scope: str, lane: str = "fact", attr: str = "") -> str:
     """The shelf mark for a stored fact (PHASE 4.5). Order is deliberate:
     0. the LANES (2026-10-23, item 4) shelf first when they fire: a taboo is a RULE, so it
        shelves as one (USR/TABOO personal, OPS/TABOO when the constraint governs operations);
@@ -932,22 +911,37 @@ def fact_class(fact: str, scope: str, lane: str = "fact") -> str:
         return "OPS/STATE"
     toks = set(_norm(fact).split())
     scores = {cls: len(toks & set(words)) for cls, words in CLASS_MAP.items()}
+    # THE ATTR SUBCLASS (everos-port 0.5, 2026-12-16): a personal claim is shelved by WHOSE
+    # words ground it. ATTR: attributed never lands on plain USR (the third-party family/religion
+    # row that was laundered into USR), and observed carries USR/OBS; a user-stated fact keeps
+    # its USR/PREF / USR subclasses. Non-USR shelves (DEC, TECH, ...) are not touched.
+    a = str(attr or "").strip().lower()
+    base = ""
     if "user" in toks and any(v in toks for v in PREF_V):
-        return "USR/PREF"
-    if scores["DEC"] >= 1 and scores["DEC"] >= max(scores.values()):
-        return "DEC"
-    ranked = sorted(scores.values(), reverse=True)
-    if ranked[0] >= 2 and ranked[0] - ranked[1] >= 2:
-        top = max(scores, key=scores.get)
-        if top == "FIC":
-            cut = next((FIC_CUTTERS[t] for t in toks if t in FIC_CUTTERS), None)
-            return f"FIC/{cut}" if cut else "FIC"
-        return top
-    # NO keywords, no shelf - even for user scope. "The user's dev server was rebooted" is about
-    # infrastructure, not the person; wild (unclassified) rides every UNFILTERED request, which is
-    # the safe home for an uncertain fact. The USR lane fills on personal SIGNAL (>= 2 tokens),
-    # not on scope and not on one stray word like "language" in a technical sentence.
-    return "USR" if scores["USR"] >= 2 else ""
+        base = "USR/PREF"
+    elif scores["DEC"] >= 1 and scores["DEC"] >= max(scores.values()):
+        base = "DEC"
+    else:
+        ranked = sorted(scores.values(), reverse=True)
+        if ranked[0] >= 2 and ranked[0] - ranked[1] >= 2:
+            top = max(scores, key=scores.get)
+            if top == "FIC":
+                cut = next((FIC_CUTTERS[t] for t in toks if t in FIC_CUTTERS), None)
+                base = f"FIC/{cut}" if cut else "FIC"
+            else:
+                base = top
+        # NO keywords, no shelf - even for user scope. "The user's dev server was rebooted" is
+        # about infrastructure, not the person; wild (unclassified) rides every UNFILTERED request,
+        # which is the safe home for an uncertain fact. The USR lane fills on personal SIGNAL
+        # (>= 2 tokens), not on scope and not on one stray word like "language" in a technical
+        # sentence.
+        elif scores["USR"] >= 2:
+            base = "USR"
+    if a == "attributed" and (base.startswith("USR") or (base == "" and scope == "user")):
+        return "USR/ATTRIB"
+    if a == "observed" and (base.startswith("USR") or (base == "" and scope == "user")):
+        return "USR/OBS"
+    return base
 
 
 # ---- the geometry bank (instrument fix 2026-11-04) -------------------------------------------
@@ -1071,6 +1065,9 @@ def main():
                          "matters: temporal reasoning is 0.465, the worst type on the board, and the "
                          "diagnostic names multi-event ORDERING as the mechanism - while a rendered "
                          "memory line carries no date at all, so the fact has to name its own day.")
+    ap.add_argument("--apply", action="store_true",
+                    help="write scored facts straight to memories (the pre-0.4 path). Default: "
+                         "op=propose into the proposals quarantine until reviewed or auto-promoted")
     ap.add_argument("--no-store", action="store_true", help="score but do not remember/mark")
     ap.add_argument("--no-graph", action="store_true",
                     help="do not note the window's new fact ids for the graph pass "
@@ -1277,7 +1274,7 @@ def main():
         plan: dict = {}
         if a.clerk_batch > 1 and ask is not None:
             need = [c for c in cands
-                    if not fact_class(c["fact"], c["scope"], c.get("lane", "fact"))]
+                    if not fact_class(c["fact"], c["scope"], c.get("lane", "fact"), c.get("attr", ""))]
             for i in range(0, len(need), a.clerk_batch):
                 grp = need[i:i + a.clerk_batch]
                 got = clerk_class_batch([c["fact"] for c in grp], ask)
@@ -1339,7 +1336,8 @@ def main():
                 # code; they were forgotten by hand the same night, source-tag verified.)
                 fields = {"text": c["fact"], "scope": c["scope"],
                           "source": f"curation-{datetime.date.today().isoformat()}",
-                          "class": fact_class(c["fact"], c["scope"], c.get("lane", "fact"))
+                          "class": fact_class(c["fact"], c["scope"], c.get("lane", "fact"),
+                                              c.get("attr", ""))
                                    # 2026-11-02: keywords first (free), then the clerk for
                                    # what they cannot name - one model call per wild fact.
                                    # 2026-11-24 (Phase 4): with --clerk-batch the queue has
@@ -1377,69 +1375,96 @@ def main():
                     # look retires it, and the lane's promise becomes true of the store.
                     fields = {**fields, "text": state_text(c["state_key"], fields["text"])}
                     c["fact"] = fields["text"]
-                body = {"op": "remember", **fields}
-                stored_now = False
-                if cls == "CORRECT":
-                    # job 7 routing: a correction SUPERSEDES the fact it contradicts (found by content
-                    # address) instead of parking a 121st near-dupe beside it in recall. The supersession
-                    # law's second half (fact 3820): the survivor is AMENDED to carry the trail.
-                    old, old_text = supersede_id(url, c["fact"], c["scope"], rec, min_created=batch_start)
-                    if old:
-                        amended = amend_with_history(ask, c["fact"], old_text)
-                        if amended:
-                            fields = {**fields, "text": amended}
-                            c["amended"] = True
-                        body = {"op": "correct", "id": old, **fields}
-                        c["supersedes"] = old
-                elif c.get("lane") == "state" and c.get("state_key"):
-                    # the machine-state lane's durability law (item 4, 2026-10-23): state supersedes
-                    # BY KEY before any cosine law runs - the stale value retires the moment the fresh
-                    # observation stores, and the two never coexist for recall to confuse.
-                    old = state_supersede_id(url, c["state_key"], c["scope"], rec, min_created=batch_start)
-                    if old:
-                        body = {"op": "correct", "id": old, **fields}
-                        c["supersedes"] = old
-                elif not a.no_law and not c.get("turn_probe"):
-                    # the law's first half: a NEW fact near-identical (cos >= LAW_TH) to an active row
-                    # gets a judgment BEFORE it stores - restatements retire the older, corrections
-                    # land amended, DIFFERENT verdicts store both. Probe-shaped traffic is exempt (the
-                    # 2026-10-12 cascade law: quiz echoes do not correct the world).
-                    law = law_check(c["fact"], c["scope"], when=c.get("turn_when"))
-                    if law and law[0] == "CORRECTS":
-                        amended = amend_with_history(ask, c["fact"], law[2])
-                        if amended:
-                            fields = {**fields, "text": amended}
-                            c["amended"] = True
-                        body = {"op": "correct", "id": law[1], **fields}
-                        c["supersedes"] = law[1]
-                    elif law and law[0] == "RESTATED":
+                if not a.apply:
+                    # everos-port 0.4 (2026-12-16): the DEFAULT sweep QUARANTINES instead of
+                    # writing memories. The scored candidate lands as a `proposals` row (kind=fact)
+                    # whose payload still carries the full field set (text, scope, source, class,
+                    # provenance with attr/quote/why/lane) and whose evidence carries the turn and
+                    # cold-score record; nothing enters memories/search until reviewed or
+                    # auto-promoted (op=promote, tools/m14_proposals.py). --apply is the pre-0.4
+                    # direct-write path, kept for the control arm and the old tooling.
+                    conf = 0.5 + (0.2 if c.get("attr") == "user" and c.get("quote_ok") else 0.0)
+                    pbody = {"op": "propose", "kind": "fact", "scope": c["scope"],
+                             "payload": fields, "confidence": conf,
+                             "evidence": {"turn_id": c["turn_id"], "probe": c.get("probe", ""),
+                                          "gold": c.get("gold", ""), "cls": cls, "mixed": mixed,
+                                          "passes": [{"gold_hit": x.get("gold_hit"), "idk": x.get("idk")}
+                                                     for x in cold]}}
+                    st, r = http(url + "/memory", pbody, timeout=60)
+                    pr = (r or {}).get("proposal") if isinstance(r, dict) else None
+                    c["proposal_id"] = pr.get("id") if isinstance(pr, dict) else None
+                    c["proposal_deduped"] = pr.get("deduped") if isinstance(pr, dict) else None
+                    if st != 200:
+                        rec({"kind": "propose", "turn_id": c["turn_id"], "http": st,
+                             "err": str(r)[:120]})
+                    else:
+                        rec({"kind": "propose", "turn_id": c["turn_id"],
+                             "proposal_id": c["proposal_id"],
+                             "deduped": c.get("proposal_deduped"), "cls": cls})
+                else:
+                    body = {"op": "remember", **fields}
+                    stored_now = False
+                    if cls == "CORRECT":
+                        # job 7 routing: a correction SUPERSEDES the fact it contradicts (found by content
+                        # address) instead of parking a 121st near-dupe beside it in recall. The supersession
+                        # law's second half (fact 3820): the survivor is AMENDED to carry the trail.
+                        old, old_text = supersede_id(url, c["fact"], c["scope"], rec, min_created=batch_start)
+                        if old:
+                            amended = amend_with_history(ask, c["fact"], old_text)
+                            if amended:
+                                fields = {**fields, "text": amended}
+                                c["amended"] = True
+                            body = {"op": "correct", "id": old, **fields}
+                            c["supersedes"] = old
+                    elif c.get("lane") == "state" and c.get("state_key"):
+                        # the machine-state lane's durability law (item 4, 2026-10-23): state supersedes
+                        # BY KEY before any cosine law runs - the stale value retires the moment the fresh
+                        # observation stores, and the two never coexist for recall to confuse.
+                        old = state_supersede_id(url, c["state_key"], c["scope"], rec, min_created=batch_start)
+                        if old:
+                            body = {"op": "correct", "id": old, **fields}
+                            c["supersedes"] = old
+                    elif not a.no_law and not c.get("turn_probe"):
+                        # the law's first half: a NEW fact near-identical (cos >= LAW_TH) to an active row
+                        # gets a judgment BEFORE it stores - restatements retire the older, corrections
+                        # land amended, DIFFERENT verdicts store both. Probe-shaped traffic is exempt (the
+                        # 2026-10-12 cascade law: quiz echoes do not correct the world).
+                        law = law_check(c["fact"], c["scope"], when=c.get("turn_when"))
+                        if law and law[0] == "CORRECTS":
+                            amended = amend_with_history(ask, c["fact"], law[2])
+                            if amended:
+                                fields = {**fields, "text": amended}
+                                c["amended"] = True
+                            body = {"op": "correct", "id": law[1], **fields}
+                            c["supersedes"] = law[1]
+                        elif law and law[0] == "RESTATED":
+                            st, r = http(url + "/memory", body, timeout=60)
+                            stored_now = True
+                            c["mem_id"] = (r or {}).get("id")
+                            if c["mem_id"] and c["mem_id"] != law[1] and not (r or {}).get("deduped"):
+                                http(url + "/memory", {"op": "invalidate", "id": law[1], "by": c["mem_id"]},
+                                     timeout=60)
+                                c["supersedes"] = law[1]      # newer stands; older retires into the chain
+                    if not stored_now:
                         st, r = http(url + "/memory", body, timeout=60)
-                        stored_now = True
+                        if st == 400 and body["op"] == "correct":     # server predates op=correct: plain store
+                            st, r = http(url + "/memory", {"op": "remember", **fields}, timeout=60)
+                            c["supersedes"] = "deferred:server-predates-correct"
                         c["mem_id"] = (r or {}).get("id")
-                        if c["mem_id"] and c["mem_id"] != law[1] and not (r or {}).get("deduped"):
-                            http(url + "/memory", {"op": "invalidate", "id": law[1], "by": c["mem_id"]},
-                                 timeout=60)
-                            c["supersedes"] = law[1]      # newer stands; older retires into the chain
-                if not stored_now:
-                    st, r = http(url + "/memory", body, timeout=60)
-                    if st == 400 and body["op"] == "correct":     # server predates op=correct: plain store
-                        st, r = http(url + "/memory", {"op": "remember", **fields}, timeout=60)
-                        c["supersedes"] = "deferred:server-predates-correct"
-                    c["mem_id"] = (r or {}).get("id")
-                if st != 200:
-                    rec({"kind": "remember", "turn_id": c["turn_id"], "http": st,
-                         "err": str(r)[:120]})
-                if not a.no_law and law_rows is not None and c.get("mem_id") \
-                        and st == 200 and not (r or {}).get("deduped"):
-                    try:                                            # keep the matrix current WITHIN
-                        import numpy as _np                         # the run: the manual drain of
-                        sv = law_emb.embed_docs([fields["text"]])[0]  # 2026-10-17 minted two RTX-4090
-                        sv = sv / (_np.linalg.norm(sv) + 1e-9)      # twins 19 s apart that could not
-                        law_rows.append((c["mem_id"], fields["text"], c["scope"], sv,
-                                         time.time()))              # see each other. The 5th slot is
-                                                                    # the date the judge reads.
-                    except Exception:                               # noqa: BLE001 - freshness is a
-                        pass                                        # bonus, never a risk to the store
+                    if st != 200:
+                        rec({"kind": "remember", "turn_id": c["turn_id"], "http": st,
+                             "err": str(r)[:120]})
+                    if not a.no_law and law_rows is not None and c.get("mem_id") \
+                            and st == 200 and not (r or {}).get("deduped"):
+                        try:                                            # keep the matrix current WITHIN
+                            import numpy as _np                         # the run: the manual drain of
+                            sv = law_emb.embed_docs([fields["text"]])[0]  # 2026-10-17 minted two RTX-4090
+                            sv = sv / (_np.linalg.norm(sv) + 1e-9)      # twins 19 s apart that could not
+                            law_rows.append((c["mem_id"], fields["text"], c["scope"], sv,
+                                             time.time()))              # see each other. The 5th slot is
+                                                                        # the date the judge reads.
+                        except Exception:                               # noqa: BLE001 - freshness is a
+                            pass                                        # bonus, never a risk to the store
             stored[cls] = stored.get(cls, 0) + 1
             rec({"kind": "score", "turn_id": c["turn_id"], "cls": cls, "mixed": mixed,
                  "fact": c["fact"][:90], "gold": c["gold"][:40], "supersedes": c.get("supersedes"),

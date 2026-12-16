@@ -20,8 +20,8 @@ embedder is the cost, paid once per reboot, in the background, while the live se
 RESUMABLE: scopes already ingested are skipped (the map is the resume journal - a question lands
 in the map only after all its rows are in), so an interrupted rebuild continues where it stopped.
 
-    python3 tools/m4_venue_rebuild.py [--dir /tmp/opencode/venue]
-        [--data /tmp/opencode/longmemeval/data/longmemeval_oracle.json]
+    python3 tools/m4_venue_rebuild.py [--dir /tank/Memory-Tests/lme/venue]
+        [--data /tank/Memory-Tests/lme/data/longmemeval_oracle.json]
         [--map DIR/venue.map] [--limit N] [--model Strata-data/embeddings/bge-small-en-v1.5]
 """
 from __future__ import annotations
@@ -37,14 +37,15 @@ from strata_control.datafolder import data_dir                    # noqa: E402  
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 import lme_harness as H                                       # noqa: E402  day_of, chunk_turn - the laws
+from memtest_paths import LME_DATA, lme_path                  # noqa: E402
 from serve.memory import MemoryService                        # noqa: E402
 from serve.embedder import Embedder                           # noqa: E402
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--dir", default="/tmp/opencode/venue")
-    ap.add_argument("--data", default="/tmp/opencode/longmemeval/data/longmemeval_oracle.json")
+    ap.add_argument("--dir", default=lme_path("venue"))
+    ap.add_argument("--data", default=str(LME_DATA))
     ap.add_argument("--map", dest="map_path", default="")
     ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
     ap.add_argument("--threads", type=int, default=4)

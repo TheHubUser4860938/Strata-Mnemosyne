@@ -23,7 +23,9 @@ class Venue(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.slots = tempfile.TemporaryDirectory()
         tok = ByteTokenizer()
-        self.engine = MockEngine(tok, "the mock answer", max_context=131072)
+        # xhigh (the 2026-12-16 venue protocol) leaves the generation prompt inside
+        # <think>; the mock must close the thought or every measured answer is empty.
+        self.engine = MockEngine(tok, "</think>the mock answer", max_context=131072)
         self.svc = Service(self.engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
         self.svc.memory = MemoryService(self.tmp.name)
         self.svc.slot_save_path = self.slots.name
@@ -52,7 +54,7 @@ class Venue(unittest.TestCase):
         # one unmuted request boots the cartridge (seed) so the venue preflight passes
         V.call(self.url, "/v1/chat/completions",
                {"model": "m", "messages": [{"role": "user", "content": "warm the cart"}],
-                "max_tokens": 64, "reasoning_effort": "off"})
+                "max_tokens": V.ANSWER_MAX_TOKENS, "reasoning_effort": V.REASONING_EFFORT})
         self.out = os.path.join(self.tmp.name, "m3c.jsonl")
 
     def tearDown(self):

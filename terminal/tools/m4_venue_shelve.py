@@ -25,7 +25,7 @@ skips rows that already carry a class, so re-running is free and partial runs fi
 Works against a LIVE store: the service instance is a client connection (the m6-holders pattern,
 verified alive through both passes of the 2026-10-24 venue day) - no restart, no second engine.
 
-    python3 tools/m4_venue_shelve.py --dir Strata-data/venue2 [--quiet]
+    python3 tools/m4_venue_shelve.py --dir /tank/Memory-Tests/lme/venue2 [--quiet]
 """
 from __future__ import annotations
 

@@ -39,10 +39,12 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from strata_control.datafolder import data_dir                    # noqa: E402  the one data folder (2026-10-23)
+from memtest_paths import LME_DATA, lme_path                      # noqa: E402
 sys.path.insert(0, str(ROOT))
 from serve.memory import MemoryService, scope_name                 # noqa: E402
 sys.path.insert(0, str(ROOT / "tools"))
-from lme_harness import ANSWER_RULES, chunk_turn, day_of, judge, post   # noqa: E402
+from lme_harness import (ANSWER_MAX_TOKENS, ANSWER_RULES, REASONING_EFFORT,   # noqa: E402
+                         chunk_turn, day_of, judge, post)
 
 BUDGET = 24000            # the shipped char cap (dev 96/24k; the block is char-bound at venue rows)
 ARMS = ("front", "middle", "tail")
@@ -91,7 +93,7 @@ def ask(url, q, block, style):
              {"model": "", "messages": [{"role": "system", "content": block},
                                         {"role": "user",
                                          "content": f"{q['question']}\n\n{ANSWER_RULES[style]}"}],
-              "max_tokens": 500, "temperature": 0.8, "reasoning_effort": "off"},
+              "max_tokens": ANSWER_MAX_TOKENS, "temperature": 0.8, "reasoning_effort": REASONING_EFFORT},
              headers={"X-Strata-Memory": "off"})
     return ((r["choices"][0]["message"].get("content") or "").strip(),
             (r.get("usage") or {}).get("prompt_tokens"))
@@ -99,9 +101,9 @@ def ask(url, q, block, style):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--data", default="/tmp/opencode/longmemeval/data/longmemeval_oracle.json")
+    ap.add_argument("--data", default=str(LME_DATA))
     ap.add_argument("--url", default="http://127.0.0.1:8005")
-    ap.add_argument("--out", default="/tmp/opencode/position-probe.jsonl")
+    ap.add_argument("--out", default=lme_path("position-probe.jsonl"))
     ap.add_argument("--questions", type=int, default=60)
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--style", default="con", choices=("direct", "con"),
@@ -116,7 +118,7 @@ def main() -> int:
 
     # the block's own header carries "shown X of N active" and that N must be a real store number, so
     # the renderer is run against a COPY of the dev store (read-only use: it only counts rows)
-    tmp = Path("/tmp/opencode/pos-render-store")
+    tmp = Path(lme_path("pos-render-store"))
     if tmp.exists():
         shutil.rmtree(tmp)
     src = data_dir(ROOT) / "memory-eval"
