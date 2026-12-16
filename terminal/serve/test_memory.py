@@ -1443,6 +1443,135 @@ class MemoryRememberTool(unittest.TestCase):
         self.assertEqual(self.rows(), [], "and the server did not run the undeclared call")
 
 
+class ProposalQuarantine(unittest.TestCase):
+    """everos-port 0.4: op=propose / proposals / promote / reject over HTTP. A proposal is never
+    a memory row until promoted; promotion carries the same gate as memory_remember (task state
+    refused, sensitive subjects need user-stated attr + verbatim quote)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tok = ByteTokenizer()
+        self.engine = MockEngine(self.tok, "the mock answer", max_context=131072)
+        self.svc = Service(self.engine, self.tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        self.svc.memory = MemoryService(self.tmp.name, tool=True)
+        self.httpd = serve(self.svc, port=0)
+        self.port = self.httpd.server_address[1]
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.svc.memory.close()
+        self.tmp.cleanup()
+
+    def http(self, verb, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        conn.request(verb, path, json.dumps(body) if body is not None else None,
+                     {"Content-Type": "application/json"})
+        r = conn.getresponse()
+        data = r.read().decode()
+        conn.close()
+        try:
+            return r.status, json.loads(data)
+        except ValueError:
+            return r.status, data
+
+    def post(self, **body):
+        return self.http("POST", "/memory", body)
+
+    def test_propose_quarantines_and_dedupes(self):
+        before = self.svc.memory.stats()["facts"]
+        st, body = self.post(op="propose", kind="fact", scope="fw",
+                             payload={"text": "The Quillon cache is 64 MB", "class": "TECH",
+                                      "provenance": {"turn_id": 7, "attribution": "user",
+                                                     "source_quote": "the Quillon cache is 64 MB"}},
+                             evidence={"turn_id": 7}, confidence=0.7)
+        self.assertEqual(st, 200, body)
+        pid = body["proposal"]["id"]
+        self.assertFalse(body["proposal"]["deduped"])
+        st, body = self.post(op="propose", scope="fw",
+                             payload={"text": "the   Quillon cache is 64 mb!", "class": "TECH"},
+                             evidence={"turn_id": 8})
+        self.assertEqual(st, 200, body)
+        self.assertTrue(body["proposal"]["deduped"])
+        self.assertEqual(body["proposal"]["id"], pid)
+        self.assertEqual(self.svc.memory.stats()["facts"], before,
+                         "a proposal is not a memory row")
+        st, body = self.post(op="proposals", status="proposed", scope="fw")
+        self.assertEqual(st, 200, body)
+        self.assertEqual([p["id"] for p in body["proposals"]], [pid])
+        self.assertEqual(body["counts"]["proposed"], 1)
+        ev = body["proposals"][0]["evidence"]
+        self.assertEqual(ev["turn_id"], 8)
+        self.assertEqual(ev["turn_ids"], [7, 8], "distinct turns accumulate on dedupe")
+
+    def test_promote_moves_into_memories_with_provenance_and_decides(self):
+        st, body = self.post(op="propose", kind="fact", scope="fw",
+                             payload={"text": "The user decided: Postgres is the base of Strata.",
+                                      "class": "DEC", "source": "curation-2026-12-16",
+                                      "confidence": 0.85,
+                                      "provenance": {"turn_id": 7, "attribution": "user",
+                                                     "source_quote": "decide Postgres is the base"}},
+                             evidence={"turn_id": 7})
+        self.assertEqual(st, 200, body)
+        pid = body["proposal"]["id"]
+        st, body = self.post(op="promote", id=pid)
+        self.assertEqual(st, 200, body)
+        mid = body["proposal"]["memory_id"]
+        self.assertEqual(body["proposal"]["status"], "approved")
+        with self.svc.memory.lock:
+            row = self.svc.memory.conn.execute(
+                "select scope, text, source, confidence, class, provenance from memories where id=%s",
+                (mid,)).fetchone()
+            self.svc.memory.conn.commit()
+        self.assertEqual(row[0], "fw")
+        self.assertEqual(row[2], "curation-2026-12-16")
+        self.assertAlmostEqual(row[3], 0.85)
+        self.assertEqual(row[4], "DEC")
+        self.assertEqual(row[5].get("proposal_id"), pid)
+        st, body = self.post(op="promote", id=pid)
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["proposal"]["status"], "approved")
+        self.assertFalse(body["proposal"]["changed"])
+
+    def test_promote_refuses_task_state_and_sensitive_derived(self):
+        st, body = self.post(op="propose", kind="fact", scope="fw",
+                             payload={"text": "The user plans to implement the router after rebooting",
+                                      "class": "DEC"})
+        pid_task = body["proposal"]["id"]
+        st, body = self.post(op="promote", id=pid_task)
+        self.assertEqual(st, 400, body)
+        st, body = self.post(op="propose", kind="fact", scope="fw",
+                             payload={"text": "The user is Catholic", "class": "USR",
+                                      "provenance": {"attribution": "attributed"}})
+        pid_sens = body["proposal"]["id"]
+        st, body = self.post(op="promote", id=pid_sens)
+        self.assertEqual(st, 400, body)
+        st, body = self.post(op="propose", kind="fact", scope="fw",
+                             payload={"text": "The user is a practising Catholic", "class": "USR",
+                                      "provenance": {"attribution": "user",
+                                                     "source_quote": "I am a practising Catholic",
+                                                     "quote_ok": True}})
+        pid_ok = body["proposal"]["id"]
+        st, body = self.post(op="promote", id=pid_ok)
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["proposal"]["status"], "approved")
+
+    def test_reject_missing_and_menu(self):
+        st, body = self.post(op="propose", scope="fw",
+                             payload={"text": "something to reject", "class": "USR"})
+        pid = body["proposal"]["id"]
+        st, body = self.post(op="reject", id=pid, note="not durable")
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["proposal"]["status"], "rejected")
+        self.assertTrue(body["proposal"]["changed"])
+        st, body = self.post(op="reject", id=999999)
+        self.assertEqual(st, 400, body)
+        st, body = self.post(op="nope")
+        self.assertEqual(st, 400)
+        self.assertIn("propose", body["error"]["message"])
+        self.assertIn("proposals", body["error"]["message"])
+
+
 class Cartridge(unittest.TestCase):
     """M3b tier-2 standing cartridge (2026-10-12): the standing shelves ride every prompt as its
     FIRST system bytes, and their K/V comes back from the engine session file instead of being

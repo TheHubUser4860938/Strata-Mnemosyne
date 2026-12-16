@@ -373,6 +373,7 @@ from serve.structured import StructuredOutputError, prepare_format, validated_js
 from serve import responses as responses_api  # noqa: E402
 from serve.responses import ResponsesError, error_body as responses_error_body  # noqa: E402
 from serve import memory as memory_api  # noqa: E402  # memory-core fork: built-in harness-independent recall
+from serve import memory_proposals     # noqa: E402  # everos-port 0.4: the proposals quarantine table
 from serve import images as images_api  # noqa: E402
 
 
@@ -11406,6 +11407,91 @@ def make_handler(svc: Service):
                     # today's shape; {"op":"carts","full":false} asks for the thin rows the card reads.
                     r = {"carts": svc.carts.carts(str(req.get("name") or ""),
                                                   full=req.get("full") is not False)}
+            elif op == "propose":
+                # everos-port 0.4: unreviewed writes wait in `proposals`, never in memories/search.
+                # {"kind"?: "fact"|"case"|"skill"|"profile", "scope"?, "payload": {...} (or flat
+                # text/class/lane/why/attr/quote/provenance/source), "evidence"?: {...},
+                # "confidence"?, "note"?} -> {"proposal": {"id","deduped","status"}}
+                payload = req.get("payload")
+                if not isinstance(payload, dict) or not payload:
+                    payload = {k: req[k] for k in ("text", "class", "lane", "why", "attr", "quote",
+                                                   "provenance", "source", "confidence")
+                               if k in req and req[k] is not None}
+                evidence = req.get("evidence")
+                if not isinstance(evidence, dict):
+                    evidence = {k: req[k] for k in ("turn_id", "turn_ids", "probe", "gold", "passes",
+                                                    "cls", "memory_ids", "case_ids")
+                                if k in req and req[k] is not None}
+                conf = req.get("confidence")
+                if conf is None and isinstance(payload, dict):
+                    conf = payload.get("confidence")
+                with svc.memory.lock:
+                    got = memory_proposals.propose(
+                        svc.memory.conn, str(req.get("kind") or "fact"),
+                        str(req.get("scope") or "default"), payload, evidence,
+                        confidence=0.5 if conf is None else float(conf),
+                        note=str(req.get("note") or ""))
+                r = {"proposal": got}
+            elif op == "proposals":
+                # read the quarantine queue: {"status"?: "proposed"|"approved"|"rejected"|
+                # "expired"|"all", "kind"?, "scope"?, "limit"?, "offset"?} -> {"proposals": [...],
+                # "counts": {...}}
+                status = req.get("status", "proposed")
+                status = None if str(status).strip().lower() in ("", "all", "any") else str(status)
+                with svc.memory.lock:
+                    rows = memory_proposals.list_proposals(
+                        svc.memory.conn, status=status, kind=req.get("kind"),
+                        scope=req.get("scope"), limit=int(req.get("limit") or 50),
+                        offset=int(req.get("offset") or 0))
+                    cs = memory_proposals.counts(svc.memory.conn)
+                r = {"proposals": rows, "counts": cs}
+            elif op == "promote":
+                # move one proposed fact into memories (the reviewed path): {"id"} -> {"proposal":
+                # {"id","status","changed","memory_id","deduped"}}. Same gate as memory_remember:
+                # task/session state refuses; sensitive subjects need a user-stated verbatim quote.
+                pid = int(req.get("id") or 0)
+                with svc.memory.lock:
+                    prop = memory_proposals.get_proposal(svc.memory.conn, pid)
+                    if prop is None:
+                        raise ValueError(f"no proposal {pid}")
+                    if prop["status"] != "proposed":
+                        r = {"proposal": {"id": pid, "status": prop["status"], "changed": False}}
+                    elif prop["kind"] != "fact":
+                        raise ValueError(f"proposal kind {prop['kind']!r} is not promotable yet (only fact)")
+                    else:
+                        payload = prop["payload"] or {}
+                        text = " ".join(str(payload.get("text") or "").split())
+                        if not text:
+                            raise ValueError("proposal payload has no text")
+                        if memory_api.memory_gate.is_task_state(text):
+                            raise ValueError("task/session state cannot be promoted")
+                        prov = dict(payload.get("provenance") or {})
+                        attr = str(payload.get("attr") or prov.get("attribution") or "").strip().lower()
+                        quote = str(payload.get("quote") or prov.get("source_quote") or "").strip()
+                        klass = memory_api.class_name(str(payload.get("class") or ""))
+                        sens = memory_api.memory_gate.sensitive_kind(text, klass)
+                        if sens and not (attr == "user" and quote and prov.get("quote_ok", True) is not False):
+                            raise ValueError(f"sensitive subject ({sens}) needs user-stated attr + a "
+                                             "verbatim quote to promote")
+                        prov["proposal_id"] = pid
+                        out = svc.memory.remember(
+                            text, scope=prop["scope"],
+                            source=str(payload.get("source") or "proposal")[:40],
+                            confidence=payload.get("confidence", prop["confidence"]),
+                            provenance=prov, klass=klass or None)
+                        dec = memory_proposals.decide(svc.memory.conn, pid, "approved",
+                                                      note=f"promoted to memory {out.get('id')}")
+                        r = {"proposal": {**dec, "memory_id": out.get("id"),
+                                          "deduped": out.get("deduped", False)}}
+            elif op == "reject":
+                # retire one proposed row without touching memories: {"id", "note"?}
+                pid = int(req.get("id") or 0)
+                with svc.memory.lock:
+                    dec = memory_proposals.decide(svc.memory.conn, pid, "rejected",
+                                                  note=str(req.get("note") or "") or None)
+                if dec["status"] is None:
+                    raise ValueError(f"no proposal {pid}")
+                r = {"proposal": dec}
             elif op == "turn":
                 r = {"id": svc.memory.journal_turn(str(req.get("scope") or "default"), str(req.get("user") or ""),
                                                    str(req.get("assistant") or ""), req.get("model"))}
@@ -11418,7 +11504,8 @@ def make_handler(svc: Service):
                 # and the menu moves with them, or the menu lies
                 raise ValueError('op: one of "remember", "forget", "purge", "invalidate", "correct", '
                                  '"classify", "pin", "link", "curate", "search", "turn", "turns", "cartridge", '
-                                 '"docs", "mint", "remint", "retire", "carts", "graph"')
+                                 '"docs", "mint", "remint", "retire", "carts", "graph", "propose", '
+                                 '"proposals", "promote", "reject"')
             # EVERY op answers under its own key AND under `result` (audit 2026-11-07): the docs
             # verbs reply {"ok":true,"docs":{...}} while tools/m4_reshelve.py reads
             # out["result"]["docs"], and the two have been quietly out of step since the wire verb

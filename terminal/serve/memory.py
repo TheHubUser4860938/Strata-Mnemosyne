@@ -52,6 +52,7 @@ from pathlib import Path
 
 from serve.codegraph import CodeGraph, default_graph   # the row↔code seam (2026-11-24, the merge)
 from serve import memory_gate   # the write-policy gate for memory_remember (everos-port 0.2)
+from serve import memory_proposals   # the proposals quarantine table (everos-port 0.4)
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -1831,6 +1832,9 @@ class MemoryService:
             for stmt in _PG_DDL:
                 self.conn.execute(stmt)
             self.conn.commit()
+            # everos-port 0.4: the proposals quarantine table rides the same idempotent schema
+            # open (its own module so tools/CLI can use the CRUD without a MemoryService).
+            memory_proposals.ensure_schema(self.conn)
             row = self.conn.execute("select value from meta where key='version'").fetchone()
             if row is None:
                 self.conn.execute("insert into meta values('version','1')")
