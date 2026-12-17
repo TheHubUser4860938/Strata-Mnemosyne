@@ -1680,6 +1680,21 @@ class FactBudget(unittest.TestCase):
         finally:
             m.close()
 
+    def test_stats_heals_a_closed_connection(self):
+        # 2026-12-17 incident: the prod cluster took a smart shutdown and stats() - the one
+        # request-path method without @_heals - raised OperationalError on every GET /memory,
+        # leaving the Memory page dead until restart while chat kept working.
+        m = MemoryService(os.path.join(self.tmp.name, "heal"))
+        try:
+            m.remember("a fact to count", scope="fw")
+            m.conn.close()
+            st = m.stats()
+            self.assertEqual(st["facts"], 1, "stats reconnected and answered")
+            m.remember("another fact", scope="fw")
+            self.assertEqual(m.stats()["facts"], 2)
+        finally:
+            m.close()
+
     def test_zero_on_one_cap_does_not_disarm_the_other(self):
         m = MemoryService(os.path.join(self.tmp.name, "onezero"), max_memories=0, max_facts=2)
         try:

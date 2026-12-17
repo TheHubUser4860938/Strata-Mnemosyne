@@ -1956,7 +1956,15 @@ class MemoryService:
             for note in (clear_stale_postmaster(self.pgdata), prune_dead_handles(self.pgdata)):
                 if note:
                     print(f"[strata] memory: {note}", flush=True)
-            self._srv = _ep.get_server(self.pgdata)
+            # cleanup_mode=None (2026-12-17 fix): an attacher-process exit must never stop
+            # the cluster under the running server (the 04:49 incident: smart shutdown at
+            # 04:49:20, Memory page dead until restart). Clean server shutdown still stops
+            # it via close()'s srv.cleanup() below; a killed server leaves PG running and
+            # the next boot simply reattaches - the lesser evil by far.
+            try:
+                self._srv = _ep.get_server(self.pgdata, cleanup_mode=None)
+            except TypeError:
+                self._srv = _ep.get_server(self.pgdata)
             self._uri = self._srv.get_uri()
         self.db_path = self.pgdata if self._srv is not None else f"{self._dbname}@cluster"
         # CREATE DATABASE cannot run inside a transaction, so the probe and the maker ride their
@@ -2079,12 +2087,31 @@ class MemoryService:
     def _reconnect(self) -> None:
         """Re-open the single store connection after an OperationalError (see _heals). The cluster
         is the box's own, so a fresh connect is the whole repair; the caches are keyed by stamps,
-        not by the socket, so nothing else has to be re-made."""
+        not by the socket, so nothing else has to be re-made.
+
+        2026-12-17 fix: if the CLUSTER itself is down (smart shutdown from a stray attacher
+        cleanup - the 04:49 incident that left the Memory page dead), a bare connect just
+        fails again forever. When this process owns the cluster handle, re-get_server first
+        (which restarts the stopped postmaster), then connect."""
         with self.lock:
             try:
                 self.conn.close()
             except Exception:
                 pass
+            if self._srv is not None:
+                try:
+                    import embedded_postgres as _ep
+                except ImportError:
+                    try:
+                        import pixeltable_pgserver as _ep  # type: ignore
+                    except ImportError:
+                        _ep = None
+                if _ep is not None:
+                    try:
+                        self._srv = _ep.get_server(self.pgdata, cleanup_mode=None)
+                    except TypeError:
+                        self._srv = _ep.get_server(self.pgdata)
+                    self._uri = self._srv.get_uri()
             self.conn = psycopg.connect(self._uri, dbname=self._dbname)
             self.conn.execute("set time zone 'UTC'")
 
@@ -5508,6 +5535,7 @@ class MemoryService:
         caps = [c for c in (self.max_memories, self.max_facts) if c]
         return min(caps) if caps else 0
 
+    @_heals
     def stats(self) -> dict:
         with self.lock:
             memories = self.conn.execute("select count(*) from memories where invalid_at is null").fetchone()[0]
