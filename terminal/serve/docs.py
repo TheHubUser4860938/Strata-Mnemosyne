@@ -385,6 +385,17 @@ class Docs:
                 raise ValueError(f"corpus {corpus!r} is already indexed under scope {homes[0]!r}; "
                                  f"one scope per corpus - remove it first to move it to {scope!r}")
         cap = min(int(cap), ROW_MAX)                # remember() refuses a row over its ceiling
+        # everos-port 5: the DOC budget wall, replace-aware. Counted once here and carried
+        # through the pass; a file whose re-chunk would cross the budget refuses BEFORE its
+        # old rows are deleted, so a refused file keeps its previous index intact.
+        doc_budget = int(getattr(self.svc, "doc_budget", 0) or 0)
+        total_doc = 0
+        if doc_budget:
+            with self.svc.lock:
+                total_doc = self.svc.conn.execute(
+                    "select count(*) from memories where invalid_at is null and "
+                    + DOC_SOURCE_SQL).fetchone()[0]
+                self.svc.conn.commit()
         source = f"doc-index-{time.strftime('%Y-%m-%d')}"   # <= 40 chars, the column's ceiling
         seen, n_files, n_chunks, n_skip, n_unchanged = set(), 0, 0, 0, 0
         for dirpath, _dirs, names in os.walk(root):
@@ -433,6 +444,19 @@ class Docs:
                          else [(c, "") for c in pack_chunks(text, cap=cap, mode=mode)])
                 chunks = [t for t, _s in pairs]
                 doc_sha = digest if digest is not None else _sha256(p)
+                existing_chunks = 0
+                if doc_budget:
+                    with self.svc.lock:     # this file's current rows leave before its new ones land
+                        existing_chunks = self.svc.conn.execute(
+                            "select count(*) from memories where scope=%s"
+                            " and provenance->>'file'=%s and provenance->>'corpus'=%s"
+                            " and invalid_at is null", (scope, rel, corpus)).fetchone()[0]
+                        self.svc.conn.commit()
+                    if total_doc - existing_chunks + len(chunks) > doc_budget:
+                        raise ValueError(
+                            f"doc budget {doc_budget} would be exceeded by {rel} "
+                            f"({total_doc - existing_chunks} + {len(chunks)} chunks) - "
+                            "raise memory.doc_budget or remove a corpus first")
                 with self.svc.lock:                     # replace, never append: the file's own
                     gone = [r[0] for r in self.svc.conn.execute(   # rows retire together, and the
                         "delete from memories where scope=%s and provenance->>'file'=%s"
@@ -479,6 +503,8 @@ class Docs:
                         (rel, corpus, scope, st.st_size, _mtime_us(st), doc_sha, len(chunks),
                          self.svc._dt(time.time()), str(root), mode, int(cap), want_fp))
                     self.svc.conn.commit()
+                if doc_budget:
+                    total_doc += len(chunks) - existing_chunks
                 n_files += 1
                 n_chunks += len(chunks)
                 n_skip += sum(1 for c in chunks if len(c) >= cap)   # a full row = a split paragraph

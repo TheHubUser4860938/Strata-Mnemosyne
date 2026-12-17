@@ -50,8 +50,13 @@ class _AttachingStore:
         self.conn, self.lock, self.embedder = conn, threading.Lock(), embedder
         self.auto_shelve = False
         self.max_memories = 0             # 0 = unlimited: budget eviction never fires (this box's law)
+        # everos-port 5 polish: remember() reads the fact-budget knobs + _fact_cap (0.6) and
+        # the DOC budget knob (5) - the duck grew them when this test caught the omission.
+        self.max_facts = 0
+        self.derived_share_cap = 0.0
+        self.doc_budget = 0
         self._vdirty = False
-        for _n in ("auto_classify", "_semantic_dupe", "_execmany", "_bump"):
+        for _n in ("auto_classify", "_semantic_dupe", "_execmany", "_bump", "_fact_cap"):
             setattr(self, _n, (lambda f: lambda *a, **kw: f(self, *a, **kw))(
                 getattr(_m.MemoryService, _n)))   # the store's own methods, bound to this duck
         self.remember = lambda text, **kw: _m.MemoryService.remember(self, text, **kw)

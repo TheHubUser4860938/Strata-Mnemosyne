@@ -130,6 +130,23 @@ class DocIndexStore(unittest.TestCase):
                          {"fed10.txt", "fed51.txt", "notes.md"})
         self.assertEqual({d["corpus"] for d in ledger}, {"founding"})
 
+    def test_doc_budget_refuses_the_file_that_would_cross_it(self):
+        # everos-port 5: the budget is replace-aware and refuses BEFORE deleting the
+        # file's previous rows, so a refused re-index leaves the old index standing.
+        self.mem.doc_budget = 2   # the fixture corpus packs to 3 chunks at the default cap
+        with self.assertRaises(ValueError) as cm:
+            self.mem.docs.index(self.docs_dir, corpus="founding")
+        self.assertIn("doc budget 2", str(cm.exception))
+        held = self._rows("doc-founding")
+        self.assertLessEqual(len(held), 2, "the pass stopped at the wall, mid-corpus is fine")
+        self.mem.doc_budget = 0                       # 0 = unlimited, the shipped default
+        r = self.mem.docs.index(self.docs_dir, corpus="founding")
+        self.assertGreater(r["chunks"], 0)
+        total = len(self._rows("doc-founding"))
+        self.mem.doc_budget = total                   # exactly at the wall: a rescan fits
+        again = self.mem.docs.index(self.docs_dir, corpus="founding")
+        self.assertEqual(again["files"], 0, "unchanged files never trip the wall")
+
     def test_rescan_of_an_unchanged_folder_is_a_stat_sweep(self):
         first = self.mem.docs.index(self.docs_dir, corpus="founding")
         ids_before = {r[0] for r in self._rows("doc-founding")}
