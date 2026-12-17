@@ -161,7 +161,9 @@ def _handle_owned(out, rel, p, svc, apply, res):
         # DELETED path: manifest owns it, disk no longer has it.
         rid = _leading_id(Path(rel).name)
         if rid is None:
-            if rel == "profile.md":
+            # review fix (live vault has thousands): generated index notes (concepts,
+            # code tier, profile) carry no row id and are read-only by construction.
+            if rel == "profile.md" or rel.startswith(("_CONCEPT", "code/")):
                 res["read_only"] += 1
             else:
                 res["errors"].append(f"{rel}: no id")
@@ -187,7 +189,8 @@ def _handle_owned(out, rel, p, svc, apply, res):
     meta, body = parse_frontmatter(text)
     # review fix: read-only kinds (incl. the profile page, which has no row id) are
     # counted BEFORE the id requirement, or profile.md errors on every run.
-    if meta.get("kind") in READONLY_KINDS or meta.get("name") == "profile":
+    if meta.get("kind") in READONLY_KINDS or meta.get("name") == "profile" \
+            or meta.get("concept") is not None or rel.startswith(("_CONCEPT", "code/")):
         res["read_only"] += 1
         return
     rid = meta.get("id")
@@ -198,7 +201,9 @@ def _handle_owned(out, rel, p, svc, apply, res):
         return
     row = _row(svc, rid)
     if row is None:
-        res["errors"].append(f"{rel}: row {rid} not in store (purged?) - note left alone")
+        # a purged row's stale note: expected on a vault exported before a purge, not a
+        # watcher failure - counted with the tombstones and left exactly as found.
+        res["skipped_tombstone"] += 1
         return
     head = (row["class"] or meta.get("shelf") or "").split("/")[0].upper()
     kind = meta.get("kind") or {"CASE": "case", "SKILL": "skill", "PAGE": "page"}.get(head, "")

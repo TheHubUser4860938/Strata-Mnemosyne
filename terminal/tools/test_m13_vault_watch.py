@@ -52,7 +52,9 @@ class Watcher(unittest.TestCase):
         profile = ("---\nkind: \"page\"\nname: \"profile\"\nshelf: \"PAGE\"\n"
                    "scope: \"user\"\nwhen: \"2026-12-16 10:00\"\nupdated: 1\n"
                    "status: \"active\"\n---\n## Who\n\n- someone\n")
-        V.project(self.out, rows, {}, extra={"profile.md": profile})
+        V.project(self.out, rows, {}, extra={"profile.md": profile,
+                                             "_CONCEPT widgets.md": "---\nconcept: \"widgets\"\nfacts: 1\n---\n# widgets\n",
+                                             "code/widget.md": "# widget\n"})
         self.note = self.out / "OPS" / V.note_name(self.fid, "the sweep drains the queue nightly")
         self.case_note = self.out / "CASE" / V.note_name(self.cid, got[1][1] if len(got) > 1 else "")
 
@@ -76,7 +78,8 @@ class Watcher(unittest.TestCase):
         res = W.watch(self.out, self.mem, apply=True)
         self.assertEqual(res["corrected"], 0, res)
         self.assertGreaterEqual(res["unchanged"], 1)
-        self.assertEqual(res["read_only"], 2, res)   # CASE note + profile.md
+        self.assertEqual(res["read_only"], 4, res)   # CASE + profile + concept + code notes
+        self.assertEqual(res["errors"], [], res)
 
     def test_human_edit_imports_by_supersession(self):
         self.edit_note(self.note, "the sweep drains the queue hourly now")
