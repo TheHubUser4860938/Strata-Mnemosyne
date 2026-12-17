@@ -22,7 +22,7 @@ in the map only after all its rows are in), so an interrupted rebuild continues 
 
     python3 tools/m4_venue_rebuild.py [--dir /tank/Memory-Tests/lme/venue]
         [--data /tank/Memory-Tests/lme/data/longmemeval_oracle.json]
-        [--map DIR/venue.map] [--limit N] [--model Strata-data/embeddings/bge-small-en-v1.5]
+        [--map DIR/venue.map] [--limit N] [--model Strata-data/embeddings/embeddinggemma-2]
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import lme_harness as H                                       # noqa: E402  day_of, chunk_turn - the laws
 from memtest_paths import LME_DATA, lme_path                  # noqa: E402
 from serve.memory import MemoryService                        # noqa: E402
-from serve.embedder import Embedder, create as embedder_create  # noqa: E402
+from serve.embedder import create as _create_emb, create as embedder_create  # noqa: E402
 
 
 def main() -> int:
@@ -47,7 +47,7 @@ def main() -> int:
     ap.add_argument("--dir", default=lme_path("venue"))
     ap.add_argument("--data", default=str(LME_DATA))
     ap.add_argument("--map", dest="map_path", default="")
-    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
+    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/embeddinggemma-2"))
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--limit", type=int, default=0, help="first N questions only (smoke)")
     a = ap.parse_args()

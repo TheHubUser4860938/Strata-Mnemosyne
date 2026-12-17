@@ -9,7 +9,7 @@ the old single file - HMAC-SHA256 CTR keystream, encrypt-then-MAC - with the SME
 format reborn as SDMP1, and writes the result 0600 beside the store under the same
 0600 key-file the seal read.
 
-    python3 tools/m6_backup.py --dir Strata-data/memory-eval
+    python3 tools/m6_backup.py --dir /tank/store/memory-eval
     python3 tools/m6_backup.py --restore <store>/backups/memory-....dump.enc --dir <target>
 
 The key travels with the key-file (copy it, or pass --key); a passphrase stretch is
@@ -85,13 +85,59 @@ def _pgbin(name: str) -> str:
 
 def _uri(store: str) -> str:
     """The store's URI inside its cluster, attaching to whatever runs it (the attach law, R0b:
-    a backup of a live store starts nothing and stops nothing)."""
+    a backup of a live store starts nothing and stops nothing). cleanup_mode=None is the
+    attach law from serve/memory.attach (item 39): get_server's default 'stop' lets THIS
+    short-lived tool stop the cluster under the live server at interpreter exit."""
     try:
         import embedded_postgres as ep
     except ImportError:
         import pixeltable_pgserver as ep              # type: ignore
-    srv = ep.get_server(os.path.join(memory_dir(store), "pgdata"))
+    srv = ep.get_server(os.path.join(memory_dir(store), "pgdata"), cleanup_mode=None)
     return srv.get_uri(store_dbname(store))
+
+
+def _holders(con) -> int:
+    return con.execute(
+        "select count(*) from pg_stat_activity where datname = current_database()"
+        " and pid <> pg_backend_pid()").fetchone()[0]
+
+
+class _RestoreLock:
+    """Exclusive flock on <store>/.restore.lock, held across holders-check + pg_restore so
+    two restores (or a restore racing another restore) cannot interleave. It does NOT stop
+    a live server from writing - only the holders re-check does that, as far as any
+    client-side tool can; a hard guarantee needs server cooperation (see report)."""
+
+    def __init__(self, store: str):
+        self.path = os.path.join(memory_dir(store), ".restore.lock")
+        self.fd = None
+
+    def __enter__(self):
+        try:
+            import fcntl
+        except ImportError:                 # Windows: no flock - re-check still applies
+            self.fd = -1
+            return self
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(self.fd)
+            self.fd = None
+            raise RuntimeError(f"another restore holds {self.path}")
+        return self
+
+    def __exit__(self, *exc):
+        if self.fd is not None and self.fd >= 0:
+            try:
+                import fcntl
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+            except (ImportError, OSError):
+                pass
+            os.close(self.fd)
+        self.fd = None
+        return False
 
 
 def _key_bytes(store: str, key_path: str, create: bool = False) -> bytes:
@@ -134,30 +180,49 @@ def main() -> int:
         # store is born - MemoryService); close first so our own connection is not the
         # "other session" the holders check below refuses on.
         MemoryService(a.dir).close()
-        con = attach(a.dir, autocommit=True)
-        holders = con.execute(
-            "select count(*) from pg_stat_activity where datname = current_database()"
-            " and pid <> pg_backend_pid()").fetchone()[0]
-        con.close()
-        if holders and not a.force:
-            print(f"[m6] {holders} other session(s) hold {store_dbname(a.dir)} - a restore "
-                  f"replaces tables under a running writer; stop the server or pass --force")
-            return 3
-        with tempfile.NamedTemporaryFile(suffix=".dump", delete=False) as tf:
-            tf.write(raw)
-            tmp = tf.name
+        # TOCTOU narrowing (item 39): hold the restore lock across check + restore, keep
+        # OUR connection open (excluded via pg_backend_pid), and re-check holders
+        # immediately before pg_restore launches - the old flow checked, closed, then
+        # restored, so any writer starting in between was replaced underfoot. The lock
+        # serializes restores; it cannot stop a live server (that needs server-side
+        # cooperation), which is exactly why the re-check sits here.
         try:
-            r = subprocess.run([_pgbin("pg_restore"), "--clean", "--if-exists", "--no-owner",
-                                "--no-privileges", "-d", _uri(a.dir), tmp],
-                               capture_output=True, text=True)
-            if r.returncode != 0:         # --clean on a FRESH store reports objects that were
-                errs = [ln for ln in (r.stderr or "").splitlines()
-                        if "does not exist" not in ln and ln.strip()]
-                if errs:                  # never there to drop - noise, not failure; anything
-                    print("\n".join(errs[:6]), file=sys.stderr)   # else is real
-                    return 4
+            lock_ctx = _RestoreLock(a.dir)
+            lock_ctx.__enter__()
+        except RuntimeError as e:
+            print(f"[m6] {e} - refusing to restore concurrently")
+            return 3
+        con = attach(a.dir, autocommit=True)
+        try:
+            holders = _holders(con)
+            if holders and not a.force:
+                print(f"[m6] {holders} other session(s) hold {store_dbname(a.dir)} - a restore "
+                      f"replaces tables under a running writer; stop the server or pass --force")
+                return 3
+            with tempfile.NamedTemporaryFile(suffix=".dump", delete=False) as tf:
+                tf.write(raw)
+                tmp = tf.name
+            try:
+                holders = _holders(con)       # immediately before the restore launches
+                if holders and not a.force:
+                    print(f"[m6] {holders} other session(s) hold {store_dbname(a.dir)} - "
+                          "aborting restore before pg_restore (re-check); stop the server "
+                          "or pass --force")
+                    return 3
+                r = subprocess.run([_pgbin("pg_restore"), "--clean", "--if-exists", "--no-owner",
+                                    "--no-privileges", "-d", _uri(a.dir), tmp],
+                                   capture_output=True, text=True)
+                if r.returncode != 0:         # --clean on a FRESH store reports objects that were
+                    errs = [ln for ln in (r.stderr or "").splitlines()
+                            if "does not exist" not in ln and ln.strip()]
+                    if errs:                  # never there to drop - noise, not failure; anything
+                        print("\n".join(errs[:6]), file=sys.stderr)   # else is real
+                        return 4
+            finally:
+                os.unlink(tmp)
         finally:
-            os.unlink(tmp)
+            con.close()
+            lock_ctx.__exit__(None, None, None)
         con = attach(a.dir, autocommit=True)
         try:
             n = con.execute("select count(*) from memories").fetchone()[0]

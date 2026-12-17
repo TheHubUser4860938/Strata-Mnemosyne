@@ -24,7 +24,7 @@ dirty the matrix leaves the cosine arm answering for the OLD shelf).
       [--class WILD|AI|OPS|...]     rows to sort: bare WILD, an exact shelf, or a
                                     prefix (OPS matches OPS and OPS/*)
       [--batch 8] [--limit N] [--min-rows 2]   the menu: shelves with >= N rows
-      [--url http://127.0.0.1:8005/v1/chat/completions]
+      [--url http://127.0.0.1:8006/v1/chat/completions]
       [--apply]   write the moves (classify, op=classify's own path); default is dry
       [--out FILE] review log, JSONL (default /tank/Memory-Tests/reshelve/m4-reshelve-<date>-<class>.jsonl)
 
@@ -197,7 +197,7 @@ def main() -> int:
                     help="the clerk's budget per turn (it reasons, then files)")
     ap.add_argument("--limit", type=int, default=0, help="cap rows this pass (0 = all)")
     ap.add_argument("--min-rows", type=int, default=2, help="menu: shelves with >= N rows")
-    ap.add_argument("--url", default="http://127.0.0.1:8005/v1/chat/completions")
+    ap.add_argument("--url", default="http://127.0.0.1:8006/v1/chat/completions")
     ap.add_argument("--apply", action="store_true", help="write the moves (classify)")
     ap.add_argument("--out", default="", help="review log (JSONL)")
     a = ap.parse_args()

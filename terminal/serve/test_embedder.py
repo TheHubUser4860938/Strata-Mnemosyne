@@ -16,7 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from serve.embedder import Embedder, EmbeddingGemma2, _verify_pinned
+from serve.embedder import _EmbedderBase as Embedder, EmbeddingGemma2, _verify_pinned  # bge class deleted (Phase 7)
 from serve.memory import MemoryService
 from strata_control.datafolder import data_dir      # the one data folder (2026-10-23): the embedder is not inside the install
 

@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from serve.memory import MemoryService, WORD_RE, STOP, norm_text            # noqa: E402
-from serve.embedder import Embedder                                 # noqa: E402
+from serve.embedder import create as _create_emb                                 # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -139,7 +139,7 @@ def rank_of_id(hits, rid: int) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dir", default=str(data_dir(ROOT) / "memory-eval"))
-    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
+    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/embeddinggemma-2"))
     ap.add_argument("--limit", type=int, default=48)
     ap.add_argument("--queries", nargs="*", default=None)
     ap.add_argument("--auto", type=int, default=0,
@@ -165,7 +165,7 @@ def main() -> int:
     copy_store(src, hybrid_dir)
     lexical = MemoryService(str(lexical_dir), recall_limit=a.limit)
     hybrid = MemoryService(str(hybrid_dir), recall_limit=a.limit,
-                           embedder=Embedder(a.model, threads=4))
+                           embedder=_create_emb(a.model, threads=4))
     try:
         print(f"store copy: {lexical.stats().get('memories', '?')} active rows")
         if a.auto:

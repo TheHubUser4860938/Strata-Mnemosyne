@@ -43,7 +43,7 @@ if str(ROOT) not in sys.path:
 from strata_control.datafolder import data_dir                    # noqa: E402  the one data folder (2026-10-23)
 sys.path.insert(0, str(ROOT))
 from serve.memory import MemoryService, STOP, norm_text          # noqa: E402
-from serve.embedder import Embedder                              # noqa: E402
+from serve.embedder import create as _create_emb                              # noqa: E402
 from m4_shelf_nav import vote                                        # noqa: E402  the same router law
 
 
@@ -66,7 +66,7 @@ def probes(rows, tab, n, rng):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dir", default=str(data_dir(ROOT) / "memory-eval"))
-    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
+    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/embeddinggemma-2"))
     ap.add_argument("--probes", type=int, default=20, help="probes per shelf")
     ap.add_argument("--min-rows", type=int, default=40, help="shelves smaller than this cannot fill a block")
     ap.add_argument("--budgets", default="96:24000,192:48000,384:96000")
@@ -80,7 +80,7 @@ def main() -> int:
                                           # live; the old plaintext check aborted on PG, and the
                                           # db+wal+shm loop copied files that no longer exist
     m = MemoryService(str(work), recall_limit=384, max_block_chars=96000,
-                      embedder=Embedder(str(ROOT / a.model if not Path(a.model).is_absolute() else a.model),
+                      embedder=_create_emb(str(ROOT / a.model if not Path(a.model).is_absolute() else a.model),
                                         threads=4))
     st = m.stats()
     print(f"store: {st['memories']} active rows, {(st.get('embedder') or {}).get('vectors')} vectors, "

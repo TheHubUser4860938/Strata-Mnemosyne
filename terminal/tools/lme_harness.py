@@ -46,7 +46,7 @@ skipped from --out).
 Usage (both paths shown are the defaults; all test artifacts live on the HDD array):
   python3 tools/lme_harness.py --data /tank/Memory-Tests/lme/data/longmemeval_oracle.json \
       --out /tank/Memory-Tests/lme/lme_hypotheses.jsonl \
-      [--url http://127.0.0.1:8005] [--limit N] [--repeats 3] [--recall-k 10] \
+      [--url http://127.0.0.1:8006] [--limit N] [--repeats 3] [--recall-k 10] \
       [--types single-session-user,...] [--skip-ingest] [--no-judge] [--muted-control]
       [--no-embedder]
 """
@@ -490,7 +490,7 @@ def metrics(out_path: str) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="LongMemEval-V1 venue harness for Strata memory")
     ap.add_argument("--data", default=str(LME_DATA))
-    ap.add_argument("--url", default="http://127.0.0.1:8005")
+    ap.add_argument("--url", default="http://127.0.0.1:8006")
     ap.add_argument("--out", default=lme_path("lme_hypotheses.jsonl"))
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--recall-k", type=int, default=10)

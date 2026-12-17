@@ -32,6 +32,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -51,7 +82,7 @@
     },
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -111,6 +142,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -130,7 +192,7 @@
     },
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -190,6 +252,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -209,7 +302,7 @@
     },
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -269,6 +362,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -288,7 +412,7 @@
     },
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -346,6 +470,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "env": {
     "STRATA_ROUTE_TAIL_SKIP": "0"
    },
@@ -368,7 +523,7 @@
     },
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -427,6 +582,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -447,7 +633,7 @@
     "auto_shelve": true,
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -506,6 +692,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -526,7 +743,7 @@
     "auto_shelve": true,
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -585,6 +802,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -605,7 +853,7 @@
     "auto_shelve": true,
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -664,6 +912,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -684,7 +963,7 @@
     "auto_shelve": true,
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -744,6 +1023,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "env": {
     "STRATA_ROUTE_TAIL_SKIP": "0"
    },
@@ -762,7 +1072,7 @@
     "auto_shelve": true,
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -820,6 +1130,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -840,7 +1181,7 @@
     "auto_shelve": true,
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -898,6 +1239,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -918,7 +1290,7 @@
     "auto_shelve": true,
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -977,6 +1349,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -997,7 +1400,7 @@
     "auto_shelve": true,
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -1055,6 +1458,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -1075,7 +1509,7 @@
     "auto_shelve": true,
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -1134,6 +1568,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "env": {
     "STRATA_ROUTE_TAIL_SKIP": "0"
    },
@@ -1152,7 +1617,7 @@
     "auto_shelve": true,
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -1214,6 +1679,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1225,7 +1721,7 @@
     "auto_shelve": true,
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -1285,6 +1781,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1296,7 +1823,7 @@
     "auto_shelve": true,
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -1356,6 +1883,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1375,7 +1933,7 @@
     },
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -1435,6 +1993,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1446,7 +2035,7 @@
     "auto_shelve": true,
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -1506,6 +2095,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "env": {
     "STRATA_ROUTE_TAIL_SKIP": "0"
    },
@@ -1528,7 +2148,7 @@
     },
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -1587,6 +2207,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1606,7 +2257,7 @@
     },
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -1665,6 +2316,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1684,7 +2366,7 @@
     },
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -1743,6 +2425,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1762,7 +2475,7 @@
     },
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -1821,6 +2534,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1840,7 +2584,7 @@
     },
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,
@@ -1897,6 +2641,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "env": {
     "STRATA_ROUTE_TAIL_SKIP": "0"
    },
@@ -1919,7 +2694,7 @@
     },
     "dir": "<T>/data/memory",
     "embedder": {
-     "dir": "<T>/data/embeddings/bge-small-en-v1.5",
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
      "threads": 4
     },
     "encrypt": 1,

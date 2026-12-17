@@ -445,6 +445,19 @@ class DocIndexStore(unittest.TestCase):
         self.assertFalse(any(x[4]["file"] == "influencers/ghost.txt" for x in self._rows("doc-founding")),
                          "the orphan row is retired with the corpus, not left standing")
 
+    def test_empty_folder_walk_never_wipes_the_corpus(self):
+        """Item 7: an empty walk (wrong/unmounted folder) used to prune EVERYTHING -
+        `<> all(%s)` over an empty seen set is true for every row. The prune is
+        skipped and flagged; remove() is the only way to empty a corpus."""
+        self.mem.docs.index(self.docs_dir, corpus="founding")
+        before = len(self._rows("doc-founding"))
+        self.assertGreater(before, 0)
+        with tempfile.TemporaryDirectory() as empty:
+            r = self.mem.docs.index(empty, corpus="founding")
+        self.assertEqual(r["removed"], 0)
+        self.assertTrue(r["prune_skipped_empty"], r)
+        self.assertEqual(len(self._rows("doc-founding")), before)
+
     def test_the_ledger_restamps_a_scope_left_empty_by_an_older_row(self):
         """A ledger row written before the scope column carried a value (every store that
         indexed with the first build) comes back into the one-scope law: a pass that knows the

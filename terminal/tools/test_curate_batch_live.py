@@ -28,7 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from memory_batch import apply_operations  # noqa: E402
 
-URL = os.environ.get("STRATA_URL", "http://127.0.0.1:8005")
+URL = os.environ.get("STRATA_URL", "http://127.0.0.1:8006")
 STAMP = "harness C5 smoke"
 
 

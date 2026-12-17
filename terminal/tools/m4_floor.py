@@ -34,7 +34,7 @@ from strata_control.datafolder import data_dir                    # noqa: E402  
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 from serve.memory import MemoryService                                        # noqa: E402
-from serve.embedder import Embedder                                           # noqa: E402
+from serve.embedder import create as _create_emb                                           # noqa: E402
 
 STOP = set("a an and are as at be by can could did do does for from had has have he her his how i "
            "if in is it its me my no not of on or our she so than that the their them then there "
@@ -72,7 +72,7 @@ def main() -> int:
           f"({len(snap)} rows)")
 
     m = MemoryService(a.db, recall_limit=a.recall_limit, max_block_chars=a.block_chars,
-                      embedder=Embedder(str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"),
+                      embedder=_create_emb(str(data_dir(ROOT) / "embeddings/embeddinggemma-2"),
                                         threads=4))
     df = collections.Counter()
     for r in c.execute("select text from memories where invalid_at is null"):

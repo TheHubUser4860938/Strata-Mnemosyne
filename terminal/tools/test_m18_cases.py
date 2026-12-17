@@ -42,6 +42,17 @@ class Grouping(unittest.TestCase):
         g = group(turn(1, assistant="done <think>secret plan</think> pytest passed"))
         self.assertNotIn("secret", M.transcript(g))
 
+    def test_prompt_keeps_tail_outcome_of_long_episode(self):
+        # item 35: the old head-only cap hid end-of-episode outcomes from the model.
+        turns = [turn(i, mins=i * 10, user="x" * 500,
+                      assistant=f"outcome-{i} " + "y" * 500) for i in range(30)]
+        g = group(*turns)
+        self.assertGreater(len(M.transcript(g)), M.TRANSCRIPT_CAP)
+        prompt = M.build_prompt(g)
+        self.assertIn("outcome-0", prompt)
+        self.assertIn("outcome-29", prompt, "tail (the outcome) must survive the cap")
+        self.assertIn("truncated", prompt)
+
 
 class ParseCase(unittest.TestCase):
     def test_null_case(self):
@@ -90,8 +101,36 @@ class ProposeAll(unittest.TestCase):
         self.assertEqual(body["kind"], "case")
         self.assertTrue(body["payload"]["text"].startswith("CASE: Fix the pool"), body)
         self.assertEqual(body["evidence"]["turn_ids"], [1, 2])
+        # item 3: the filing unit is named explicitly so m14 counts episodes, not turns
+        self.assertEqual(body["evidence"]["episodes"], [[1, 2]])
+        self.assertEqual(body["evidence"]["filings"], 1)
         covered = M.covered_turn_ids([{"evidence": {"turn_ids": [1, 2]}}])
         self.assertEqual(covered, {1, 2})
+
+
+class LoadTurnsPaging(unittest.TestCase):
+    def test_pages_past_one_batch_and_honors_explicit_limit(self):
+        class FakeCur:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def fetchall(self):
+                return self._rows
+
+        class FakeConn:
+            def __init__(self, allrows):
+                self.allrows = allrows
+
+            def execute(self, sql, params):
+                _days, lim, off = params
+                return FakeCur(self.allrows[off:off + lim])
+
+        allrows = [(i, "fw", f"u{i}", f"a{i}", T0) for i in range(2500)]
+        got = M.load_turns(FakeConn(allrows), days=14, limit=0)
+        self.assertEqual(len(got), 2500)
+        self.assertEqual(got[-1]["id"], 2499)
+        got = M.load_turns(FakeConn(allrows), days=14, limit=7)
+        self.assertEqual([g["id"] for g in got], list(range(7)))
 
 
 class MainDryRun(unittest.TestCase):

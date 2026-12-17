@@ -34,7 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from serve.memory import MemoryService, STOP, norm_text          # noqa: E402
-from serve.embedder import Embedder                              # noqa: E402
+from serve.embedder import create as _create_emb                              # noqa: E402
 
 K = 96                       # the shipped note budget: the size a shelf has to fit under to navigate
 from serve.memory import ROUTE_W, shelf_vote       # noqa: E402  (line above imports the module already)
@@ -134,7 +134,7 @@ def score(m, probes, shelf_of, arm):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dir", default=str(data_dir(ROOT) / "memory-eval"))
-    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
+    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/embeddinggemma-2"))
     ap.add_argument("--probes", type=int, default=200)
     ap.add_argument("--sizes", default="600,1300,2655")
     ap.add_argument("--max-shelf", type=int, default=90, help="dense cap: must sit BELOW the block, or the navigable-shelf claim is vacuous")
@@ -155,7 +155,7 @@ def main() -> int:
         return dst
 
     wc = copy(work / "full")
-    m0 = MemoryService(str(wc), recall_limit=K, embedder=Embedder(model, threads=4))
+    m0 = MemoryService(str(wc), recall_limit=K, embedder=_create_emb(model, threads=4))
     probes = probes_for(m0, a.probes)
     dense = dense_taxonomy(m0, a.max_shelf)
     orig = {p["id"]: p["class"] for p in probes}
@@ -185,7 +185,7 @@ def main() -> int:
         for tax, shelf_of in (("A current", orig), ("B dense", dense)):
             w = copy(work / f"{size}-{tax[0]}")
             m = MemoryService(str(w), recall_limit=K, max_block_chars=24000,
-                              embedder=Embedder(model, threads=4))
+                              embedder=_create_emb(model, threads=4))
             keep = set(random.Random(11).sample(all_ids, min(size, len(all_ids))))
             with m.lock:
                 gone = [i for i in all_ids if i not in keep]

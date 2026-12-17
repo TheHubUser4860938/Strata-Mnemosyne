@@ -19,6 +19,7 @@ cluster a true paraphrase); loosening it folds related-but-different facts.
 """
 import argparse
 import json
+import os
 import sys
 import urllib.request
 from pathlib import Path
@@ -49,9 +50,11 @@ def cluster(rows, threshold):
         for j in members:
             claimed[j] = True
         keep = max([i] + members, key=lambda j: (len(texts[j]), ids[j]))
-        rest = [j for j in members if j != keep]
-        if keep != i and i in rest:
-            rest.remove(i)
+        # Exactly one survivor per cluster: EVERY other member retires, the seed
+        # included when the fullest text is not the seed. (The old code dropped the
+        # seed from `rest` whenever keep != seed, leaving seed + keep both active -
+        # two survivors for one cluster.)
+        rest = [j for j in [i] + members if j != keep]
         if rest:
             out.append((keep, rest))
     dupes = [(ids[i], texts[i], [ids[j] for j in mem]) for i, mem in out]
@@ -140,9 +143,11 @@ def ladder(rows, hi=0.95, lo=0.80, cap_per_label=500, cap_per_request=10):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--dir", required=True, help="the store directory")
+    ap.add_argument("--dir", default=os.environ.get("STRATA_STORE", "/tank/store/memory-eval"),
+                    help="the store directory (default: $STRATA_STORE or /tank/store/memory-eval, "
+                         "the live store the other tools read)")
     ap.add_argument("--threshold", type=float, default=0.85)
-    ap.add_argument("--url", default="http://127.0.0.1:8005/memory",
+    ap.add_argument("--url", default=(os.environ.get("STRATA_URL") or "http://127.0.0.1:8006") + "/memory",
                     help="the live server's /memory endpoint (invalidations route through it)")
     ap.add_argument("--go", action="store_true", help="apply; default is a dry run")
     ap.add_argument("--ladder", action="store_true",

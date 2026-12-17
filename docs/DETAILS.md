@@ -1886,3 +1886,21 @@ Also from PR #3779, measured by its author on the same CMP 170HX; none of the fi
 | `STRATA_PF_FUSED_WS=1` | Warp-specialized kernel with the same F16 products; needs about 101 KB of shared memory, so sm_80 and sm_90 only (it says "not available" elsewhere). | 7.65 ms for the same layer |
 | `STRATA_GDN_TC=1` | The DeltaNet recurrence of a prompt as a chunked scan on the tensor cores; needs 122 KB of shared memory a block (sm_80, sm_90). | recurrence 105 -> 34 ms at 3.3K tokens; prompts +3.9 % (4K), +6.0 % (16K), +6.7 % (52K) |
 | `STRATA_PLE_COMPACT=1`, `STRATA_PLE_COPY_STREAM=1`, `STRATA_EMBED_VRAM=1`, `STRATA_DEQUANT_SIDE=1` | The PLE rows go up raw and are dequantized on the card, on their own stream; the token-embedding table in VRAM; the dense dequant on a side stream (CUDA only). All bitwise. | prompts +2.2 % to +2.6 % for the four together |
+
+## Phase 7 helper-model keys and route (2026-12-17)
+
+Run configs may carry three helper blocks (written by setup, merged at server load by
+`strata_control/helper_config.py`): `memory` (unchanged keys plus `idle_cooldown_sec`,
+`case_gate_enabled`, `max_auto_recall_tokens`, `profile_max_lines`, `cluster_merge_cos`,
+`cluster_jaccard`, `intra_turn_loop_guard`), a top-level `embedder` (`model_id`/`name`
+`embeddinggemma-2`, `dir`, `quantization` int8/fp32 — fp16 refused, `mrl_dim`, `max_seq`,
+`intra_op_num_threads` clamped ≤ 4, `inter_op_num_threads` always 1), and `decision_model`
+(Arc53/arc-decide-0.4b-v0.3: `enabled`, `dir`, `onnx_file`, `questions_file`, `low_memory`,
+thread caps, `max_foreground_tokens`, `injection_threshold`, and the feature toggles
+`pre_recall_gate`, `ome_noise_filter`, `claim_grounding`, `dedup_prefilter`,
+`inter_turn_loop_detector`, `systemone_endpoint`, `scan_tool_outputs`,
+`background_idle_only`). A config with no `decision_model` block never auto-enables it.
+
+API: `POST /v1/systemone` `{state, questions}` → `{answers, model, cpu_ms}` (503
+`decision_model_disabled` when off; 400 for a 5-level score question). `/health` and
+`/v1/status` report `decision_model` state. See docs/MEMORY_CORE.md.

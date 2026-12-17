@@ -64,7 +64,7 @@ def main() -> int:
     ap.add_argument("--map", dest="mpath", default=lme_path("lme_oracle_full.jsonl.map"))
     ap.add_argument("--store", default=lme_path("venue-ab-store", "hyb"),
                     help="the embedded venue copy (the same one m4_blockcov measures coverage on)")
-    ap.add_argument("--url", default="http://127.0.0.1:8005")
+    ap.add_argument("--url", default="http://127.0.0.1:8006")
     ap.add_argument("--n", type=int, default=30, help="lines to probe (deterministic sample)")
     ap.add_argument("--types", default="temporal-reasoning")
     ap.add_argument("--need-full-cov", action="store_true", default=True,
@@ -92,8 +92,8 @@ def main() -> int:
 
     m = MemoryService(a.store, recall_limit=192, max_block_chars=48000, encrypt=True,
                       key_file=str(Path(a.store) / "memory.key"),
-                      embedder=__import__("serve.embedder", fromlist=["Embedder"]).Embedder(
-                          str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"), threads=4))
+                      embedder=__import__("serve.embedder", fromlist=["create"]).create(
+                          str(data_dir(ROOT) / "embeddings/embeddinggemma-2"), threads=4))
 
     tally = collections.Counter()
     out = open(a.out, "w")

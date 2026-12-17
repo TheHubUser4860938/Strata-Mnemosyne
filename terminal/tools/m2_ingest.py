@@ -32,7 +32,7 @@ sentence of a document; a stored shard pollutes every recall that passes it.
 
 Usage:
   python3 tools/m2_ingest.py FILE... [--class SHELF] [--scope default] [--unit sentence|line]
-      [--min 24] [--max 400] [--dry-run] [--url http://127.0.0.1:8005]
+      [--min 24] [--max 400] [--dry-run] [--url http://127.0.0.1:8006]
   "-" reads stdin.
 """
 from __future__ import annotations
@@ -212,7 +212,7 @@ def main():
     ap.add_argument("--no-gate", action="store_true", help="store every unit that passes min/max - "
                     "the pre-2026-10-17 behavior - for curated documents whose fragments you want "
                     "kept verbatim anyway")
-    ap.add_argument("--url", default="http://127.0.0.1:8005")
+    ap.add_argument("--url", default="http://127.0.0.1:8006")
     a = ap.parse_args()
 
     src = f"ingest-{datetime.date.today().isoformat()}"

@@ -39,7 +39,7 @@ if str(ROOT) not in sys.path:
 from strata_control.datafolder import data_dir                    # noqa: E402  the one data folder (2026-10-23)
 sys.path.insert(0, str(ROOT))
 from serve.memory import MemoryService                          # noqa: E402
-from serve.embedder import Embedder                             # noqa: E402
+from serve.embedder import create as _create_emb                             # noqa: E402
 
 STOP = set("a an and are as at be by can could did do does for from had has have he her his how i "
            "if in is it its me my no not of on or our she so than that the their them then there "
@@ -62,7 +62,7 @@ def fresh_copy(src: Path) -> tuple[Path, Path]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--db-dir", default=str(data_dir(ROOT) / "memory-eval"))
-    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
+    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/embeddinggemma-2"))
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--turns", type=int, default=40, help="newest N journaled turns to replay")
     ap.add_argument("--window", type=int, default=12)
@@ -94,7 +94,7 @@ def main() -> int:
         """One ordered pass: truncate the ledger, search with the shipped knobs, render the live
         block, count. Returns per-turn (ids, related-ids, filler-Counter) for the caller."""
         work, dst = fresh_copy(src)
-        m = MemoryService(str(dst), embedder=Embedder(a.model, a.threads),
+        m = MemoryService(str(dst), embedder=_create_emb(a.model, a.threads),
                           expose_window=(a.window if step > 0 else 0), expose_step=step,
                           expose_cap=a.cap)
         per_turn, filler = {}, collections.Counter()

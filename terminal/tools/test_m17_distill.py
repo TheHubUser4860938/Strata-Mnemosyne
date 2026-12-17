@@ -76,6 +76,15 @@ class ParseSkillJson(unittest.TestCase):
         self.assertEqual(got["steps"], ["stop", "rebuild"])
 
 
+class QuarantineWarning(unittest.TestCase):
+    def test_apply_help_warns_about_quarantine_bypass(self):
+        # item 34: --apply writes active rows via op=skill, bypassing proposals review;
+        # the bypass must be loud in help + module docstring, not silent.
+        self.assertIn("quarantine", D.APPLY_HELP)
+        self.assertIn("BYPASSES", D.APPLY_HELP)
+        self.assertIn("quarantine", (D.__doc__ or "").lower())
+
+
 class IdleGate(unittest.TestCase):
     def test_busy_then_idle_opens(self):
         calls = {"n": 0}

@@ -31,7 +31,7 @@ import sys
 import urllib.request
 from collections import Counter
 
-URL = "http://127.0.0.1:8005/memory"
+URL = "http://127.0.0.1:8006/memory"
 SCOPE = "doc-founding"
 
 # field weights, EVOLV's shape (search.go:57-70) with the doc row's own fields

@@ -125,7 +125,7 @@ def main():
     ap.add_argument("--db", default=str(data_dir(ROOT) / "memory-eval"),
                     help="store DIRECTORY (ADR-002: the cluster lives inside it; a path ending in "
                          "memory.db still resolves to its directory, for old hands' sake)")
-    ap.add_argument("--url", default="http://127.0.0.1:8005")
+    ap.add_argument("--url", default="http://127.0.0.1:8006")
     ap.add_argument("--apply", action="store_true", help="retire the redundant rows (default: dry run)")
     ap.add_argument("--hard", action="store_true", help="with --apply: delete (op=forget) instead of "
                                                         "invalidate - history gone, not just out of recall")

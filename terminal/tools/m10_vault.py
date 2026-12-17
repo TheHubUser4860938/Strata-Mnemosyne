@@ -107,6 +107,14 @@ def note_name(rid: int, text: str) -> str:
     return f"{rid} {slug(text)}.md"
 
 
+def wikilink_for(rid: int, text_by_id: dict) -> str:
+    """[[<id> <slug>]] for a row id, from the target row's REAL text (item 5: slug("") minting
+    [[1234 note]] dead links is the bug this replaces). Unknown id -> [[missing <id>]], which
+    lint() flags instead of silently pointing at nothing."""
+    t = text_by_id.get(int(rid))
+    return f"[[{note_name(int(rid), t)[:-3]}]]" if t else f"[[missing {int(rid)}]]"
+
+
 def front(row: dict, links: list[dict]) -> str:
     """YAML frontmatter. Hand-written, not pyyaml: the store's own vocabulary is small, and a
     projection that needs a dependency to say what a fact is, is a dependency for a string."""
@@ -277,6 +285,10 @@ def project(out: Path, rows: list[dict], linkmap: dict, *, apply: bool = True,
     if mpath.exists():
         owned = set(json.loads(mpath.read_text(encoding="utf-8")).get("files", []))
     fresh: set[str] = set()
+    # Exporter-owned generated files (item 40d): named in the manifest from the start
+    # so the prune below keeps them and their lifecycle is owned like every note.
+    GENERATED = {"facts.base": BASE_LEDGER, "chain.base": BASE_CHAIN, "Home.md": HOME}
+    fresh.update(GENERATED)
     written = same = 0
     for r in rows:
         rel = os.path.join(str(r.get("class") or "WILD").split("/")[0], note_name(r["id"], r["text"]))
@@ -320,9 +332,9 @@ def project(out: Path, rows: list[dict], linkmap: dict, *, apply: bool = True,
                 p.unlink()
             pruned.append(rel)
     if apply:
-        (out / "facts.base").write_text(BASE_LEDGER, encoding="utf-8")
-        (out / "chain.base").write_text(BASE_CHAIN, encoding="utf-8")
-        (out / "Home.md").write_text(HOME, encoding="utf-8")
+        for name, body_text in GENERATED.items():
+            sha_map[name] = hashlib.sha256(body_text.encode()).hexdigest()
+            (out / name).write_text(body_text, encoding="utf-8")
         mpath.write_text(json.dumps({"files": sorted(fresh), "rows": len(rows), "version": 2,
                                      "sha256": sha_map}, indent=1),
                          encoding="utf-8")
@@ -428,6 +440,22 @@ def code_notes(graph_path: Path, cited: list[str], limit: int = 900) -> dict[str
     return out
 
 
+# The cut rule, mirrored from m13_vault_watch.body_text (keep in sync): the fact text
+# ends at the first GENERATED section heading, never at an arbitrary "## " a human
+# wrote inside the fact itself (the old split("## ", 1) truncated such facts).
+SECTIONS_CUT = ("Connections", "Concepts", "Code", "Related by meaning", "Earlier states")
+
+
+def _fact_body(body: str) -> str:
+    out_lines = []
+    for ln in str(body or "").splitlines():
+        s = ln.strip()
+        if s.startswith("## ") and s[3:].strip() in SECTIONS_CUT:
+            break
+        out_lines.append(ln)
+    return "\n".join(out_lines).strip()
+
+
 def pull(out: Path, svc) -> dict:
     """The one-way projection, reversed (2026-11-24, the merge): a human edit in Obsidian becomes a
     row.
@@ -445,6 +473,11 @@ def pull(out: Path, svc) -> dict:
         return {"pulled": 0, "error": f"no manifest at {mpath}"}
     files = json.loads(mpath.read_text(encoding="utf-8")).get("files", [])
     pulled = []
+    skipped_purged, pin_held, deduped_same = [], [], []
+
+    def norm(s):
+        return "\n".join(ln.rstrip() for ln in str(s or "").strip().splitlines())
+
     for f in files:
         p = out / f
         if not p.exists() or f.startswith("_CONCEPT"):
@@ -457,34 +490,49 @@ def pull(out: Path, svc) -> dict:
         body = text.split("---", 2)
         if len(body) < 3:
             continue
-        note = body[2].split("## ", 1)[0].strip()      # the fact text, before the link sections
+        note = _fact_body(body[2])      # fact text, before the GENERATED link sections (m13's rule)
         # everos-port 4.1 polish: scope/class ride the row (the old pull wrote every edit
         # to scope "default" with no shelf - a silent misfile), and CASE/SKILL notes are
         # read-only here exactly as in the m13 watcher.
         cur = svc.conn.execute(
             "select text, scope, coalesce(class,'') from memories where id = %s", (rid,)).fetchone()
         svc.conn.commit()
-        if cur and (cur[2] or "").split("/", 1)[0].upper() in ("CASE", "SKILL"):
+        if cur is None:
+            # A purged row's stale note: counted and reported, never silently skipped -
+            # the human may still hold edits in it that now have nowhere to land.
+            skipped_purged.append(f)
+            continue
+        if (cur[2] or "").split("/", 1)[0].upper() in ("CASE", "SKILL"):
             continue
         # Compare LINES, not raw bytes: the harvest's text carries a trailing newline and
         # can fold long sentences; the note is that text, one strip removed. A human edit
         # changes a line; projection noise does not.
-        def norm(s):
-            return "\n".join(ln.rstrip() for ln in str(s or "").strip().splitlines())
-        if cur is None or norm(note) == norm(cur[0]):
+        if norm(note) == norm(cur[0]):
             continue
-        r = svc.remember(note, scope=cur[1] or "default", klass=cur[2] or None)
-        if r.get("id") and cur is not None:
-            svc.invalidate(rid, by_id=r["id"])
-        pulled.append({"id": rid, "new": r.get("id"), "note": f})
-    return {"pulled": len(pulled), "rows": pulled[:8]}
+        # Supersede through correct(), the store's own one-step path (item 40a): the old
+        # pull did remember()+invalidate() by hand, so a semantic dedupe returning an
+        # UNRELATED carrier id chained the human row to that carrier and the edit was
+        # lost. correct() handles the carrier case whole (the edit lands as its own row
+        # in the row's scope/shelf), the deduped-into-self case (no self-invalidate),
+        # and the pin case (pin_held reported, row stays live beside the edit).
+        r = svc.correct(note, rid, scope=cur[1] or "default", source="vault",
+                        provenance={"vault_pull": f}, klass=cur[2] or None)
+        if r.get("pin_held"):
+            pin_held.append({"id": rid, "new": r.get("id"), "note": f})
+        elif r.get("id") == rid:
+            deduped_same.append(f)
+        else:
+            pulled.append({"id": rid, "new": r.get("id"), "note": f})
+    return {"pulled": len(pulled), "rows": pulled[:8],
+            "skipped_purged": len(skipped_purged), "skipped_purged_notes": skipped_purged[:8],
+            "pin_held": pin_held[:8], "deduped_same": deduped_same[:8]}
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", required=True, help="the vault folder")
-    ap.add_argument("--dir", default=os.environ.get("STRATA_STORE",
-                                                    "/home/eugene/Strata-data/memory-eval"))
+    ap.add_argument("--dir", default=os.environ.get("STRATA_STORE", "/tank/store/memory-eval"),
+                    help="store dir (default: $STRATA_STORE or /tank/store/memory-eval, the live store)")
     ap.add_argument("--limit", type=int, default=0, help="project the newest N facts (0 = all)")
     ap.add_argument("--dry", action="store_true", help="count what would move, write nothing")
     ap.add_argument("--lint", action="store_true", help="check the vault on disk, then exit")
@@ -513,10 +561,32 @@ def main() -> int:
     lim = f" limit {int(a.limit)}" if a.limit else ""
     rows = svc.conn.execute(
         "select id, text, coalesce(class,''), scope, confidence, coalesce(hits,0), created_at,"
-        " provenance, superseded_by, coalesce(superseded_by, 0) from memories"
+        " provenance, superseded_by, coalesce(superseded_by, 0), updated_at from memories"
         " where invalid_at is null and not (scope = any(%s))"
         f" order by created_at desc{lim}", (list(DOC_SCOPES),)).fetchall()
     svc.conn.commit()
+    # Supersession targets' texts (item 5): a superseded row is invalid_at-stamped, so it is
+    # NOT in `rows` above - note_name(target_id, "") used to slug the empty string to "note"
+    # and mint dead [[1234 note]] wikilinks. Look every referenced id up by its real text.
+    prov_of = {int(r[0]): (r[8] or {}) for r in rows}
+    ref_ids = set()
+    for r in rows:
+        sup = str(prov_of[int(r[0])].get("supersedes") or "")
+        if sup.isdigit():
+            ref_ids.add(int(sup))
+        if r[9]:
+            ref_ids.add(int(r[9]))
+    text_by_id = {int(r[0]): r[1] for r in rows}
+    if ref_ids:
+        for tid, ttext in svc.conn.execute(
+                "select id, text from memories where id = any(%s)",
+                (sorted(ref_ids),)).fetchall():
+            text_by_id[int(tid)] = ttext
+        svc.conn.commit()
+
+    def link_name(rid: int) -> str:
+        return wikilink_for(rid, text_by_id)
+
     ids = [r[0] for r in rows]
     link_rows = svc.conn.execute(
         "select l.a_id, l.b_id, l.kind from links l where l.invalid_at is null"
@@ -549,14 +619,16 @@ def main() -> int:
                       # everos-port 4.1: kind marks CASE/SKILL notes read-only for the watcher
                       "kind": _head.lower() if _head in ("CASE", "SKILL") else "fact",
                       "status": "active",
-                      "updated_epoch": int(r[6].timestamp()) if r[6] else 0,
+                      # the REAL updated_at column (item 40c) - created_at here made every
+                      # never-edited row look updated at birth and broke m13's conflict rule
+                      "updated_epoch": int(r[10].timestamp()) if r[10] else 0,
                       "confidence": r[4], "proof": int(prov.get("proof") or 0),
                       "when": when, "filed": "", "stale": bool(prov.get("stale")),
                       "why": prov.get("why") or "", "scar": prov.get("scar") or [],
                       "code": code[:4], "concepts": concepts.get(int(r[0]), []),
-                      "supersedes": (f"[[{note_name(int(prov['supersedes']), '')[:-3]}]]"
+                      "supersedes": (link_name(int(prov["supersedes"]))
                                      if str(prov.get("supersedes") or "").isdigit() else ""),
-                      "superseded_by": (f"[[{note_name(int(r[9]), '')[:-3]}]]" if r[9] else "")})
+                      "superseded_by": (link_name(int(r[9])) if r[9] else "")})
     extra = {}
     # everos-port 4.1: the profile page rides the vault as a read-only note (its truth is
     # the pages table + the reflection proposals that wrote it, never a vault edit).

@@ -68,6 +68,13 @@ def load_inputs(conn, facts_limit=200, cases_limit=100) -> dict:
         rows = []
         for (memory_id, scope, klass, text, source, task_intent, approach,
              outcome, key_insight, quality, verified, source_ids, cluster_key) in cur.fetchall():
+            # Item 32: the docstring's law applied to facts only - sensitive CASE/SKILL
+            # text reached the reflection prompt unfiltered. Gate on every text field
+            # that will enter the prompt (class shelf first, then keywords).
+            _gate_text = "\n".join(str(x or "") for x in
+                                   (text, task_intent, approach, outcome, key_insight))
+            if G.sensitive_kind(_gate_text, klass):
+                continue
             rows.append({
                 "memory_id": memory_id, "scope": scope, "class": klass,
                 "text": P.sanitize_case_text(text), "source": source,
@@ -340,9 +347,12 @@ def propose_all(url, parsed, cases_by_id, existing_pending=(), post_fn=None, tod
     today = today or date.today().isoformat()
     results = []
 
-    def body_for(payload, kind, scope, confidence, evidence_ids):
+    def body_for(payload, kind, scope, confidence, evidence_ids, extra_evidence=None):
+        evidence = {"memory_ids": list(evidence_ids)}
+        if extra_evidence:
+            evidence.update(extra_evidence)
         return {"op": "propose", "kind": kind, "scope": scope, "payload": payload,
-                "evidence": {"memory_ids": list(evidence_ids)}, "confidence": confidence}
+                "evidence": evidence, "confidence": confidence}
 
     for item in parsed.get("profile") or []:
         payload = {"text": item["text"], "section": item.get("section", "Standing preferences"),
@@ -360,7 +370,14 @@ def propose_all(url, parsed, cases_by_id, existing_pending=(), post_fn=None, tod
                    "provenance": {"tool": "m12_reflect", "date": today}}
         if observations < 2:
             payload["pending"] = True
-        results.append(post_fn(body_for(payload, "profile", "user", 0.5, merged["evidence_ids"])))
+        # Item 33 (client side): the server dedupe merges `evidence` but NEVER the payload,
+        # so the stored row keeps its stale pending=True / evidence_ids=[first] forever.
+        # Sending the full merged union in evidence.memory_ids + an explicit observations
+        # count is the signal m14 can trust (>=2 in evidence.memory_ids promotes despite
+        # the stale flag). A server fix - dedupe merging payload.evidence_ids and clearing
+        # pending at >=2 - is still the proper long-term cure (see report).
+        results.append(post_fn(body_for(payload, "profile", "user", 0.5, merged["evidence_ids"],
+                                         extra_evidence={"observations": observations})))
 
     for item in parsed.get("do_not_record") or []:
         payload = {"text": item["text"], "section": "Do not record",
@@ -442,8 +459,18 @@ def main(argv=None) -> int:
         return 0
 
     resp = _post(args.url, {"op": "proposals", "status": "proposed", "kind": "profile", "limit": 200})
-    existing_pending = [row.get("payload") or {} for row in resp.get("proposals") or []
-                        if (row.get("payload") or {}).get("pending")]
+    # The stored payload goes stale on dedupe (evidence_ids stays at the first filing);
+    # the row's evidence.memory_ids carries the merged union. Fold both together here so
+    # merge_pending unions ALL prior observations, not just the first filing's.
+    existing_pending = []
+    for row in resp.get("proposals") or []:
+        payload = row.get("payload") or {}
+        if not payload.get("pending"):
+            continue
+        ev = row.get("evidence") or {}
+        merged_ids = sorted({int(i) for i in (payload.get("evidence_ids") or [])}
+                            | {int(i) for i in (ev.get("memory_ids") or [])})
+        existing_pending.append({**payload, "evidence_ids": merged_ids})
     results = propose_all(args.url, parsed, cases_by_id, existing_pending)
     for r in results:
         print(json.dumps(r, ensure_ascii=False)[:300])

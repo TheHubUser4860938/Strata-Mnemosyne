@@ -138,6 +138,8 @@ HF_REVISIONS = {
     "DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF": "096fef2f967efa50c25529adda0c59637e2b4477",                           # 2026-11-09 (daureg)
     "huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF": "cbc7fba13f1939ac3fa42b18d77ccf43847d74ef",                                                   # 2026-11-09 (huihui)
     "jackjusko/Swift-1.5-Flash-Next-Heretic-ReverseEngineer": "bd3bca068a544d459cf42902bf21a0fac00ec853",                                                    # 2026-11-04 (heretic; the repo was trubisky/'s, the Hub redirects the old name)
+    "onnx-community/embeddinggemma-2-ONNX": "daa72c51243991dfcaf9f9137d2c573d8f7790c0",   # 2026-12-17 verified vs box SHA256SUMS + LFS oids
+    "Arc53/arc-decide-0.4b-v0.3": "c804955b550f67aee3384da243342ec2f9972683",              # 2026-12-15
 }
 
 
@@ -5182,6 +5184,10 @@ def runtime_packages() -> list[str]:
     base = requirement_lines() if REQUIREMENTS.exists() else list(PY_PACKAGES)
     if MONITOR_REQUIREMENTS.exists():
         base += [r for r in requirement_lines(MONITOR_REQUIREMENTS) if r not in base]
+    # Phase 7: the helper models (embedder + decision) need onnxruntime/tokenizers/huggingface_hub.
+    for r in ("onnxruntime>=1.23", "tokenizers", "huggingface_hub"):
+        if not any(x.split("==")[0].split(">=")[0].strip().lower() == r.split(">=")[0] for x in base):
+            base.append(r)
     return base
 
 
@@ -8449,7 +8455,8 @@ SETUP_KEYS = frozenset({"exe", "args", "cwd", "tokenizer", "model_name", "log", 
                         "gpu", "gpus_asked", "gpus_by", "layer_split", "host", "api_key", "draft_vocab", "vision", "args_written", "ui_budget_work_gib", "shape_title",
                         # memory-core: the three keys the fork's seam writes into every run config (the store, where its
                         # K/V slots live, and how long they are kept).  They are setup's own, so a re-run keeps them.
-                        "memory", "slot_save_path", "slot_retain", "state_epoch"})
+                        "memory", "embedder", "decision_model",
+                        "slot_save_path", "slot_retain", "state_epoch"})
 SETUP_ENV = frozenset({"STRATA_HIPBLASLT_TUNING", "STRATA_ROCBLAS_TUNING", "STRATA_RESIDENT_PIN", "STRATA_NO_ARENA_THP", "STRATA_MMQ_KQ", "STRATA_HC_Q8",
                        "STRATA_ROUTE_TAIL_SKIP"}) | frozenset(GFX1103_SWITCHES) | frozenset(GFX1150_SWITCHES)   # the "env" entries setup writes (the gfx1103 switches are setup's too: a re-run refreshes them, they do not linger)
 # 0.1.44 added these three, written for Unsloth's files only (unsloth_default_env).  In any other model's config they are the
@@ -8779,6 +8786,18 @@ def write_setup_config(cfg_path: Path, cfg: dict, source: Path | None = None, ex
         if not isinstance(old, dict):
             old = None
     add_custom_fields(cfg)                             # a custom build: its marks and its own model name (never on an official config)
+    if old is not None:                                # Phase 7: owned helper blocks merge the person's edits
+        for _k in ("memory", "embedder", "decision_model"):   # over setup's fresh shape before carry_over
+            if isinstance(old.get(_k), dict) and isinstance(cfg.get(_k), dict):
+                _merged = dict(cfg[_k])   # deep-ish: nested sub-blocks merge per key, not wholesale
+                for _kk, _vv in old[_k].items():
+                    if isinstance(_vv, dict) and isinstance(_merged.get(_kk), dict):
+                        _merged[_kk] = {**_merged[_kk], **_vv}
+                    else:
+                        _merged[_kk] = _vv
+                cfg[_k] = _merged
+            elif isinstance(old.get(_k), dict) and _k not in cfg:
+                cfg[_k] = old[_k]
     kept = carry_over(old, cfg, explicit) if old is not None else []
     if old is None:
         carry_user_args({}, cfg, explicit)              # a first install: only what this run's command line sets (nothing to report as kept)
@@ -17777,13 +17796,39 @@ def get_ple_q8(models_dir: Path, tree: str) -> Path:
 # needs. Both are tolerant by design: memory trouble is a warning and a lexical store, never
 # a failed install - the engine and the model are the product, memory rides on top of them.
 
-EMBEDDER_NAME = "bge-small-en-v1.5"
-EMBEDDER_REPO = "BAAI/bge-small-en-v1.5"          # MIT; the same model the development store embeds with
+EMBEDDER_NAME = "embeddinggemma-2"               # Phase 7: EG2 is the only embedder; bge is deleted
+EMBEDDER_REPO = "onnx-community/embeddinggemma-2-ONNX"
 EMBEDDER_FILES = {                                 # repo path -> local name -> (bytes, sha256), pinned
-    "onnx/model.onnx": ("model.onnx", 133093490,  # from the developer's verified copy (SHA256SUMS,
-                        "828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35"),   # 2026-10-14)
-    "tokenizer.json": ("tokenizer.json", 711396,
-                       "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"),
+    # hashes verified 2026-12-17 against both the box's SHA256SUMS and the repo's LFS oids
+    "onnx/model_quantized.onnx": ("onnx/model_quantized.onnx", 495165,
+                                  "d06edd601f851c633a2519304cbeb8dc6170d7ceb61b436625c17fb9b6e74953"),
+    "onnx/model_quantized.onnx_data": ("onnx/model_quantized.onnx_data", 313724928,
+                                       "278a7ff1248c3618e4bd11a607fc54f7bdc7778854230f3956d3f86bd9db4f3b"),
+    "tokenizer.json": ("tokenizer.json", 32170510,
+                       "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4"),
+    "tokenizer_config.json": ("tokenizer_config.json", 1599,
+                              "17bd5d6e9364ca49a534e1502076593317c298d4a663623091ed45388f004874"),
+    "config.json": ("config.json", 5031,
+                    "8d011bfe08b5e345bbe0b81e5c6fd02c381920b345b986047bc2a33ce7b90d1d"),
+}
+
+DECISION_NAME = "arc-decide-0.4b-v0.3"
+DECISION_REPO = "Arc53/arc-decide-0.4b-v0.3"       # MIT; Phase 7 decision model (CPU ONNX)
+DECISION_FILES = {                                 # repo path -> local name -> (bytes, sha256), pinned at c804955b
+    "onnx/model.onnx": ("onnx/model.onnx", 180091,
+                        "cd8729e7814253ef763eb42d655d0858919765a28bd16b31aa3a6e1cabdd00d6"),
+    "onnx/model.onnx.data": ("onnx/model.onnx.data", 511275008,
+                             "0ee8a6c1725f3019285b0b528d5cdb9bcff7281035eb10647cbb3aa16979417f"),
+    "onnx/tokenizer.json": ("onnx/tokenizer.json", 11422650,
+                            "be75606093db2094d7cd20f3c2f385c212750648bd6ea4fb2bf507a6a4c55506"),
+    "onnx/tokenizer_config.json": ("onnx/tokenizer_config.json", 696,
+                                   "5f007d04324afa93876e2a484190e868136c69dfe0e1a29a1063eae583df9d32"),
+    "onnx/arcd_serving.json": ("onnx/arcd_serving.json", 6318,
+                               "b319915981bc91612dac313c068c8c3d435153e055889194e80eb9893b685d84"),
+    "onnx/config.json": ("onnx/config.json", 1154,
+                         "39f7d111a6c36fd1fe9fd41830417b8ca870c4c83c786c1b30396327493bb442"),
+    "questions.json": ("questions.json", 25498,
+                       "13782417a58fcded85a84bb9489b09714c3001d6b1e7939a9cc7861bf9ee8bf8"),
 }
 
 
@@ -17853,21 +17898,82 @@ def fetch_embedder(root: Path, data: Path | None = None) -> bool:
     Network or hash trouble is a warning - the store runs lexical and the server banner says so out
     loud - so the install never dies here."""
     dst = (Path(data) if data else data_dir(root)) / "embeddings" / EMBEDDER_NAME
-    host = hf_endpoint()
+    return _fetch_pinned(EMBEDDER_REPO, EMBEDDER_FILES, dst, "memory embedder",
+                         "memory runs lexical until it arrives")
+
+
+def _fetch_pinned(repo, files, dst, label, fail_note) -> bool:
+    host = hf(repo)
     ready = True
-    for rp, (name, size, sha) in EMBEDDER_FILES.items():
+    for rp, (name, size, sha) in files.items():
         f = dst / name
         if _sha_ok(f, size, sha):
             continue
+        f.parent.mkdir(parents=True, exist_ok=True)
         try:
-            download(f"{host}/{EMBEDDER_REPO}/resolve/main/{rp}", f, what=f"memory embedder {name}")
+            download(f"{host}{rp}", f, what=f"{label} {name}")
             if not _sha_ok(f, size, sha):
                 f.unlink(missing_ok=True)
                 raise RuntimeError(f"sha256 mismatch (expected {sha[:16]}...)")
-        except Exception as e:                                    # noqa: BLE001 - tolerant by law
-            warn(f"memory embedder: {name} not fetched ({e}) - memory runs lexical until it arrives")
+        except (Exception, SystemExit) as e:                      # noqa: BLE001 - tolerant by law; download() may sys.exit
+            warn(f"{label}: {name} not fetched ({e}) - {fail_note}")
             ready = False
     return ready
+
+
+def fetch_decision_model(root: Path, data: Path | None = None, enabled: bool = True) -> bool:
+    """The Phase 7 decision model (arc-decide ONNX), beside the embedder in the one
+    data folder. Tolerant like fetch_embedder: failure warns and setup succeeds
+    with decision_model.enabled=false."""
+    dst = (Path(data) if data else data_dir(root)) / "decisions" / DECISION_NAME
+    if not enabled:
+        return False
+    return _fetch_pinned(DECISION_REPO, DECISION_FILES, dst, "decision model",
+                         "decision features stay off")
+
+
+def last_blocks() -> dict:
+    """{memory, embedder, decision_model} from this PC's newest readable config (Phase 7)."""
+    out: dict = {}
+    for p in sorted(home().glob("strata-*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            cfg = json.loads(p.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        for k in ("memory", "embedder", "decision_model"):
+            if k not in out and isinstance(cfg.get(k), dict):
+                out[k] = cfg[k]
+        if len(out) == 3:
+            break
+    return out
+
+
+def helper_models_cfg(data, ram=None, prev=None, decision_ready: bool = False) -> dict:
+    """The three helper blocks setup writes, from the shared schema (strata_control.helper_config)."""
+    try:
+        from strata_control import helper_config as _hc
+        ram_bytes = int(ram * 1024 ** 3) if isinstance(ram, (int, float)) else None
+        blocks = _hc.helper_blocks(data, weights_ok=decision_ready, ram_bytes=ram_bytes, prev=prev)
+        # keep the fork's measured memory shape: fork_memory_cfg's prev merge owns memory;
+        # here only embedder/decision top-level blocks ride along.
+        return {"embedder": blocks["embedder"], "decision_model": blocks["decision_model"]}
+    except Exception:  # noqa: BLE001 - setup must never die on the helper schema
+        base = Path(data)   # fallback literals mirror helper_config defaults (keep in step)
+        return {"embedder": {"model_id": EMBEDDER_NAME, "name": EMBEDDER_NAME,
+                             "dir": str(base / "embeddings" / EMBEDDER_NAME),
+                             "quantization": "int8", "mrl_dim": 768, "max_seq": 8192,
+                             "intra_op_num_threads": 4, "inter_op_num_threads": 1},
+                "decision_model": {"enabled": bool(decision_ready), "model_id": DECISION_REPO,
+                                   "dir": str(base / "decisions" / DECISION_NAME),
+                                   "onnx_file": "onnx/model.onnx", "questions_file": "questions.json",
+                                   "low_memory": True, "intra_op_num_threads": 4,
+                                   "inter_op_num_threads": 1, "max_foreground_tokens": 512,
+                                   "injection_threshold": 0.9, "pre_recall_threshold": 0.3,
+                                   "pre_recall_gate": True,
+                                   "ome_noise_filter": True, "claim_grounding": True,
+                                   "dedup_prefilter": True, "inter_turn_loop_detector": True,
+                                   "systemone_endpoint": True, "scan_tool_outputs": False,
+                                   "background_idle_only": True}}
 
 
 CARTRIDGE_MIN_HEADROOM_GB = 8.0   # tier-2 cartridges only when this much system RAM stays free of the

@@ -29,9 +29,9 @@ lme_harness.ingest writes with guard=False: this is evidence, and a folded row s
 
 Scope of the run, measured before writing a line of code: 127 temporal questions -> 1,615 user/
 assistant pairs per arm (3,228 messages; the venue verbatim ingest wrote 3,231 rows for the same
-sessions). The embedder is bge-small-en-v1.5 ONNX, CPU-only, 33M params (serve/embedder.py) - a
+sessions). The embedder is embeddinggemma-2 ONNX, CPU-only, 33M params (serve/embedder.py) - a
 second in-process copy costs ~150 MB, which the 2.7 GB headroom survives, and it never touches the
-GPU the engine owns. No venue boot, no second server: the current :8005 answers the extraction asks
+GPU the engine owns. No venue boot, no second server: the current :8006 answers the extraction asks
 and the scoring asks, with memory muted on every one.
 
 Score stage: per question, render the block from each scratch store (192/48k - the budget the filed
@@ -118,7 +118,7 @@ def common(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--records", default="spikes/lme/armc-20261015-1rep.jsonl",
                     help="the filed venue run: whose type labels select the pool")
     ap.add_argument("--types", default="temporal-reasoning")
-    ap.add_argument("--url", default="http://127.0.0.1:8005")
+    ap.add_argument("--url", default="http://127.0.0.1:8006")
     ap.add_argument("--store-old", default=lme_path("ground-old"))
     ap.add_argument("--store-new", default=lme_path("ground-new"))
     ap.add_argument("--limit-q", type=int, default=0, help="first N questions only (smoke)")
@@ -145,8 +145,8 @@ def store(a, arm: str) -> MemoryService:
     d = a.store_old if arm == "old" else a.store_new
     Path(d).mkdir(parents=True, exist_ok=True)
     return MemoryService(d, recall_limit=192, max_block_chars=48000,
-                         embedder=__import__("serve.embedder", fromlist=["Embedder"]).Embedder(
-                             str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"), threads=4))
+                         embedder=__import__("serve.embedder", fromlist=["create"]).create(
+                             str(data_dir(ROOT) / "embeddings/embeddinggemma-2"), threads=4))
 
 
 def ckpt_path(a, stage: str, arm: str) -> Path:

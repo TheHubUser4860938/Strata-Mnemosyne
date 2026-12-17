@@ -95,7 +95,7 @@ def main() -> int:
     ap.add_argument("--queries", type=int, default=300,
                     help="render this many REAL journal blocks and count duplicate slots per block "
                          "(0 skips the pass; it needs the embedder, so it costs ~1 min)")
-    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
+    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/embeddinggemma-2"))
     ap.add_argument("--json", default="", help="optional path for the full record")
     a = ap.parse_args()
 
@@ -194,9 +194,9 @@ def main() -> int:
     if a.queries:
         m.close()
         model = str(Path(a.model) if Path(a.model).is_absolute() else ROOT / a.model)
-        from serve.embedder import Embedder            # only imported when this pass is asked for
+        from serve.embedder import create as _create_emb            # only imported when this pass is asked for
         m = MemoryService(str(work), recall_limit=96, max_block_chars=24000,
-                          embedder=Embedder(model, threads=4))
+                          embedder=_create_emb(model, threads=4))
         qs = journal_queries(m, a.queries)
         bc = block_cost(m, find, fam, qs)
         if bc:

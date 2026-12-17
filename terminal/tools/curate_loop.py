@@ -197,6 +197,43 @@ def http(url, payload=None, headers=None, timeout=960):
         return 0, {"error": {"message": f"transport: {type(e).__name__}: {e}"[:160]}}
 
 
+_INJ_TH_CACHE: dict = {}
+
+
+def injection_threshold(url) -> float:
+    """The server's enforced injection threshold (item 16): read once per sweep from
+    /v1/status decision_model (the server enriches it from the live DecisionService;
+    DecisionService.status() carrying it directly is the decision-owner's half), cached
+    per url. STRATA_INJECTION_THRESHOLD overrides for harnesses; 0.9 is only the
+    no-server fallback, never a hardcoded second truth."""
+    if url in _INJ_TH_CACHE:
+        return _INJ_TH_CACHE[url]
+    th = None
+    env = os.environ.get("STRATA_INJECTION_THRESHOLD")
+    if env:
+        try:
+            th = float(env)
+        except ValueError:
+            th = None
+    if th is None:
+        try:
+            st, r = http(url + "/v1/status", timeout=15)
+            dm = (r or {}).get("decision_model") if st == 200 and isinstance(r, dict) else None
+            if isinstance(dm, dict):
+                for cand in (dm.get("injection_threshold"),
+                             (dm.get("config") or {}).get("injection_threshold")
+                             if isinstance(dm.get("config"), dict) else None):
+                    if cand is not None:
+                        th = float(cand)
+                        break
+        except Exception:  # noqa: BLE001 - the fallback below stands
+            th = None
+    if th is None:
+        th = 0.9
+    _INJ_TH_CACHE[url] = th
+    return th
+
+
 def idk_p(answer: str) -> bool:
     return norm(answer) in IDK
 
@@ -248,7 +285,7 @@ def _norm(text):
 # the store"): the regexes and the law moved to serve/memory_gate.py on 2026-12-16 so the
 # model's memory_remember tool and this sweep share ONE truth; imported under the same names
 # the tests and the sweep already use (tools/test_curate_workstate.py pins both sides).
-from serve.memory_gate import WORK_STATE, is_work_state            # noqa: E402
+from serve.memory_gate import WORK_STATE, is_work_state, ungrounded_names            # noqa: E402
 
 
 # words that never carry a fact's payload, whatever the corpus says - copied from serve/memory.py
@@ -318,11 +355,17 @@ def _pick_target(fact, rows, min_created=0.0):
 _SCOPE_CACHE: dict = {}
 
 
-def _scope_rows(url, scope, log, pages=8, page=500, refresh=False):
+def _scope_rows(url, scope, log, pages=200, page=500, refresh=False):
     """Every active row of one scope, in pages. The picker used to read `limit=500` and stop,
     which on this store is 500 of 1,664 facts (30%): a correction whose target was touched three
     weeks ago found no target, stored as a plain new fact, and the stale value kept living beside
     it. Ordered newest-first, so a page break costs the OLDEST misses, not an arbitrary sample.
+
+    Paging follows the SORT (item 31): the list is ordered by updated_at, so the cursor is
+    (updated_at, id) of the last row seen - paging by id< over an updated_at order skipped
+    and repeated rows wherever the two orders disagree. `pages` is now only a safety cap
+    (200 pages = 100k rows); hitting it logs picker_truncated instead of silently returning
+    a partial picker, and rows are deduped by id so a mid-walk touch cannot double-count.
 
     Cached for the life of the process (one sweep), because a window asks once per CORRECT
     candidate and the answer moves only under the sweep itself - and the batch guard
@@ -330,21 +373,32 @@ def _scope_rows(url, scope, log, pages=8, page=500, refresh=False):
     key = (url, scope)
     if not refresh and key in _SCOPE_CACHE:
         return _SCOPE_CACHE[key]
-    out, after = [], None
-    for _ in range(max(1, pages)):
+    out, seen_ids = [], set()
+    after_ts, after_id = None, None
+    truncated = False
+    for _pi in range(max(1, pages)):
         u = f"{url}/memory?scope={urllib.parse.quote(scope)}&limit={page}"
-        if after:
-            u += f"&before_id={after}"
+        if after_ts is not None:
+            u += f"&before_updated_at={after_ts}&before_id={after_id}"
+        elif after_id:
+            u += f"&before_id={after_id}"
         st, r = http(u)
         rows = (r or {}).get("memories") if st == 200 else None
         if not rows:
             break
-        out.extend(rows)
+        for m in rows:
+            if m.get("id") not in seen_ids:
+                seen_ids.add(m.get("id"))
+                out.append(m)
         if len(rows) < page:
             break
-        after = rows[-1].get("id")
-    if len(out) >= pages * page:
-        log({"kind": "picker_truncated", "scope": scope, "rows": len(out)})
+        last = rows[-1]
+        after_ts, after_id = last.get("updated_at"), last.get("id")
+        if _pi == max(1, pages) - 1:
+            truncated = True        # cap hit with a full last page: there may be more
+    if truncated:
+        log({"kind": "picker_truncated", "scope": scope, "rows": len(out),
+             "cap_pages": pages, "page": page})
     _SCOPE_CACHE[key] = out
     return out
 
@@ -633,6 +687,14 @@ def parse_extract_line(ln: str, turn_user: str = "", turn_assistant: str = "") -
     quote_side = "user" if side_user else ("assistant" if side_asst else "none")
     if attr not in ATTRS or (attr == "user" and not side_user):
         attr = "unverified"          # demote, never drop: the review queue decides, not a regex
+    # ATTRIBUTION GROUNDING (item 2a): a user-stated fact may carry a name only when the
+    # user said it in this turn - the "Dustin" leak memory_gate.ungrounded_names exists
+    # for. Deterministic and local (no server, no model): computed for every candidate
+    # and carried into it; the sweep SKIPS a user-stated (attr=user) candidate whose
+    # names are ungrounded and records the reason (see the extraction loop), matching
+    # the tool_remember law. Observed/attributed facts keep the verdict in provenance
+    # for the review queue - a project name the ASSISTANT said is not the user's claim.
+    ungrounded = ungrounded_names(fact, turn_user or "")
     # the lane field (2026-10-23, item 4): demote, never drop - the same law ATTR follows.
     # taboo = the user's negative constraint; state:<key> = machine state with a nameable key.
     # A state claim whose key is missing, multi-word, or absurd earns nothing special: a key
@@ -658,7 +720,8 @@ def parse_extract_line(ln: str, turn_user: str = "", turn_assistant: str = "") -
             # a receipt is a vibe", and until now the harvest wrote rows that were exactly that:
             # one prose sentence with no stated cause. Absent WHY is legal (the field is optional
             # in the regex), so no candidate is lost to a model that did not learn it yet.
-            "quote_side": quote_side, "lane": lane, "state_key": state_key, "why": why[:200]}
+            "quote_side": quote_side, "lane": lane, "state_key": state_key, "why": why[:200],
+            "ungrounded_names": ungrounded}
 
 
 def amend_with_history(ask, new_fact, old_text):
@@ -1023,7 +1086,7 @@ Answer:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--url", default="http://127.0.0.1:8005")
+    ap.add_argument("--url", default="http://127.0.0.1:8006")
     ap.add_argument("--limit", type=int, default=0, help="max turns this run (0 = all pending)")
     ap.add_argument("--window", type=int, default=150,
                     help="turns per extract-score-mark window (card and crash radius advance one window at a time). "
@@ -1145,6 +1208,48 @@ def main():
         geom = None if want_geom is None else (ptok == want_geom)
         return ans, ptok, geom
 
+    # ---- Phase 7: the decision model over /v1/systemone (503 = today's behaviour) ----------
+    _QUESTIONS = {}
+    try:
+        _QUESTIONS = json.loads((ROOT / "serve" / "questions.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        _QUESTIONS = {}
+
+    _TOGGLES = {"memory_worthy": "ome_noise_filter", "supported": "claim_grounding"}
+    _dm_cfg_cache: dict = {}
+
+    def _dm_cfg():
+        if "cfg" not in _dm_cfg_cache:
+            cfg = {}
+            try:
+                st, r = http(url + "/v1/status", timeout=15)
+                dm = (r or {}).get("decision_model") if st == 200 and isinstance(r, dict) else None
+                if isinstance(dm, dict) and isinstance(dm.get("config"), dict):
+                    cfg = dm["config"]
+                _dm_cfg_cache["cfg"] = cfg
+            except Exception:  # noqa: BLE001 - unknown cfg: ask anyway, server decides
+                _dm_cfg_cache["cfg"] = {}
+        return _dm_cfg_cache["cfg"]
+
+    def systemone(name, state):
+        """One canonical noul question via the server's decision model; None = off/failed."""
+        toggle = _TOGGLES.get(name)          # plan toggles honoured here, not bypassed
+        if toggle and _dm_cfg().get(toggle) is False:
+            return None
+        q = _QUESTIONS.get(name)
+        if q is None:
+            return None
+        try:
+            st, r = http(url + "/v1/systemone",
+                         {"state": state, "questions": {name: q}},
+                         headers={"X-Strata-Background": "1"}, timeout=120)
+            if st != 200:
+                return None
+            a = (r.get("answers") or {}).get(name) or {}
+            return float(a["noul"]) if "noul" in a else None
+        except Exception:  # noqa: BLE001
+            return None
+
     # ---- the supersession law's vector arm (see LAW_TH above) ------------------------------
     law_emb = None
     law_rows = None       # (id, text, scope, L2-normalized vec), fetched once per sweep run
@@ -1168,7 +1273,10 @@ def main():
                 # measured danger: a 384-d query against a 768-d matrix raised and the
                 # except-clause swallowed it, silently disarming the law mid-swap. The live
                 # stats name the model; the one-data-folder layout resolves it to a dir.
-                model = ((stats.get("embedder") or {}).get("model")) or "bge-small-en-v1.5"
+                model = ((stats.get("embedder") or {}).get("model"))
+                if not model:
+                    rec({"kind": "law_skip", "reason": "store names no embedder; vector arm skipped"})
+                    return None
                 law_emb = create(str(data_dir(ROOT) / "embeddings" / model), name=model, threads=4)
                 sdir = stats.get("dir") or (os.path.dirname(db_path) if db_path else "")
                 with _M.attach(sdir) as con:
@@ -1190,6 +1298,17 @@ def main():
             cos, row = near_dupe_cos(law_emb.embed_docs([fact])[0], cand)   # docs, not query:
             if cos < LAW_TH:                                                # see EMBED-SPACE LAW
                 return None
+            # Phase 7 dedup prefilter: supported both ways decides without the judge.
+            _fwd = systemone("supported", {"source": row[1], "claim": fact})
+            _rev = systemone("supported", {"source": fact, "claim": row[1]})
+            if _fwd is not None and _rev is not None:
+                if _fwd >= 0.5 and _rev >= 0.5:
+                    rec({"kind": "law_flag", "cos": round(cos, 3), "old_id": row[0],
+                         "verdict": "RESTATED", "via": "systemone-prefilter"})
+                    return "RESTATED", row[0], row[1], cos
+                if _fwd < 0.5 and _rev < 0.5:
+                    rec({"kind": "law_prefilter_diff", "old_id": row[0]})
+                    return None
             ans, _, _ = ask(law_prompt(fact, when, row[1], row[4] if len(row) > 4 else None), 12,
                             kind="law_judge")
             verdict = law_verdict(ans)
@@ -1355,6 +1474,7 @@ def main():
                                          "source_quote": c.get("quote", ""),
                                          "quote_ok": c.get("quote_ok", False),
                                          "quote_side": c.get("quote_side", "none"),
+                                         "ungrounded_names": c.get("ungrounded_names", []),
                                          # the lane rides the provenance jsonb: no schema change, and
                                          # the state_key is what the same-key supersede matches on later
                                          "lane": c.get("lane", "fact"),
@@ -1383,6 +1503,10 @@ def main():
                     # cold-score record; nothing enters memories/search until reviewed or
                     # auto-promoted (op=promote, tools/m14_proposals.py). --apply is the pre-0.4
                     # direct-write path, kept for the control arm and the old tooling.
+                    _inj = systemone("injection", {"text": c.get("fact") or ""})
+                    if _inj is not None and _inj >= injection_threshold(url):   # Phase 7 ingestion guard, server threshold
+                        rec({"kind": "inject_skip", "turn_id": c["turn_id"], "injection": round(_inj, 3)})
+                        continue
                     conf = 0.5 + (0.2 if c.get("attr") == "user" and c.get("quote_ok") else 0.0)
                     pbody = {"op": "propose", "kind": "fact", "scope": c["scope"],
                              "payload": fields, "confidence": conf,
@@ -1439,8 +1563,13 @@ def main():
                             c["supersedes"] = law[1]
                         elif law and law[0] == "RESTATED":
                             st, r = http(url + "/memory", body, timeout=60)
-                            stored_now = True
-                            c["mem_id"] = (r or {}).get("id")
+                            # item 6: stored_now only on a 200. Setting it before the
+                            # HTTP check made a FAILED restatement store skip the
+                            # fallback path entirely - the fact vanished and the turn
+                            # still counted as stored. On failure we fall through to
+                            # the plain store below (and the error is recorded there).
+                            stored_now = (st == 200)
+                            c["mem_id"] = (r or {}).get("id") if stored_now else None
                             if c["mem_id"] and c["mem_id"] != law[1] and not (r or {}).get("deduped"):
                                 http(url + "/memory", {"op": "invalidate", "id": law[1], "by": c["mem_id"]},
                                      timeout=60)
@@ -1573,6 +1702,11 @@ def main():
                 print(f"turn {t['id']}: extract ask renders to {len(ids)} tok")
                 drained += 1
                 continue
+            _mw = systemone("memory_worthy", {"text": ((t.get("user") or "") + "\n" + (t.get("assistant") or ""))[:4000]})
+            if _mw is not None and _mw < 0.5:      # Phase 7 noise filter: skip Stage 1 for noise
+                rec({"kind": "extract_skip", "turn_id": t["id"], "memory_worthy": round(_mw, 3)})
+                processed_ids.append(t["id"]); handled.add(t["id"]); drained += 1
+                continue
             ans, ptok, _ = ask(prompt, 256, kind="extract")
             if ans is None:
                 fails += 1
@@ -1589,6 +1723,22 @@ def main():
                     break
                 c = parse_extract_line(ln, t["user"], t["assistant"])
                 if c is None:
+                    continue
+                _sup = systemone("supported", {"source": (t.get("user") or "") + "\n" + (t.get("assistant") or ""),
+                                               "claim": c["fact"]})
+                if _sup is not None and _sup < 0.5:   # Phase 7 grounding: never write a hallucinated fact
+                    rec({"kind": "ground_skip", "turn_id": t["id"], "supported": round(_sup, 3),
+                         "fact": c["fact"][:90]})
+                    continue
+                # ATTRIBUTION (item 2a): deterministic, unlike the supported fail-open
+                # above (503 = today's behaviour by design). A user-stated candidate
+                # carrying a name the user never wrote in this turn is skipped here,
+                # with the reason recorded - never stored, never left to a reviewer
+                # to catch a name the turn itself refutes.
+                if c.get("attr") == "user" and c.get("ungrounded_names"):
+                    rec({"kind": "ungrounded_skip", "turn_id": t["id"],
+                         "ungrounded_names": c["ungrounded_names"],
+                         "fact": c["fact"][:90]})
                     continue
                 key = norm(c["fact"])
                 if key in seen:
@@ -1612,7 +1762,8 @@ def main():
                                     # is fact|890 and <none>|708, with ZERO taboo and ZERO state rows.
                                     "lane": c["lane"], "state_key": c["state_key"],
                                     "why": c.get("why", ""),
-                                    "extract_ptok": ptok})
+                                    "ungrounded_names": c.get("ungrounded_names", []),
+                                     "extract_ptok": ptok})
             processed_ids.append(t["id"])
             handled.add(t["id"])
             drained += 1
@@ -1650,6 +1801,16 @@ def main():
                                                    "ids": new_ids}, timeout=30)
                     if st != 200:
                         rec({"kind": "graph_note", "http": st, "err": str(r)[:120]})
+                # PROPOSE MODE (item 30): a proposal has no memory id until promotion,
+                # and proposal ids are a DIFFERENT id space - noting them as graph
+                # pending ids would graph whichever memory rows share those numbers.
+                # The note is keyed on the proposal in the sweep log instead, and the
+                # graph pass below counts only real memory ids (and says so).
+                prop_ids = [c["proposal_id"] for c in win_c if c.get("proposal_id")]
+                if prop_ids and not new_ids:
+                    rec({"kind": "graph_note_deferred", "proposal_ids": prop_ids,
+                         "reason": "propose mode: no memory row until promotion; "
+                                   "graph note keyed on proposal, pass deferred"})
             print(f"window {batch + 1}: +{len(win_t)} turns, {len(win_c)} candidates, "
                   f"{s_ok} scored, {s_void} unscored; {note_mark}"
                   + (f"; {len(win_t) - len(markable)} left blind" if markable and win_t else ""),
@@ -1677,22 +1838,27 @@ def main():
     # (`dir`), never from a flag, so a venue box graphs its own store and prod graphs prod.
     if a.graphify:
         store_dir = stats_after.get("dir")
+        # proposals from this run, for an honest report (item 30): they are keyed in
+        # the proposals table, not memories, so they cannot be graphed until promoted.
+        _prop_ids = [c["proposal_id"] for c in candidates if c.get("proposal_id")]
+        _prop_note = (f" ({len(_prop_ids)} proposal(s) this run are not memory rows yet - "
+                      f"graph note keyed on proposal, graphed after promotion)" if _prop_ids else "")
         if not store_dir:
-            print("graph: stats carried no store dir - no pass", flush=True)
+            print(f"graph: stats carried no store dir - no pass{_prop_note}", flush=True)
         else:
             from strata.graphify import StrataGraphify
             g = StrataGraphify(store_dir)
             ids = g.pending_ids()
             if len(ids) < max(1, a.graphify_threshold):
-                print(f"graph: {len(ids)} pending, under the {a.graphify_threshold}-fact "
-                      f"threshold - no pass", flush=True)
+                print(f"graph: {len(ids)} pending memory id(s), under the {a.graphify_threshold}-fact "
+                      f"threshold - no pass{_prop_note}", flush=True)
             else:
                 res = g.build(ids=ids, full=False, on_progress=lambda d, t, n: print(
                     f"  graph chunk {d}/{t} ({n} files extracted)", flush=True))
                 print(f"graph pass: {res.get('nodes')} nodes, {res.get('edges')} edges, "
                       f"{res.get('communities')} communities over {res.get('facts')} facts "
                       f"in {res.get('seconds')}s ({res.get('mode')}, "
-                      f"{res.get('tokens_out')} tok out)", flush=True)
+                      f"{res.get('tokens_out')} tok out){_prop_note}", flush=True)
                 g.clear_pending(ids)     # retire what this pass read; mid-drain notes survive
     # THE PAGE PASS (2026-11-24, item 6): a standing answer is only standing if something rewrites
     # it. Each page carries the QUESTION and the SOURCE ROWS it was written from, so the pass

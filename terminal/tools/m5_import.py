@@ -51,7 +51,7 @@ def main() -> int:
     ap.add_argument("--force", action="store_true",
                     help="an already-populated PG target is emptied and re-imported")
     ap.add_argument("--spot", type=int, default=12, help="SPOT RECALL queries (0 skips)")
-    ap.add_argument("--api", default="http://127.0.0.1:8005/memory",
+    ap.add_argument("--api", default="http://127.0.0.1:8006/memory",
                     help="the LIVE server's /memory endpoint - still the SQLite code until the "
                          "reboot; it is the other side of the parity spot-check")
     a = ap.parse_args()

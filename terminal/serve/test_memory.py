@@ -117,6 +117,51 @@ class Store(unittest.TestCase):
         self.assertNotEqual(a["id"], b["id"])
         self.assertEqual(len(self.mem.list_memories()), 2)
 
+    def test_graph_stats_survives_a_malformed_progress_pid(self):
+        """int("not-a-pid") raised ValueError past the OSError guard and took
+        stats() (and the Memory page) down with a hand-edited progress.json."""
+        d = Path(self.mem.directory) / "strata-graphify"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "progress.json").write_text(json.dumps({"running": True, "pid": "not-a-pid"}),
+                                         encoding="utf-8")
+        gs = self.mem.graph_stats()
+        self.assertFalse(gs["running"], "a malformed pid reads as not running, never raises")
+
+    def test_tool_verbs_answer_an_error_dict_when_the_store_raises(self):
+        """A verb that raises (code_ref here) must answer ok:false, not propagate
+        into the tool loop and kill the turn."""
+        def boom(*a, **k):
+            raise RuntimeError("boom-code")
+        self.mem.code_ref = boom
+        r = tool_result(self.mem, {"code": "some/file.py"}, scope="user")
+        self.assertFalse(r["ok"])
+        self.assertIn("boom-code", r["text"])
+
+    def test_list_memories_pages_by_the_updated_at_cursor_not_by_id(self):
+        """Paging an updated_at-sorted list by id< skipped rows whose id order and
+        updated_at order disagree (a touched old row sorts first, ids say last)."""
+        ids = [self.mem.remember(f"cursor fact number {i} about otters", scope="user")["id"]
+               for i in range(5)]
+        # move the OLDEST row's updated_at past the others (as a later write would):
+        # it sorts newest-first while its id is smallest - the mismatch id-paging ate.
+        with self.mem.lock:
+            self.mem.conn.execute(
+                "update memories set updated_at = updated_at + interval '1 day' where id = %s",
+                (ids[0],))
+            self.mem.conn.commit()
+        page1 = self.mem.list_memories(scope="user", limit=2)
+        self.assertEqual(page1[0]["id"], ids[0])
+        page2 = self.mem.list_memories(scope="user", limit=2,
+                                       before_updated_at=page1[-1]["updated_at"],
+                                       before_id=page1[-1]["id"])
+        seen = [m["id"] for m in page1 + page2]
+        self.assertEqual(len(seen), len(set(seen)), "no repeats across the cursor")
+        rest = self.mem.list_memories(scope="user", limit=10,
+                                      before_updated_at=page2[-1]["updated_at"],
+                                      before_id=page2[-1]["id"])
+        self.assertEqual({m["id"] for m in page1 + page2 + rest}, set(ids),
+                         "the cursor walk covers every row exactly once")
+
     def test_block_stickiness(self):
         self.mem.remember("fact about kernel uvc webcams", scope="fw")
         msgs = [{"role": "user", "content": "questions about kernel uvc webcams today"}]
@@ -1556,6 +1601,98 @@ class ProposalQuarantine(unittest.TestCase):
         st, body = self.post(op="promote", id=pid_ok)
         self.assertEqual(st, 200, body)
         self.assertEqual(body["proposal"]["status"], "approved")
+
+    def test_promote_rechecks_ungrounded_names_against_the_source_turn(self):
+        """Item 2b: a user-stated (USR) proposal naming someone the user never said
+        in the source turn refuses at promote, naming the ungrounded name."""
+        tid = self.svc.memory.journal_turn("fw", "I prefer tabs over spaces", "noted")
+        st, body = self.post(op="propose", kind="fact", scope="fw",
+                             payload={"text": "Dustin prefers tabs over spaces", "class": "USR",
+                                      "provenance": {"attribution": "user", "turn_id": tid,
+                                                     "source_quote": "I prefer tabs",
+                                                     "quote_ok": True}},
+                             evidence={"turn_id": tid})
+        self.assertEqual(st, 200, body)
+        st, body = self.post(op="promote", id=body["proposal"]["id"])
+        self.assertEqual(st, 400, body)
+        self.assertIn("Dustin", str(body))
+
+    def test_deprecate_refusal_distinguishes_pinned_from_nonexistent(self):
+        """Item 24: '(pinned or already retired)' conflated three refusals; pinned
+        (still live), no-such-row and already-retired now answer separately."""
+        pinned = self.svc.memory.remember("pinned vault row topic", scope="fw")["id"]
+        self.svc.memory.pin(pinned, True)
+        for target, word in ((pinned, "pinned"), (987654, "no such row")):
+            st, body = self.post(op="propose", kind="fact", scope="fw",
+                                 payload={"text": f"vault deletion candidate {target}",
+                                          "class": "USR",
+                                          "action": "deprecate", "memory_id": target},
+                                 evidence={"memory_ids": [target]})
+            self.assertEqual(st, 200, body)
+            st, body = self.post(op="promote", id=body["proposal"]["id"])
+            self.assertEqual(st, 400, body)
+            self.assertIn(word, str(body), body)
+
+    def test_text_generation_marks_the_cpu_coordinator_active_then_idle(self):
+        """Item 11: only the image _turn marked the coordinator; text generation
+        now marks active on admission and idles in _run's finally, exactly once."""
+        import threading
+        from serve import cpu_coordinator as coord
+        c = coord.get_coordinator()
+        before = c.active
+        gen = self.svc.run(self.tok.encode("hi"), False, None, 10, {}, threading.Event())
+        first = next(gen)
+        self.assertGreaterEqual(c.active, before + 1,
+                                "mid-generation the coordinator must see the turn")
+        list(gen)
+        self.assertEqual(c.active, before, "the turn idles the coordinator on exit")
+
+    def test_systemone_cap_refusal_is_413_state_too_large_not_503(self):
+        """Items 13/14: an over-cap ask used to answer the same 503 as a missing
+        model. Foreground over max_foreground_tokens (and background over the
+        2048 bound) now answer 413 code=state_too_large naming the cap."""
+        class StubDec:
+            cfg = {"systemone_endpoint": True}
+            max_foreground_tokens = 4
+            injection_threshold = 0.77
+            error = None
+            model_id = "stub"
+
+            def enabled(self):
+                return True
+
+            def _state_tokens(self, state):
+                return 9999
+
+            def ask_timed(self, state, questions, foreground=True):
+                return {"q": {"noul": 0.5}}, 1
+
+            def status(self):
+                return {"enabled": True}
+
+        self.svc.decision = StubDec()
+        for headers in ({}, {"X-Strata-Background": "1"}):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+            conn.request("POST", "/v1/systemone",
+                         json.dumps({"state": {"text": "x" * 9000},
+                                     "questions": {"q": {"type": "noul"}}}),
+                         {"Content-Type": "application/json", **headers})
+            r = conn.getresponse()
+            body = json.loads(r.read().decode())
+            conn.close()
+            self.assertEqual(r.status, 413, body)
+            self.assertEqual(body["error"]["code"], "state_too_large")
+        st, body = self.http("GET", "/health")
+        self.assertEqual(body["decision_model"]["injection_threshold"], 0.77)
+
+    def test_the_op_menu_names_the_verbs_the_dispatcher_answers(self):
+        """Item 23: unlink/stale_check/observe/page/candidates were implemented
+        but absent from the unknown-op menu, so the menu taught a wrong verb set."""
+        st, body = self.post(op="bogus_op_xyz")
+        self.assertEqual(st, 400, body)
+        menu = str(body)
+        for verb in ("unlink", "stale_check", "observe", "page", "candidates"):
+            self.assertIn(verb, menu)
 
     def test_do_not_record_vetoes_every_write_and_retires_the_row(self):
         text = "The secret codename is blue-orchid"
@@ -3744,8 +3881,10 @@ class EmbedderSwap2026_10_24(unittest.TestCase):
         self.assertEqual(stamp, "brave-new")
 
     def test_resolve_class_names_and_raises(self):
-        from serve.embedder import Embedder, EmbeddingGemma2, resolve_class
-        self.assertIs(resolve_class("bge-small-en-v1.5"), Embedder)
+        from serve.embedder import EmbeddingGemma2, resolve_class
+        with self.assertRaises(ValueError) as cm:    # Phase 7: bge deleted; EG2 is the only ruler
+            resolve_class("bge-small-en-v1.5")
+        self.assertIn("embeddinggemma-2", str(cm.exception))
         self.assertIs(resolve_class("EmbeddingGemma-2"), EmbeddingGemma2)
         self.assertEqual(resolve_class("embeddinggemma-2").DIMS, 768)
         with self.assertRaises(ValueError) as cm:
@@ -4702,6 +4841,20 @@ class TierThreeIdeals(unittest.TestCase):
         self.assertIn("since", back[0], "the edge says when it began")
         self.assertEqual(self.mem._link_neighbours([a["id"]]).get(a["id"], []), [],
                          "the graph arm must not vote a retired edge")
+
+    def test_relinking_after_unlink_revives_the_edge(self):
+        """link()"s upsert never cleared invalid_at, so a pair linked after unlink()
+        answered linked:true while links_of (invalid_at is null) showed nothing."""
+        a = self.mem.remember("the kestrel roster opens on monday", scope="default")
+        b = self.mem.remember("the kestrel roster closes on friday", scope="default")
+        self.assertTrue(self.mem.link(a["id"], b["id"], "about")["linked"])
+        self.assertTrue(self.mem.unlink(a["id"], b["id"])["unlinked"])
+        self.assertEqual(self.mem.links_of([a["id"]])[a["id"]], [])
+        r = self.mem.link(a["id"], b["id"], "supports")
+        self.assertTrue(r["linked"], r)
+        got = self.mem.links_of([a["id"]])[a["id"]]
+        self.assertEqual(len(got), 1, "the relinked edge must be visible again")
+        self.assertEqual(got[0]["kind"], "supports")
 
     def test_relabeling_a_pair_replaces_the_kind_instead_of_stacking_a_second_one(self):
         a = self.mem.remember("row 6585 restates the cart truth one way", scope="default")
@@ -5859,6 +6012,19 @@ class TheCitationCheck(unittest.TestCase):
         self.assertFalse(out["cites"][0]["found"])
         self.assertIn("nothing", out["cites"][0]["verdict"])
         self.assertEqual(self.svc.stats()["tool"]["cites"], 1, "the verb counts in the ledger")
+
+    def test_check_cites_reads_a_dict_shaped_injected_ledger(self):
+        """turns.injected as {"ids": [...]} (the _exposure shape) used to raise in
+        jsonb_array_elements_text and take the whole cite check down."""
+        tid = self.svc.journal_turn("default", "what did the fence cost?", "forty dollars",
+                                    injected=[self.a["id"]])
+        with self.svc.lock:
+            self.svc.conn.execute("update turns set injected = %s::jsonb where id = %s",
+                                  (json.dumps({"ids": [self.a["id"]]}), tid))
+            self.svc.conn.commit()
+        out = self.svc.check_cites([self.a["id"]], scope="default")
+        self.assertEqual(out["clean"], 1)
+        self.assertTrue(out["cites"][0]["shown"])
 
 
 class TheStaleDecision(unittest.TestCase):

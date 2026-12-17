@@ -160,6 +160,9 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
     ask = lib.ask
     data_dir = lib.data_dir
     fetch_embedder = lib.fetch_embedder
+    fetch_decision_model = getattr(lib, "fetch_decision_model", None)
+    helper_models_cfg = getattr(lib, "helper_models_cfg", None)
+    last_blocks = getattr(lib, "last_blocks", None)
     fork_memory_cfg = lib.fork_memory_cfg
     last_memory_block = lib.last_memory_block
     user_args = lib.user_args
@@ -486,6 +489,11 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
         # dialect gets the framing.
         cfg["reason_mode"] = "auto"
     fetch_embedder(ROOT, data)
+    _dec_ready = bool(fetch_decision_model(ROOT, data)) if fetch_decision_model else False
+    if helper_models_cfg:
+        _prev = last_blocks() if last_blocks else {}
+        cfg.update(helper_models_cfg(data or data_dir(ROOT), ram=ram, prev=_prev,
+                                     decision_ready=_dec_ready))
     if cuda_tk == 12:                                  # the experimental CUDA 12 engine (engine-cuda12/)
         cfg["cuda"] = 12
     lib.work_budget_key(cfg, work_budget, work_asked)  # "ui_budget_work_gib": the number "Leave 20% for my work" swaps in for args' budget (none: the app leaves the budget alone)

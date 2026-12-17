@@ -1,4 +1,16 @@
 #!/usr/bin/env python3
+"""m17_distill_skills - distill verified case clusters into SKILL rows.
+
+WARNING - QUARANTINE BYPASS (item 34): with --apply this tool posts op=skill straight to
+/memory, and the server writes an ACTIVE skill row (verified=False, but live in recall).
+That bypasses the proposals quarantine every other curation writer goes through
+(op=propose -> human/m14 review): a distilled skill is recall-visible the moment this
+tool files it, with no review step. m12's skill_updates file proposals instead. The
+bypass is KEPT deliberately for now (the sources are >=3 verified cases, gated above),
+but it is documented here and warned on every --apply run; routing op=skill through the
+quarantine is a server change (serve/server.py op=skill + memory_proposals), out of
+scope for this tool - see the --apply help.
+"""
 from __future__ import annotations
 
 import argparse
@@ -336,7 +348,14 @@ def post_skill(url, payload: dict, timeout=120) -> dict:
     return body
 
 
+APPLY_HELP = ("distill and write ACTIVE skill rows via op=skill - BYPASSES the proposals "
+              "quarantine (no human/m14 review; skills are recall-visible immediately). "
+              "Kept deliberately: sources are >=3 verified cases, but know what you are bypassing")
+
+
 def distill_group(url, group, *, apply=False, ask_fn=None, post_fn=None, today=None) -> dict:
+    """apply=True writes through op=skill (post_skill) - an active row, NOT a proposal.
+    See the module docstring's quarantine-bypass warning."""
     ask_fn = ask_fn or ask
     post_fn = post_fn or post_skill
     ids = sorted(c["memory_id"] for c in group)
@@ -388,7 +407,7 @@ def main(argv=None) -> int:
     ap.add_argument("--min-cos", type=float, default=0.82)
     ap.add_argument("--min-cases", type=int, default=3)
     ap.add_argument("--limit", type=int, default=20)
-    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--apply", action="store_true", help=APPLY_HELP)
     ap.add_argument("--calibrate", action="store_true")
     ap.add_argument("--idle-window", type=int, default=240)
     ap.add_argument("--max-wait", type=int, default=1800)
@@ -420,6 +439,9 @@ def main(argv=None) -> int:
     if not a.apply and not a.calibrate:
         print("dry run - pass --apply to distill")
         return 0
+    if a.apply:
+        print("WARNING: --apply writes ACTIVE skill rows via op=skill, bypassing the "
+              "proposals quarantine (no review step before recall). See module docstring.")
 
     wrote = 0
     failed = 0

@@ -124,7 +124,7 @@ def main() -> int:
     ap.add_argument("--resume", action="store_true",
                     help="skip rows the review log already carries (a pass that died "
                          "mid-way continues where it stopped)")
-    ap.add_argument("--url", default="http://127.0.0.1:8005/v1/chat/completions")
+    ap.add_argument("--url", default="http://127.0.0.1:8006/v1/chat/completions")
     ap.add_argument("--out", default="")
     a = ap.parse_args()
     if not (a.dups or a.junk):

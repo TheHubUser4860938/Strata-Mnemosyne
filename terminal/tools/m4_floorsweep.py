@@ -39,7 +39,7 @@ for p in (str(ROOT), str(ROOT / "tools")):
 
 from _storeclone import clone_store                             # the honest live-clone primitive
 from serve.memory import MemoryService, attach
-from serve.embedder import Embedder
+from serve.embedder import create as _create_emb
 from strata_control.datafolder import data_dir
 from memtest_paths import LME_DATA, lme_path
 
@@ -57,7 +57,7 @@ def main() -> int:
     ap.add_argument("--data", default=str(LME_DATA))
     ap.add_argument("--map", dest="map_path", default="")
     ap.add_argument("--out", default=lme_path("floorsweep_2026-10-24.json"))
-    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings" / "bge-small-en-v1.5"))
+    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings" / "embeddinggemma-2"))
     ap.add_argument("--threads", type=int, default=4)
     a = ap.parse_args()
     map_path = Path(a.map_path) if a.map_path else Path(a.venue) / "venue.map"
@@ -82,7 +82,7 @@ def main() -> int:
     for floor in FLOORS:
         arm = f"floor {floor:g}"
         st = collections.defaultdict(lambda: {"n": 0, "gold_in": 0, "rows": 0, "chars": 0})
-        svc = MemoryService(str(scratch), embedder=Embedder(a.model, threads=a.threads),
+        svc = MemoryService(str(scratch), embedder=_create_emb(a.model, threads=a.threads),
                             recall_limit=96, max_block_chars=48000, route_shelves=True,
                             route_demote=0.5, block_min_score=floor)
         t0 = time.time()
@@ -104,7 +104,7 @@ def main() -> int:
         svc.close()
         per[arm] = st
     # keep the 0.15 rows themselves for the simulated arms (ids+scores, one more cheap pass)
-    svc = MemoryService(str(scratch), embedder=Embedder(a.model, threads=a.threads),
+    svc = MemoryService(str(scratch), embedder=_create_emb(a.model, threads=a.threads),
                         recall_limit=96, max_block_chars=48000, route_shelves=True,
                         route_demote=0.5, block_min_score=FLOORS[0])
     kept: dict[str, list] = {}

@@ -49,7 +49,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from strata_control.datafolder import data_dir                    # noqa: E402  the one data folder (2026-10-23)
 from serve.memory import MemoryService, norm_text                 # noqa: E402
-from serve.embedder import Embedder                               # noqa: E402
+from serve.embedder import create as _create_emb                               # noqa: E402
 
 # Leg 2. Gold shelf verified 2026-10-23 against the live store by SQL (class histogram of rows
 # matching the question's keywords) - where the answer LIVES, not where the taxonomy wishes it.
@@ -201,7 +201,7 @@ def report(name, recs, out):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dir", default=str(data_dir(ROOT) / "memory-eval"))
-    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
+    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/embeddinggemma-2"))
     ap.add_argument("--limit", type=int, default=0, help="sample N provenance units (default: all)")
     ap.add_argument("--json", default="", help="write every graded record here")
     ap.add_argument("--block-floor", type=float, default=0.0,
@@ -220,7 +220,7 @@ def main() -> int:
         import _storeclone
         _storeclone.clone_store(Path(a.dir).resolve(), work)      # R5b honest dump/restore, works live
         svc = MemoryService(str(work), recall_limit=96, max_block_chars=48000,
-                            embedder=Embedder(a.model, threads=4), route_shelves=True,
+                            embedder=_create_emb(a.model, threads=4), route_shelves=True,
                             route_demote=a.route_demote, block_min_score=a.block_floor)
         st = svc.stats()
         out = [f"routegrade: clone of {a.dir} - {st['memories']} active rows, "

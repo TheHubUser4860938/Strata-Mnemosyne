@@ -45,7 +45,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 import re
 from serve.memory import CLASS_RE, MemoryService, STOP, norm_text   # noqa: E402
-from serve.embedder import Embedder                              # noqa: E402
+from serve.embedder import create as _create_emb                              # noqa: E402
 from m4_shelf_nav import vote                                   # noqa: E402  (the same router law)
 
 BIG = ("TECH", "POL/ARSA", "AI")            # shelves worth splitting: each is wider than the block
@@ -143,7 +143,7 @@ def main() -> int:
         if (src / f).exists():
             shutil.copy2(src / f, work / f)
     m = MemoryService(str(work), recall_limit=a.notes, max_block_chars=a.chars,
-                      embedder=Embedder(str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"), threads=4))
+                      embedder=_create_emb(str(data_dir(ROOT) / "embeddings/embeddinggemma-2"), threads=4))
     tab = m._dedupe_tables()
     rng = random.Random(7)
     print(f"store {m.stats()['memories']} rows | bucket cap {a.cap} (the block shows {a.notes} notes) | "

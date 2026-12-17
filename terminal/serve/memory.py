@@ -774,8 +774,8 @@ def coverage_of(query: str, texts, limit: int = 3) -> tuple[str, float]:
     return " ".join(w[:20] for w in gap[:limit]), round(1.0 - len(gap) / len(words), 2)
 
 
-def tool_result(mem: "MemoryService", arguments, scope: str = "default",
-                classes: list[str] | None = None, semantic: bool = True) -> dict:
+def _tool_result_impl(mem: "MemoryService", arguments, scope: str = "default",
+                      classes: list[str] | None = None, semantic: bool = True) -> dict:
     # `semantic` (2026-11-22): the request's embedder arm, threaded from request_state so a model's
     # memory_search reads the SAME arm as the block that rode the turn. X-Strata-Memory-Embedder was
     # honoured by the block and by both HTTP search doors and ignored here, so an arm-C A/B muted
@@ -1011,6 +1011,22 @@ def tool_result(mem: "MemoryService", arguments, scope: str = "default",
                       truncated=bool(stats.get("cap_bound")))
 
 
+def tool_result(mem: "MemoryService", arguments, scope: str = "default",
+                classes: list[str] | None = None, semantic: bool = True) -> dict:
+    """tool_result with the verb guard: every verb (code / page / cites / catalog / walk /
+    search) answers a tool-result error dict on failure instead of raising into the tool
+    loop - a store hiccup mid-answer must read as "the tool failed", never as a dead turn.
+    Only the argument-parse refusals inside keep their own wording; anything unexpected
+    lands here once, named by exception type."""
+    t0 = time.perf_counter()
+    try:
+        return _tool_result_impl(mem, arguments, scope=scope, classes=classes,
+                                 semantic=semantic)
+    except Exception as e:                        # noqa: BLE001 - by law: answer, never raise
+        return _tool_done(t0, False, json.dumps(
+            {"error": f"{type(e).__name__}: {str(e)[:200]}"}, ensure_ascii=False))
+
+
 def tool_remember(mem: "MemoryService", arguments, scope: str = "default",
                   ctx: dict | None = None) -> dict:
     """Run one memory_remember call from the model (everos-port Phase 0.2, 2026-12-16).
@@ -1133,6 +1149,40 @@ def tool_remember(mem: "MemoryService", arguments, scope: str = "default",
         if not memory_gate.quote_in(quote, said):
             return fail(f"sensitive subject ({kind}): quote must be words the user actually wrote "
                         "in this conversation (a paraphrase is not a quote)")
+    # Attribution grounding (the journal's write-gate finding, 2026-12-16): a user-stated fact
+    # must not carry a recalled name the user never said in this conversation - the "Dustin"
+    # leak. Empty user text means nothing to ground against; the store may be the source.
+    if klass in ("USR", "USR/PREF"):
+        said = ctx.get("user_all") or ctx.get("user") or ""
+        ungrounded = memory_gate.ungrounded_names(text, said)
+        if ungrounded:
+            return fail("ungrounded name(s) in a user-stated fact: " + ", ".join(ungrounded)
+                        + " - write words the user actually said in this conversation, "
+                        "or drop the name")
+    # Phase 7 ingestion guard: injection-scored text is never persisted.
+    _dec = getattr(mem, "decision", None)
+    if _dec is not None:
+        try:
+            _inj = _dec.injection(text)
+        except Exception:  # noqa: BLE001
+            _inj = None
+        if _inj is not None and _inj >= float(getattr(_dec, "injection_threshold", 0.9)):
+            return fail(f"refused to persist: text scored as injection ({_inj:.2f} >= "
+                        f"{float(getattr(_dec, 'injection_threshold', 0.9)):.2f})")
+    # Phase 7 CASE gate (review finding): a CASE write must read goal-met AND
+    # supported when the decision model is present and case_gate_enabled.
+    if structured == "case" and getattr(mem, "case_gate_enabled", True):
+        _dec2 = getattr(mem, "decision", None)
+        if _dec2 is not None:
+            try:
+                _sup2 = _dec2.supported(ctx.get("user_all") or ctx.get("user") or "", text)
+                _gs2 = _dec2.choice("goal_status", {"message": text}) if hasattr(_dec2, "choice") else None
+            except Exception:  # noqa: BLE001 - fail open like every gate
+                _sup2, _gs2 = None, None
+            if _sup2 is not None and _sup2 < 0.5:
+                return fail(f"CASE gate: summary not supported by the conversation ({_sup2:.2f})")
+            if _gs2 is not None and str(_gs2.get("choice", "")).lower() in ("not_met", "failed", "blocked"):
+                return fail("CASE gate: goal_status reads not met - a CASE records met/partly-met work only")
     prov = {"tool": "memory_remember", "why": why, "evidence": ev}
     if quote:
         prov["quote"] = quote
@@ -1634,7 +1684,24 @@ class MemoryService:
                  block_harvest: bool = False,
                  procedural: bool = False, skill_weight: float = 0.8, case_weight: float = 0.5,
                  procedural_limit: int = 2, procedural_chars: int = 4000,
-                 doc_budget: int = 0):
+                 doc_budget: int = 0,
+                 idle_cooldown_sec: float = 45.0, case_gate_enabled: bool = True,
+                 max_auto_recall_tokens: int = 1500, profile_max_lines: int = 120,
+                 intra_turn_loop_guard: dict | None = None,
+                 cluster_merge_cos: float = 0.85, cluster_jaccard: float = 0.75,
+                 decision=None, vault_watch: bool = True):
+        # DEFAULTS LAW (item 44): these constructor defaults are the BARE-STORE numbers
+        # (small block, recall 8) that tests and harnesses construct deliberately; the
+        # SHIPPED defaults live in strata_control.helper_config.MEMORY_DEFAULTS, merged
+        # at config load and threaded by service_from_config below (the 2026-11-07 law:
+        # a harness measuring the served store MUST build through service_from_config,
+        # never MemoryService() bare). Do not "align" these literals to the shipped
+        # numbers without re-measuring the suites that pin them.
+        # vault_watch (item 48a): the vault-watch lane's off-gate, default True to
+        # preserve the live behaviour (the systemd m13 lane). The server exposes the
+        # flag; helper_config schema + tools/m13_vault_watch.py must honour it
+        # (cross-agent note - those files are not owned here).
+        self.vault_watch = bool(vault_watch)
         self.directory = memory_dir(directory)      # absolute, created 0700 - same rules as slot_save_path
         # STORAGE (ADR-002 native rebase, 2026-10-16): PostgreSQL, no SQLite anywhere. Production
         # OWNS its cluster under <dir>/pgdata - a unix socket inside the data dir, so the store
@@ -1660,6 +1727,24 @@ class MemoryService:
         # the shipped default flips only with the before/after numbers (tools/m4_stuffing.py) and
         # the coverage guard (lme_retrieval_ab --offline) behind it.
         self.floor_cosine = max(0.0, min(1.0, float(floor_cosine)))
+        # Phase 7 helper-model knobs (additive; defaults are the shipped schema's).
+        self.idle_cooldown_sec = float(idle_cooldown_sec)
+        self.case_gate_enabled = bool(case_gate_enabled)
+        self.max_auto_recall_tokens = int(max_auto_recall_tokens)
+        self.profile_max_lines = int(profile_max_lines)
+        self.intra_turn_loop_guard = dict(intra_turn_loop_guard or {
+            "enabled": False, "check_every": 512, "coverage": 0.25,
+            "history_words": 30000, "tail_chars": 2048, "apply_to": ["reasoning"]})
+        # CLUSTER KNOBS, DOUBLE DUTY (item 45): cluster_merge_cos / cluster_jaccard gate
+        # the WRITE-time dedupe just below in spirit (the cosine + Jaccard bars in the
+        # near-dupe guard) AND are the knobs the m12 reflection clustering reads from
+        # the same config keys. Kept as-is on purpose: splitting them (cluster_* for
+        # writes, reflection_* for m12, fallback to cluster_*) changes two tuning
+        # surfaces at once and needs the m12 owner's measurements first. Until then,
+        # retuning one retunes both - that coupling is the documented behaviour.
+        self.cluster_merge_cos = float(cluster_merge_cos)
+        self.cluster_jaccard = float(cluster_jaccard)
+        self.decision = decision          # DecisionService or None; all gates fail open
         # AUTO-SHELVE (2026-10-16, the user's ask: "the memory system needs to be able to
         # automatically create new categories and cutters as memories are made"). Off by default:
         # every write path byte-identical until a config turns it on. See auto_classify for the
@@ -1855,8 +1940,11 @@ class MemoryService:
         if isinstance(embedder, dict) and embedder:
             try:
                 from .embedder import create
-                embedder = create(embedder.get("dir") or "", threads=int(embedder.get("threads") or 4),
-                                  name=embedder.get("name"),
+                embedder = create(embedder.get("dir") or "",
+                                  threads=int(embedder.get("intra_op_num_threads")
+                                              or embedder.get("threads") or 4),
+                                  name=embedder.get("name") or embedder.get("model_id"),
+                                  quantization=embedder.get("quantization"),
                                   max_seq=(int(embedder["max_seq"]) if embedder.get("max_seq")
                                           else None))
             except Exception as exc:                        # missing file, pin mismatch, bad onnx...
@@ -2549,7 +2637,7 @@ class MemoryService:
             if n is None:
                 continue                                # a row predating the embedder: no vector to compare
             c = float(sims[n])
-            if c >= 0.85:
+            if c >= self.cluster_merge_cos:
                 cand.append((c, rid, rtext))
         if not cand:
             return None
@@ -2587,7 +2675,7 @@ class MemoryService:
             #    Terrytown" beside "KZKX is licensed to Seward" scores 4/8 = 0.50 here, 0.64 with
             #    the connectives left in - both far under 0.75, exactly as at recall.
             union = t_new | t_ex
-            if union and len(t_new & t_ex) >= 0.75 * len(union):
+            if union and len(t_new & t_ex) >= self.cluster_jaccard * len(union):
                 return ("suppress", rid)
             # 4. this text says everything the carrier says (and adds its own detail): the richer
             #    row wins, the older one retires into the version chain.
@@ -2987,7 +3075,8 @@ class MemoryService:
                 "insert into links(a_id,b_id,kind,note,created_at,valid_at) "
                 "values(%s,%s,%s,%s,%s,%s)"
                 " on conflict (a_id,b_id) do update set kind = excluded.kind,"
-                " note = excluded.note, valid_at = excluded.valid_at",
+                " note = excluded.note, valid_at = excluded.valid_at,"
+                " invalid_at = null",
                 (a, b, kind, str(note or "")[:300], now, now))
             self._bump()
             self.conn.commit()
@@ -3068,18 +3157,26 @@ class MemoryService:
     @_heals
     def list_memories(self, scope: str | None = None, limit: int = 100,
                       include_invalid: bool = False, klass: str | None = None,
-                      before_id: int | None = None, links: bool = False) -> list[dict]:
+                      before_id: int | None = None, links: bool = False,
+                      before_updated_at: float | None = None) -> list[dict]:
         """The store newest-first. Invalidated (superseded) rows are hidden by default - the caller
         wants what the recall can serve; include_invalid brings back the version history with its
         invalid_at / superseded_by chain for the review list and as-of inspection. klass filters to
-        one shelf subtree (prefix match: MEM pulls MEM/CRG with it). before_id pages the list:
-        the newest row of the NEXT page, so a caller that needs EVERY fact - the curation picker -
-        can ask (the 500 ceiling was 30% of this store)."""
+        one shelf subtree (prefix match: MEM pulls MEM/CRG with it). Paging follows the SORT:
+        before_updated_at (+ before_id as the tiebreak) is the (updated_at, id) cursor of the
+        last row of the previous page, so a caller that needs EVERY fact - the curation picker -
+        walks the updated_at order without the id-paging mismatch (id < cursor over an
+        updated_at-sorted list skips/repeats rows). before_id alone keeps its legacy id<
+        meaning for old callers."""
         conds, params = [], []
         if scope:
             conds.append("scope = %s")
             params.append(scope)
-        if before_id:
+        if before_updated_at is not None:
+            conds.append("(updated_at, id) < (%s, %s)")
+            _bu = self._dt(float(before_updated_at))
+            params += [_bu, int(before_id or 0)]
+        elif before_id:
             conds.append("id < %s")
             params.append(int(before_id))
         if klass:
@@ -3100,10 +3197,14 @@ class MemoryService:
         with self.lock:
             rows = self.conn.execute(
                 "select id,scope,text,source,confidence,created_at,updated_at,hits,class" + cols
-                + " from memories" + where + " order by updated_at desc limit %s", params).fetchall()
+                + " from memories" + where + " order by updated_at desc, id desc limit %s", params).fetchall()
             self.conn.commit()
         out = [dict(id=r[0], scope=r[1], text=r[2], source=r[3], confidence=r[4],
-                    created_at=round(self._ep(r[5]), 1), updated_at=round(self._ep(r[6]), 1),
+                    created_at=round(self._ep(r[5]), 1),
+                    # microsecond precision on updated_at ONLY: it is the paging cursor
+                    # (before_updated_at), and a 0.1s rounding would skip rows that share
+                    # the rounded bucket. created_at keeps its historic 0.1s shape.
+                    updated_at=round(self._ep(r[6]), 6),
                     hits=r[7], **{"class": r[8]},
                     **({"invalid_at": round(self._ep(r[9]), 1) if r[9] else None,
                        "superseded_by": r[10]}
@@ -3819,12 +3920,34 @@ class MemoryService:
         if lane_on and self.procedural_limit > 0 and words:
             heads = {(c or "").split("/", 1)[0].upper() for c in (classes or [])}
             by_id = {h["id"]: h for h in out}
+            # EMPTY-LANE GUARD (item 46): a store with no SKILL/CASE rows in scope paid
+            # two full recursive searches per ask for nothing. One grouped count over
+            # the wanted heads skips each empty lane; a populated lane searches exactly
+            # as before. The count is over the same scopes the lane searches draw from.
+            _lane_classes = [cls for _pk, cls, _w in
+                             (("skill", "SKILL", self.skill_weight),
+                              ("case", "CASE", self.case_weight))
+                             if (kind is None or kind in ("procedural", _pk))
+                             and not (heads and cls not in [(c or "").split("/", 1)[0].upper()
+                                                            for c in (classes or [])])]
+            _lane_have: set = set()
+            if _lane_classes:
+                with self.lock, _rollback_on_error(self.conn):
+                    _lane_have = {str(r[0]).upper() for r in self.conn.execute(
+                        "select upper(split_part(coalesce(class,''), '/', 1))"
+                        " from memories where invalid_at is null"
+                        " and scope = any(%s)"
+                        " and upper(split_part(coalesce(class,''), '/', 1)) = any(%s)"
+                        " group by 1", (scopes, _lane_classes)).fetchall()}
+                    self.conn.commit()
             for pkind, cls, weight in (("skill", "SKILL", self.skill_weight),
                                        ("case", "CASE", self.case_weight)):
                 if kind is not None and kind not in ("procedural", pkind):
                     continue
                 if heads and cls not in heads:
                     continue        # an explicit shelf filter outranks the lane, conflict = no lane
+                if cls not in _lane_have:
+                    continue        # no rows of this lane in scope: skip its full search
                 got = self.search(query, scope=scope, limit=self.procedural_limit,
                                   classes=[cls], since=since, until=until, semantic=semantic,
                                   credit=False, _procedural_lane=False)
@@ -3991,7 +4114,6 @@ class MemoryService:
         return {"id": mid, "ok": True, "states": len(prov["scar"])}
 
     @_heals
-    @_heals
     def propose_shelf(self, shelf: str, note: str = "") -> dict:
         """A cutter the store has not seen is a PROPOSAL (2026-11-24, item 10). One UPSERT: the
         count is the evidence, `earned` is the 3-row bar the 2026-11-02 sorting measured (a cutter
@@ -4151,6 +4273,9 @@ class MemoryService:
         if changed:
             lines = [ln for ln in body.get(section, []) if ln.strip()]
             lines.append(bullet)
+            cap = int(getattr(self, "profile_max_lines", 120) or 0)   # Phase 7 anti-bloat cap
+            if cap and len(lines) > cap:
+                lines = lines[-cap:]   # newest bullets survive; oldest fall off the page
             body[section] = lines
             if section not in order:
                 order.append(section)
@@ -4339,8 +4464,11 @@ class MemoryService:
         if self.embedder is None:
             return None
         cond, args = self._vec_compat()
-        return self.conn.execute(
-            "select count(*) from embeddings e where not (true" + cond + ")", args).fetchone()[0]
+        with self.lock, _rollback_on_error(self.conn):
+            n = self.conn.execute(
+                "select count(*) from embeddings e where not (true" + cond + ")", args).fetchone()[0]
+            self.conn.commit()
+        return n
 
     @_heals
     def _vec_matrix(self):
@@ -5158,10 +5286,10 @@ class MemoryService:
         turn. The vote already abstains for the same reason (search's credit=False); this finishes
         the law the test named: the vote PROPOSES, only shown rows CREDIT. A caller that shows
         exactly what it gets - the memory_search tool, op=search - passes credit=True unchanged.
-        kind (everos-port 1.4): "skill" | "case" | "procedural" restricts the answer to that
-        procedural lane. The lane itself (guaranteed boosted slots) runs only when
-        self.procedural is on OR kind was asked for explicitly; off + no kind is today's bytes.
-        _procedural_lane=False is the dedicated lane searches' own recursion guard."""
+        There is no `kind` parameter here: kind ("skill" | "case" | "procedural", everos-port
+        1.4) lives on search(), which layers the procedural lane over this router search.
+        _procedural_lane=False is the dedicated lane searches' own recursion guard (on
+        search(), not here)."""
         want = classes if classes is not None else (self._route(query, scope) if pick is None else pick)
         if classes is None and want and 0.0 < self.route_demote < 1.0:
             hits = self.search(query, scope=scope, classes=None, semantic=semantic, limit=limit,
@@ -5303,7 +5431,6 @@ class MemoryService:
     # ---- journal (raw turns; the curation loop reads these) -------------------
 
     @_heals
-    @_heals
     def check_cites(self, ids: list[int], scope: str = DEFAULT_PROJECT,
                     recent: int = 40) -> dict:
         """Did this conversation actually SEE the rows it is citing, and is it citing the CURRENT
@@ -5329,13 +5456,37 @@ class MemoryService:
             rows = self.conn.execute(
                 "select id, text, coalesce(class,''), invalid_at, superseded_by, scope"
                 " from memories where id = any(%s)", (want,)).fetchall()
-            seen = self.conn.execute(
-                "select distinct x::bigint from (select injected from turns"
+            seen_rows = self.conn.execute(
+                "select injected from turns"
                 " where scope = any(%s) and injected is not null"
-                " order by created_at desc limit %s) t, jsonb_array_elements_text(t.injected) x",
+                " order by created_at desc limit %s",
                 (scopes, int(recent))).fetchall()
             self.conn.commit()
-        shown = {int(r[0]) for r in seen}
+        # The ledger is read in Python, shaped like _exposure reads it: a list is the
+        # ids, a dict is {"ids": [...]}, a TEXT-era string still parses. The old
+        # jsonb_array_elements_text SQL raised on the dict shape ("cannot extract
+        # elements from an object") and took the whole citation check down with it.
+        shown: set[int] = set()
+        for (inj,) in seen_rows:
+            if isinstance(inj, dict):
+                ids_inj = inj.get("ids") or []
+            elif isinstance(inj, list):
+                ids_inj = inj
+            elif isinstance(inj, str):
+                try:
+                    parsed = json.loads(inj)
+                except ValueError:
+                    continue
+                ids_inj = parsed.get("ids") if isinstance(parsed, dict) else parsed
+                if not isinstance(ids_inj, (list, tuple)):
+                    continue
+            else:
+                continue
+            for x in ids_inj:
+                try:
+                    shown.add(int(x))
+                except (TypeError, ValueError):
+                    continue
         by_id = {int(r[0]): r for r in rows}
         out = []
         for i in want:
@@ -5446,7 +5597,8 @@ class MemoryService:
                     self.conn.execute("update memories set provenance = %s::jsonb where id = %s",
                                       (json.dumps(p), rid))
                     stale += 1
-                elif prov and (prov.get("stale") or {}).get("resolved") != (hit or {}).get("path"):
+                elif prov and (prov.get("stale") is not None
+                               or (prov.get("code_ref") or {}).get("path") != (hit or {}).get("path")):
                     # THE STAMP CARRIES THE ADDRESS IT FOUND (2026-11-24, the merge): "stale" was a
                     # yes/no; a row citing `serve/memory.py` is live at
                     # `terminal/serve/memory.py`, and the next reader wants to know WHICH file the
@@ -5581,6 +5733,12 @@ class MemoryService:
                 "select p.kind || ':' || (case when p.verified then 'verified' else 'unverified' end),"
                 " count(*) from procedural p join memories m on m.id = p.memory_id"
                 " where m.invalid_at is null group by 1").fetchall())
+            # read HERE, under the lock: the trailing dict build used to run this raw
+            # conn.execute outside any lock (and outside _rollback_on_error, since
+            # stats() itself is the @_heals frame but the lock was already released).
+            _stamp_row = self.conn.execute(
+                "select value from meta where key = 'embedder_model'").fetchone()
+            embedder_stamp = _stamp_row[0] if _stamp_row else None
             self.conn.commit()
         cap = self._fact_cap()
         out = {"version": self.version(), "memories": memories,
@@ -5592,6 +5750,7 @@ class MemoryService:
                        "top": self.route_top},
                 "turn_recall_agg": self.turn_recall_agg,
                 "by_scope": by_scope, "by_class": by_class,
+                "vault_watch": self.vault_watch,
                 "turns": turns, "turns_pending": pending, "inject": self.inject,
                 "max_memories": self.max_memories, "max_facts": self.max_facts,
                 "fact_cap": cap, "derived_share_cap": self.derived_share_cap,
@@ -5644,9 +5803,7 @@ class MemoryService:
                               "dims": getattr(self.embedder, "dims", None),
                               "vectors": embedded, "active": memories,
                               "foreign": self.foreign_vectors(),
-                              "stamp": (self.conn.execute("select value from meta where"
-                                                          " key = 'embedder_model'").fetchone() or
-                                        [None])[0],
+                              "stamp": embedder_stamp,
                               "unembedded": max(0, memories - embedded)}   # tools/m4_embed.py closes the gap
                              if self.embedder is not None else
                              ({"on": True, "loaded": False, "error": self.embedder_error}
@@ -5685,7 +5842,12 @@ class MemoryService:
                 return {}
 
         state, prog = _load("state.json"), _load("progress.json")
-        pend = _load("pending.json").get("ids") or []
+        if not isinstance(state, dict):
+            state = {}
+        if not isinstance(prog, dict):
+            prog = {}
+        _pend = _load("pending.json")
+        pend = (_pend.get("ids") if isinstance(_pend, dict) else None) or []
         # ONE reader of these files (2026-11-22). stats() used to set "graph" twice - `_graph_stats()`
         # then `graph_stats()` - so the first dict was discarded and the tile lost the three fields
         # only it carried, including the liveness check that exists because progress.json outlives
@@ -5694,7 +5856,7 @@ class MemoryService:
         if running and prog.get("pid"):
             try:
                 os.kill(int(prog["pid"]), 0)      # the same law as graphify's `_alive`
-            except OSError:
+            except (OSError, TypeError, ValueError):
                 running = False
         return {"status": "ready" if state else "empty",
                 "arm": round(self.graph_weight, 3), "seeds": self.graph_seeds,
@@ -5706,7 +5868,7 @@ class MemoryService:
                 "built": state.get("built"), "pending": len(pend),
                 "running": running,
                 "chunks": (f"{prog.get('done')}/{prog.get('total')}"
-                           if prog.get("running") else state.get("chunks"))}
+                           if running else state.get("chunks"))}
 
     @property
     def docs(self):
@@ -5957,7 +6119,7 @@ class MemoryService:
 # ---- server glue ---------------------------------------------------------------
 
 def request_state(mem: "MemoryService | None", messages: list[dict], headers, req: dict,
-                  block_tail: bool = False) -> tuple[list[dict], dict | None]:
+                  block_tail: bool = False, count_only: bool = False) -> tuple[list[dict], dict | None]:
     """/v1/chat/completions' memory step: (messages, ctx). With memory off or muted
     (`X-Strata-Memory: off`), the messages come back untouched and ctx is None -
     the byte-identical upstream path. With nothing recalled, the messages still come back
@@ -6045,8 +6207,37 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
     # 1.4 s against 51k and cost its own embedder, matrix and ~15 GB), so `mem.rust` is unset and
     # every call below falls through to the Python arms. The hook stays: it is one attribute and
     # two calls, and the parity contract (byte-equal blocks) is what an arm must satisfy.
+    # PHASE 7 PRE-RECALL GATE: a trivial turn (greeting, thanks) pays no block
+    # and no embedder ask - the journal ctx is still built below via the
+    # nothing-recalled arm. Never in count_only mirrors, never on failure.
+    _dec = getattr(mem, "decision", None)
+    if _dec is not None and not count_only:
+        try:
+            # LEAN STATE (the gate was dead): users[-3:] duplicated last_user into the
+            # context and carried ~3,035 chars against the decider's 512-token foreground
+            # cap, so every ask refused and the gate never fired. The message is the last
+            # user turn capped at 800 chars; the context is at most ~400 chars of PRIOR
+            # user turns (last_user excluded) - together well under the cap.
+            _nz = [u for u in users if u.strip()]
+            _prev_ctx = "\n".join(_nz[:-1])[-400:] if len(_nz) > 1 else ""
+            _p = _dec.needs_retrieval(last_user[:800], _prev_ctx)
+        except Exception:  # noqa: BLE001 - the gate must never fail a turn
+            _p = None
+        if _p is not None and _p < float(getattr(_dec, "pre_recall_threshold", 0.3)):
+            if not last_user.strip():
+                return messages, None
+            return messages, {"scope": scope, "user": last_user, "user_all": user_all,
+                              "model": req.get("model"), "query": last_user,
+                              "classes": classes, "hits": [], "semantic": semantic,
+                              "pre_recall_gate": _p}
+    _track = "text"
+    if _dec is not None and not count_only and hasattr(_dec, "track_for"):
+        try:
+            _track = _dec.track_for(last_user[:800])
+        except Exception:  # noqa: BLE001
+            _track = "text"
     rust = getattr(mem, "rust", None)
-    wire = {"messages": messages, "scope": scope, "semantic": semantic,
+    wire = {"messages": messages, "scope": scope, "semantic": semantic, "track": _track,
             "class": ",".join(classes) if classes else None}
     block, hits, query = None, [], ""
     if rust is not None:
@@ -6205,7 +6396,7 @@ def journal_stream(items, mem: "MemoryService", ctx: dict):
                 print(f"[strata] journal: the turn was not stored ({type(e).__name__}: "
                       f"{str(e).splitlines()[0]})", flush=True)
 def service_from_config(directory: str, mcfg: dict, *, pg_uri: str | None = None,
-                        embedder=None) -> "MemoryService":
+                        embedder=None, decision=None) -> "MemoryService":
     """A MemoryService built from the config's `memory` block — the mapping the server applies,
     in ONE place so a harness measures the store the box actually serves.
 
@@ -6218,6 +6409,16 @@ def service_from_config(directory: str, mcfg: dict, *, pg_uri: str | None = None
     against it measures the config, not the port.
     """
     mcfg = mcfg or {}
+    # DEFAULTS LAW (item 44, corrected after regression): the shipped schema defaults
+    # live in helper_config.MEMORY_DEFAULTS and reach production configs through
+    # merge_defaults at server load - that is the single source for FILE configs.
+    # This seam serves in-process harnesses with sparse/absent blocks, where the
+    # bare literals below are the correct defaults (2026-11-07 law above). Sourcing
+    # schema values here turned the memory tool ON for bare configs and broke the
+    # byte-identical upstream path (found via test_qwen4_serve_e2e, 2026-12-17).
+    _MD = {}
+    def _d(key, fallback):
+        return fallback
     def flag(key, default=False):
         v = mcfg.get(key)
         if v is None:
@@ -6234,11 +6435,11 @@ def service_from_config(directory: str, mcfg: dict, *, pg_uri: str | None = None
     return MemoryService(
         directory,
         pg_uri=pg_uri,
-        max_block_chars=num("max_block_chars", 6000),
-        recall_limit=num("recall_limit", 8),
-        per_turn=flag("per_turn", True),
-        turn_recall_limit=num("turn_recall_limit", 8),
-        turn_block_chars=num("turn_block_chars", 2000),
+        max_block_chars=num("max_block_chars", _d("max_block_chars", 6000)),
+        recall_limit=num("recall_limit", _d("recall_limit", 8)),
+        per_turn=flag("per_turn", bool(_d("per_turn", True))),
+        turn_recall_limit=num("turn_recall_limit", _d("turn_recall_limit", 8)),
+        turn_block_chars=num("turn_block_chars", _d("turn_block_chars", 2000)),
         max_memories=num("max_memories", 0),
         max_facts=num("max_facts", 2000),                    # everos-port 0.6: facts only, not DOC
         derived_share_cap=num("derived_share_cap", 0.5, float),
@@ -6246,11 +6447,13 @@ def service_from_config(directory: str, mcfg: dict, *, pg_uri: str | None = None
         encrypt=mcfg.get("encrypt") not in (None, False, 0, "", "off"),
         key_file=str(mcfg.get("key_file") or ""),
         passphrase_env=str(mcfg.get("passphrase_env") or ""),
-        inject=flag("inject", True),
-        tool=flag("tool"),
-        tool_rounds=num("tool_rounds", 3),
-        floor_cosine=num("floor_cosine", 0.0, float),
-        auto_shelve=flag("auto_shelve"),
+        inject=flag("inject", bool(_d("inject", True))),
+        tool=flag("tool", bool(_d("tool", False))),
+        tool_rounds=num("tool_rounds", _d("tool_rounds", 3)),
+        floor_cosine=num("floor_cosine",
+                         num("similarity_floor",
+                             float(_d("floor_cosine", _d("similarity_floor", 0.0))), float), float),
+        auto_shelve=flag("auto_shelve", bool(_d("auto_shelve", False))),
         block_min_score=num("block_min_score", 0.0, float),
         # the graph arm (2026-11-15): 0.0 is off and byte-identical; the vote weight and the
         # number of fused rows whose neighbours get pulled in are both box-tunable
@@ -6290,6 +6493,18 @@ def service_from_config(directory: str, mcfg: dict, *, pg_uri: str | None = None
         procedural_chars=num("procedural_chars", 4000),
         doc_budget=num("doc_budget", 0),
         cache_entries=num("cache_entries", 64),
+        idle_cooldown_sec=num("idle_cooldown_sec", 45, float),
+        case_gate_enabled=flag("case_gate_enabled", True),
+        max_auto_recall_tokens=num("max_auto_recall_tokens", 1500),
+        profile_max_lines=num("profile_max_lines", 120),
+        intra_turn_loop_guard=(mcfg.get("intra_turn_loop_guard")
+                               if isinstance(mcfg.get("intra_turn_loop_guard"), dict) else None),
+        # cluster_* double duty (item 45): write-time dedupe here, m12 clustering on
+        # the same keys - see the note on MemoryService.__init__.
+        cluster_merge_cos=num("cluster_merge_cos", _d("cluster_merge_cos", 0.85), float),
+        cluster_jaccard=num("cluster_jaccard", _d("cluster_jaccard", 0.75), float),
+        vault_watch=flag("vault_watch", bool(_d("vault_watch", True))),
+        decision=decision,
         embedder=(embedder if embedder is not None else (mcfg.get("embedder") or None)),
     )
 

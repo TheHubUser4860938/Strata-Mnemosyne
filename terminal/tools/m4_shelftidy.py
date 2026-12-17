@@ -105,7 +105,7 @@ def main() -> int:
     ap.add_argument("--preview", action="store_true",
                     help="print the queue and what each rule claims, and stop: no model call, "
                          "no writes. The taxonomy review's read (item 10, 2026-11-24).")
-    ap.add_argument("--url", default="http://127.0.0.1:8005/v1/chat/completions")
+    ap.add_argument("--url", default="http://127.0.0.1:8006/v1/chat/completions")
     ap.add_argument("--out", default="")
     a = ap.parse_args()
     if not (a.tops or a.roll):

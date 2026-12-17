@@ -49,7 +49,7 @@ def tool_counters(url: str):
 def main() -> int:
     ap = argparse.ArgumentParser(prog="livebox_browse_pilot")
     ap.add_argument("--fixture", default=str(ROOT / "spikes/lme/LIVEBOX_PILOT_2026-10-24.jsonl"))
-    ap.add_argument("--url", default="http://127.0.0.1:8005")
+    ap.add_argument("--url", default="http://127.0.0.1:8006")
     ap.add_argument("--scope", default="default")
     ap.add_argument("--arms", default="served,browsed")
     ap.add_argument("--out", default=str(BENCH / f"livebox_pilot_{datetime.date.today()}.jsonl"))

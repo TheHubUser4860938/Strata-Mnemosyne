@@ -40,41 +40,57 @@ from serve.memory import attach  # noqa: E402
 # model cannot back its claim with a verbatim transcript quote.
 ALLOWED_KINDS = ("test", "command_exit_0", "user_confirmed")
 # Hard cap on transcript chars fed to the model; long episodes get truncated
-# rather than blowing the context window.
+# rather than blowing the context window. The cap keeps HEAD + TAIL (outcomes live
+# at the end of an episode - a head-only cut fed the model the asking and hid the
+# result, so verified outcomes in long episodes could never be quoted back).
 TRANSCRIPT_CAP = 12000
+PAGE_SIZE = 1000          # load_turns pagination batch (the old LIMIT 5000 silently dropped the newest turns)
 # Fixed quality/confidence for tool-filed proposals; server-side promotion is the
 # real gate, so we do not try to score here.
 QUALITY = 0.7
 CONFIDENCE = 0.7
 
 
-def load_turns(conn, days=14, limit=5000):
+def load_turns(conn, days=14, limit=0):
     """Pull recent journal turns, ordered so grouping is a single pass.
 
     ORDER BY scope, created_at, id is the contract group_turns relies on: a new
     group starts whenever scope changes or the gap exceeds gap_min. Dicts are
     returned as-is (created_at stays a datetime).
+
+    limit <= 0 means ALL turns in the window, paged by OFFSET in PAGE_SIZE batches.
+    The old single `LIMIT 5000` cut the NEWEST turns silently (the ordering is
+    oldest-first per scope, so the cap ate the recent episodes - exactly the ones
+    carrying fresh outcomes). A positive limit is still honored as an explicit cap.
     """
-    cur = conn.execute(
-        "SELECT id,scope,user_text,assistant_text,created_at FROM turns "
-        "WHERE created_at >= now() - (%s * interval '1 day') "
-        "ORDER BY scope, created_at, id LIMIT %s",
-        (days, limit),
-    )
-    rows = cur.fetchall()
     out = []
-    for r in rows:
-        if isinstance(r, dict):
-            out.append(dict(r))
-        else:
-            # Tuple rows (psycopg default): map positionally to the SELECT order.
-            out.append({
-                "id": r[0],
-                "scope": r[1],
-                "user_text": r[2],
-                "assistant_text": r[3],
-                "created_at": r[4],
-            })
+    offset = 0
+    while True:
+        want = PAGE_SIZE if not limit or limit <= 0 else min(PAGE_SIZE, limit - len(out))
+        if want <= 0:
+            break
+        cur = conn.execute(
+            "SELECT id,scope,user_text,assistant_text,created_at FROM turns "
+            "WHERE created_at >= now() - (%s * interval '1 day') "
+            "ORDER BY scope, created_at, id LIMIT %s OFFSET %s",
+            (days, want, offset),
+        )
+        rows = cur.fetchall()
+        for r in rows:
+            if isinstance(r, dict):
+                out.append(dict(r))
+            else:
+                # Tuple rows (psycopg default): map positionally to the SELECT order.
+                out.append({
+                    "id": r[0],
+                    "scope": r[1],
+                    "user_text": r[2],
+                    "assistant_text": r[3],
+                    "created_at": r[4],
+                })
+        offset += len(rows)
+        if len(rows) < want:
+            break
     return out
 
 
@@ -149,7 +165,14 @@ def build_prompt(group):
     )
     t = transcript(group)
     if len(t) > TRANSCRIPT_CAP:
-        t = t[:TRANSCRIPT_CAP]
+        # Head + tail, not head only: the outcome evidence sits at the END of an
+        # episode, and parse_case verifies the quote against the full transcript -
+        # a head-only cap made long episodes unverifiable by construction.
+        head_n = TRANSCRIPT_CAP // 2
+        tail_n = TRANSCRIPT_CAP - head_n
+        t = (t[:head_n]
+             + f"\n\n[...truncated {len(t) - TRANSCRIPT_CAP} chars from the middle...]\n\n"
+             + t[-tail_n:])
     ids = ", ".join(str(i) for i in group["turn_ids"])
     return f"{header}\n\nSCOPE: {group['scope']}\nTURN IDS: {ids}\n\n{t}"
 
@@ -278,7 +301,16 @@ def propose_all(url, items, post_fn=None, today=None):
                 "evidence": parsed["evidence"],
                 "provenance": {"tool": "m18_cases", "date": today},
             },
-            "evidence": {"turn_ids": group["turn_ids"]},
+            # episodes/filings name the filing unit explicitly: m14's rule (a) counts
+            # distinct EPISODES, not the turn_ids of this one episode. turn_ids stays
+            # for covered-turn idempotence (covered_turn_ids) and the server dedupe.
+            # NOTE: server dedupe (serve/memory_proposals.propose) today accumulates
+            # turn_ids but overwrites other evidence keys, so a second filing's
+            # episodes list replaces this one - m14 then holds (safe) until the server
+            # accumulates episodes/filings like it accumulates turn_ids.
+            "evidence": {"turn_ids": group["turn_ids"],
+                         "episodes": [list(group["turn_ids"])],
+                         "filings": 1},
             "confidence": CONFIDENCE,
         }
         post(body)
@@ -320,6 +352,9 @@ def main(argv=None):
     ap.add_argument("--url", default=os.environ.get("STRATA_URL", "http://127.0.0.1:8006"),
                     help="FULL server URL incl. port (default: $STRATA_URL or http://127.0.0.1:8006)")
     ap.add_argument("--days", type=int, default=14)
+    ap.add_argument("--turn-limit", type=int, default=0,
+                    help="max journal turns to load in the window (0 = all, paged; "
+                         "the old hard 5000 silently dropped the newest turns)")
     ap.add_argument("--gap-min", type=int, default=30)
     ap.add_argument("--limit-groups", type=int, default=20)
     ap.add_argument("--apply", action="store_true", help="file proposals (default: dry-run)")
@@ -334,7 +369,7 @@ def main(argv=None):
     # should not hold the store open across model calls.
     conn = attach(args.dir)
     try:
-        turns = load_turns(conn, days=args.days)
+        turns = load_turns(conn, days=args.days, limit=args.turn_limit)
     finally:
         conn.close()
     groups = group_turns(turns, gap_min=args.gap_min)

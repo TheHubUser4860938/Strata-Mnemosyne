@@ -22,12 +22,14 @@
 # Remove: crontab -l | grep -v sweep_cron.sh | crontab -
 set -u
 cd "$(dirname "$0")/.."
-URL=${STRATA_URL:-http://127.0.0.1:8005}
+# ONE store, ONE port (item 28+29): :8006 is the live server since 2026-12-15, and every
+# step is handed $STORE_DIR/$URL explicitly (STRATA_STORE/STRATA_URL exported for the
+# children that read env defaults) - the tools' own frozen-snapshot defaults never apply.
+URL=${STRATA_URL:-http://127.0.0.1:8006}
+export STRATA_URL="$URL"
 PENDING_MAX=${PENDING_MAX:-5}
-# The store 8005 and 8006 share (terminal profile memory.dir since 2026-12-15): the tools'
-# --db default is the frozen ~/Strata-data/memory-eval snapshot, which trips the guard's
-# row-count check against the live server and skips every write tick.
-STORE_DIR=${STRATA_STORE_DIR:-/tank/store/memory-eval}
+STORE_DIR=${STRATA_STORE:-${STRATA_STORE_DIR:-/tank/store/memory-eval}}
+export STRATA_STORE="$STORE_DIR"
 
 nums=$(curl -sf --max-time 5 "$URL/memory" 2>/dev/null | python3 -c \
   'import json,sys; s=json.load(sys.stdin)["stats"]; print(int(bool(s.get("pressure"))), s["turns_pending"])' 2>/dev/null) \

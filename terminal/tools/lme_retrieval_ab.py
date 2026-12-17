@@ -18,7 +18,7 @@ Two ways to run it, because the second one needs no server at all:
 
   # against a live server, arms split by the per-request reranker mute (one process, one store)
   python3 tools/lme_retrieval_ab.py --data longmemeval_oracle.json --map <shared.map> \
-      [--url http://127.0.0.1:8005] [--recall-k 10] [--wide-k 0] [--limit N] [--types ...]
+      [--url http://127.0.0.1:8006] [--recall-k 10] [--wide-k 0] [--limit N] [--types ...]
 
   # against a COPY of any store, sealed or not, in-process: no boot, no engine, nothing on the port
   python3 tools/lme_retrieval_ab.py --data ... --map ... --offline Strata-data/memory-venue
@@ -134,8 +134,8 @@ def open_copy(dir_path: Path, model: str, threads: int, embed: bool, dedup: bool
     from serve.memory import MemoryService                        # late: the HTTP arm needs neither
     kw = {}
     if embed:
-        from serve.embedder import Embedder
-        kw["embedder"] = Embedder(model, threads=threads)
+        from serve.embedder import create as _create_emb
+        kw["embedder"] = _create_emb(model, threads=threads)
     if route:
         kw["route_shelves"] = True      # gives the instance the production _route() - see RoutedService
         if route_demote:
@@ -223,14 +223,14 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--data", default=str(LME_DATA))
     ap.add_argument("--map", dest="map_path", required=True, help="the gold sidecar the ingest wrote")
-    ap.add_argument("--url", default="http://127.0.0.1:8005")
+    ap.add_argument("--url", default="http://127.0.0.1:8006")
     ap.add_argument("--offline", default="", help="run against a COPY of this store dir, in-process")
     ap.add_argument("--work", default="", help="keep the embedded copy here and reuse it next pass "
                                                "(saves re-embedding ~11k rows on every analysis run)")
     ap.add_argument("--dump", default="", help="write one JSONL line per question per arm: the hit "
                                                "list plus its metrics, so a per-type regression can be "
                                                "read question by question instead of re-running")
-    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
+    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/embeddinggemma-2"))
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--recall-k", type=int, default=10, help="slots to score (the accuracy run's k)")
     ap.add_argument("--wide-k", type=int, default=0, help="optional second pass at the block budget")

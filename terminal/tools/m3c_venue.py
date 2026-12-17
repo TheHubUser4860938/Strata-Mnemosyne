@@ -90,7 +90,7 @@ def ask(url: str, model: str, prompt: str, muted: bool) -> dict:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="M3c cartridge venue protocol")
-    ap.add_argument("--url", default="http://127.0.0.1:8005")
+    ap.add_argument("--url", default="http://127.0.0.1:8006")
     ap.add_argument("--model", default="m")
     ap.add_argument("--ask", required=True, help="gold question about a standing fact")
     ap.add_argument("--gold", required=True, help="substring a correct answer must contain")

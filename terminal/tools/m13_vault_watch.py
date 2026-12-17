@@ -19,8 +19,11 @@ from serve import memory_proposals as MP
 from serve.memory import MemoryService, store_dbname
 
 VAULT_CLASSES = ("USR", "MEM", "TECH", "DEC", "OPS", "HW", "POL", "BIO", "AI",
-                 "STR", "EVAL", "REL", "HUM", "SOC", "FIC", "DOC")
+                 "STR", "EVAL", "REL", "HUM", "SOC", "FIC", "DOC", "WILD")
 READONLY_KINDS = ("case", "skill", "page")
+# Exporter-generated files m10 now lists in the manifest (Home.md + the two .base
+# ledgers): owned, but never importable content - a watcher must not error on them.
+GENERATED_FILES = ("Home.md", "facts.base", "chain.base")
 SECTIONS_CUT = ("Connections", "Concepts", "Code", "Related by meaning", "Earlier states")
 
 MANIFEST_NAME = ".strata-vault.json"
@@ -147,8 +150,11 @@ def _row(svc, rid):
 
 
 def _propose(svc, payload, evidence, scope="user", confidence=0.6) -> dict:
-    return MP.propose(svc.conn, "fact", scope, payload, evidence,
-                      confidence=confidence, note="vault watcher")
+    # Under svc.lock, like every other store touch in this file: MP.propose writes and
+    # commits on the shared connection, and the server's own callers hold the lock.
+    with svc.lock:
+        return MP.propose(svc.conn, "fact", scope, payload, evidence,
+                          confidence=confidence, note="vault watcher")
 
 
 def _leading_id(name: str):
@@ -157,6 +163,9 @@ def _leading_id(name: str):
 
 
 def _handle_owned(out, rel, p, svc, apply, res):
+    if rel in GENERATED_FILES or rel.endswith(".base"):
+        res["read_only"] += 1
+        return
     if p is None:
         # DELETED path: manifest owns it, disk no longer has it.
         rid = _leading_id(Path(rel).name)
@@ -271,6 +280,10 @@ def _handle_inbox(out, rel, p, svc, apply, res):
     if apply:
         svc.remember(note, scope=meta.get("scope") or "default", source="vault",
                      provenance={"vault_file": rel}, klass=shelf or None, guard=False)
+        # CONSUME the inbox file (item 36): an imported drop must not re-import on
+        # every run forever. Only on apply, only after remember() succeeded - a
+        # dry run (or a failed import, which raised above) leaves the file in place.
+        p.unlink()
     res["imported"] += 1
 
 
@@ -289,7 +302,7 @@ def watch(out, svc, *, apply=True) -> dict:
         try:
             if rel in owned:
                 _handle_owned(out, rel, p, svc, apply, res)
-            elif Path(rel).parent.as_posix() == "inbox":
+            elif rel.startswith("inbox/"):
                 _handle_inbox(out, rel, p, svc, apply, res)
             else:
                 res["skipped_human"] += 1
@@ -306,6 +319,25 @@ def main(argv=None) -> int:
     ap.add_argument("--once", action="store_true", help="accepted no-op for timer compatibility")
     a = ap.parse_args(argv)
     uri = f"postgresql://postgres@/{store_dbname(a.dir)}?host={os.path.join(a.dir, 'pgdata')}&port=5432"
+    # honour memory.vault_watch from the newest run config (the lane's off-gate, item 48a)
+    _vw = True
+    try:
+        import glob as _glob
+        for _p in sorted(_glob.glob(os.path.expanduser("~/.local/share/strata/*.json")) +
+                         _glob.glob("terminal/strata-*.json"), key=lambda x: os.path.getmtime(x), reverse=True):
+            try:
+                _cfg = json.loads(Path(_p).read_text(encoding="utf-8-sig"))
+            except Exception:
+                continue
+            _m = _cfg.get("memory") if isinstance(_cfg, dict) else None
+            if isinstance(_m, dict) and "vault_watch" in _m:
+                _vw = bool(_m["vault_watch"])
+                break
+    except Exception:
+        pass
+    if not _vw:
+        print(json.dumps({"skipped": "memory.vault_watch is false in the run config"}))
+        return 0
     svc = MemoryService(a.dir, pg_uri=uri)
     try:
         result = watch(Path(a.out), svc, apply=a.apply)

@@ -57,7 +57,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--db", default=str(data_dir(ROOT) / "memory-eval"),
                     help="store directory (the scan attaches; the remint rides the API - m2 law)")
-    ap.add_argument("--url", default="http://127.0.0.1:8005")
+    ap.add_argument("--url", default="http://127.0.0.1:8006")
     ap.add_argument("--apply", action="store_true", help="scan and remint (default: report only)")
     ap.add_argument("--quiet", action="store_true", help="print only when a cart moved")
     a = ap.parse_args(argv)

@@ -46,7 +46,7 @@ from curate_loop import clerk_class                                  # noqa: E40
 from lme_harness import ANSWER_MAX_TOKENS, REASONING_EFFORT           # noqa: E402
 from memtest_paths import path as memtest_path                          # noqa: E402
 
-URL = os.environ.get("STRATA_URL", "http://127.0.0.1:8005")
+URL = os.environ.get("STRATA_URL", "http://127.0.0.1:8006")
 
 
 def post(op_body, timeout=180):

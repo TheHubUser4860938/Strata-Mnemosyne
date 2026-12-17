@@ -102,7 +102,7 @@ def ask(url, q, block, style):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--data", default=str(LME_DATA))
-    ap.add_argument("--url", default="http://127.0.0.1:8005")
+    ap.add_argument("--url", default="http://127.0.0.1:8006")
     ap.add_argument("--out", default=lme_path("position-probe.jsonl"))
     ap.add_argument("--questions", type=int, default=60)
     ap.add_argument("--repeats", type=int, default=3)

@@ -31,21 +31,29 @@
 # centroids are that model's space.  A store that mixes stamps clusters across both.
 set -u
 cd "$(dirname "$0")/.."
-URL=${STRATA_URL:-http://127.0.0.1:8005}
+# ONE store, ONE port, ONE embedder for every step (item 28+29): the steps' own defaults
+# split across the frozen ~/Strata-data snapshot, :8005, and bge-small - every step below
+# is handed $STORE_DIR / $URL / $EMBEDDER explicitly so the split cannot recur.
+URL=${STRATA_URL:-http://127.0.0.1:8006}
+export STRATA_URL="$URL"
 LOG=${TIDY_LOG:-tools/state/tidy.log}
 PY=.venv/bin/python
 [ -x "$PY" ] || PY=python3      # the venv carries psycopg; the system interpreter does not
+STORE_DIR=${STRATA_STORE:-${STRATA_STORE_DIR:-/tank/store/memory-eval}}
+export STRATA_STORE="$STORE_DIR"
+EMBEDDER_DEFAULT=$("$PY" -c 'from pathlib import Path; from strata_control.datafolder import data_dir; print(data_dir(Path.cwd()) / "embeddings" / "embeddinggemma-2")' 2>/dev/null)
+[ -n "$EMBEDDER_DEFAULT" ] || EMBEDDER_DEFAULT="$HOME/Strata-data/embeddings/embeddinggemma-2"
+EMBEDDER=${STRATA_EMBEDDER:-$EMBEDDER_DEFAULT}
 
 # Guard: no server, no clerk.  Skip the week quietly; the timer ticks on.
 curl -sf --max-time 10 "$URL/memory" >/dev/null 2>&1 || {
     echo "$(date '+%F %T') tidy skipped: server down at $URL"; exit 0; }
 
-echo "===== $(date '+%F %T') tidy start"
-STORE_DIR=${STRATA_STORE_DIR:-/tank/store/memory-eval}
+echo "===== $(date '+%F %T') tidy start (store $STORE_DIR, url $URL, embedder $EMBEDDER)"
 flock -n -E 9 tools/state/tidy.lock bash -c "
-  $PY tools/m4_shelves.py --min 5 &&
-  $PY tools/m4_reshelve.py --class WILD --apply &&
-  $PY tools/m4_shelftidy.py --tops --roll --apply &&
+  $PY tools/m4_shelves.py --dir '$STORE_DIR' --url '$URL' --model '$EMBEDDER' --min 5 &&
+  $PY tools/m4_reshelve.py --dir '$STORE_DIR' --url '$URL/v1/chat/completions' --class WILD --apply &&
+  $PY tools/m4_shelftidy.py --dir '$STORE_DIR' --url '$URL/v1/chat/completions' --tops --roll --apply &&
   $PY tools/m4_invalid_tidy.py --dir '$STORE_DIR' --apply --days 30
 " >> "$LOG" 2>&1
 rc=$?

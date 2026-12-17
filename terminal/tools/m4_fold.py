@@ -69,6 +69,42 @@ def get(url, qs):
         return json.load(r)
 
 
+def _apply_fold(url, keep, others, merged, post_fn=None):
+    """One group's writes: op=correct (composite + supersede keep), then invalidate every
+    other member pointing at the composite. Returns (ok, folded_ids, held_ids, err).
+
+    Abort-on-first-failure (item 8): the caller must not count a group as folded unless
+    EVERY member confirmed. A pinned member answers HTTP 200 {"invalidated": false,
+    "pinned": true} - that is a HELD row, never a fold. Invalidations that already landed
+    before the failure stay landed (there is no server transaction to roll back), so the
+    caller reports them in `folded_ids` while still refusing to count the group whole.
+    Transport/HTTP errors raise and are the caller's to catch per group.
+    """
+    post_fn = post_fn or post
+    res = post_fn(url, {"op": "correct", "id": keep["id"], "text": merged,
+                        "class": keep["class"], "scope": keep["scope"],
+                        "provenance": {"folded": [f["id"] for f in others]},
+                        "why": f"folded {len(others) + 1} rows"})
+    new_id = ((res or {}).get("result") or res or {}).get("id") if isinstance(res, dict) else None
+    if not new_id:
+        raise RuntimeError(f"op=correct returned no id: {str(res)[:160]}")
+    folded, held = [], []
+    for f in others:
+        r = post_fn(url, {"op": "invalidate", "id": f["id"], "by": new_id})
+        if isinstance(r, dict) and r.get("invalidated"):
+            folded.append(f["id"])
+        elif isinstance(r, dict) and r.get("pinned"):
+            held.append(f["id"])
+            return (False, folded, held,
+                    f"pinned member #{f['id']} held (composite #{new_id} landed; "
+                    f"group NOT counted as folded)")
+        else:
+            return (False, folded, held,
+                    f"invalidate #{f['id']} not confirmed ({str(r)[:120]}); "
+                    f"group NOT counted as folded")
+    return True, folded, held, ""
+
+
 def unpack(blob):
     """`embeddings.vec` is packed little-endian float32 — 3,072 of them."""
     if not blob:
@@ -119,8 +155,8 @@ def cluster(rows, min_cos):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--dir", default=os.environ.get("STRATA_STORE", "/home/eugene/Strata-data/memory-eval"))
-    ap.add_argument("--url", default=os.environ.get("STRATA_URL", "http://127.0.0.1:8005"))
+    ap.add_argument("--dir", default=os.environ.get("STRATA_STORE", "/tank/store/memory-eval"))
+    ap.add_argument("--url", default=os.environ.get("STRATA_URL") or "http://127.0.0.1:8006")
     ap.add_argument("--shelf", default="", help="fold one shelf family (prefix match), e.g. USR")
     ap.add_argument("--min-cos", type=float, default=0.82)
     ap.add_argument("--session-days", type=int, default=0,
@@ -146,12 +182,28 @@ def main():
             (a.session_days,)).fetchall()
         conn.close()
         print(f"session facts older than {a.session_days} days: {len(stale)}")
+        retired = held = failed = 0
         for rid, text, created in stale[:max(1, a.limit)]:
             print(f"  #{rid} {str(created)[:10]} · {(text or '')[:90]}")
             if not a.dry_run:
-                post(a.url, {"op": "invalidate", "id": rid})
-        if not a.dry_run and len(stale) > a.limit:
-            print(f"  … and {len(stale) - a.limit} more")
+                try:
+                    r = post(a.url, {"op": "invalidate", "id": rid})
+                except Exception as e:                              # noqa: BLE001 - one row must not kill the pass
+                    failed += 1
+                    print(f"    ! invalidate #{rid} failed: {type(e).__name__}: {e}")
+                    continue
+                if isinstance(r, dict) and r.get("invalidated"):
+                    retired += 1
+                elif isinstance(r, dict) and r.get("pinned"):
+                    held += 1
+                    print(f"    ! #{rid} is pinned - held, not retired")
+                else:
+                    failed += 1
+                    print(f"    ! invalidate #{rid} not confirmed: {str(r)[:120]}")
+        if not a.dry_run:
+            print(f"session retire: {retired} retired, {held} held (pinned), {failed} failed")
+            if len(stale) > a.limit:
+                print(f"  … and {len(stale) - a.limit} more")
         return
 
     conn = attach(a.dir)
@@ -175,7 +227,7 @@ def main():
     if not groups:
         print("no groups at this threshold")
         return
-    total, composites = 0, 0
+    total, composites, failed_groups = 0, 0, 0
     for grp in groups:
         members = [facts[i] for i in grp]   # cluster returns positions in `facts`
         members.sort(key=lambda f: f["id"])
@@ -189,23 +241,29 @@ def main():
         if a.dry_run:
             continue
         prompt = MERGE_PROMPT % "\n".join(f"- {f['text']}" for f in members)
-        merged = ask(a.url, prompt).strip()
-        if not merged:
-            print("   (empty answer, group left alone)")
+        try:
+            merged = ask(a.url, prompt).strip()
+            if not merged:
+                print("   (empty answer, group left alone)")
+                continue
+            # op=correct writes a NEW row and points the old one at it, so the chain and the
+            # provenance ride the mechanism the store already has. The merged row names its parts.
+            ok, folded_ids, held_ids, err = _apply_fold(a.url, keep, others, merged)
+        except Exception as e:                                      # noqa: BLE001 - abort THIS group, keep the pass alive
+            failed_groups += 1
+            print(f"   ! group aborted ({type(e).__name__}: {e}); NOT counted as folded, "
+                  "members left as they stand - re-run re-clusters what is still active")
             continue
-        # op=correct writes a NEW row and points the old one at it, so the chain and the
-        # provenance ride the mechanism the store already has. The merged row names its parts.
-        res = post(a.url, {"op": "correct", "id": keep["id"], "text": merged,
-                           "class": keep["class"], "scope": keep["scope"],
-                           "provenance": {"folded": [f["id"] for f in others]},
-                           "why": f"folded {len(members)} rows"})
-        new_id = (res.get("result") or res).get("id")
-        for f in others:
-            post(a.url, {"op": "invalidate", "id": f["id"], "by": new_id})
-        print(f"   → #{new_id} {merged[:120]}")
-        total += len(others)
+        if not ok:
+            failed_groups += 1
+            print(f"   ! {err}; already folded {folded_ids}, held {held_ids} - "
+                  "group NOT counted as folded")
+            continue
+        print(f"   → folded {[f['id'] for f in others]}: {merged[:120]}")
+        total += len(folded_ids)
         composites += 1
     print(f"\nfolded {total} rows into {composites} composites"
+          + (f", {failed_groups} group(s) failed/aborted (not counted)" if failed_groups else "")
           + (" (dry run, nothing written)" if a.dry_run else ""))
 
 

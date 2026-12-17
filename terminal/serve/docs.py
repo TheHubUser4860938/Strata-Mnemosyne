@@ -32,6 +32,7 @@ import codecs
 import hashlib
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -521,6 +522,7 @@ class Docs:
                 self.svc.conn.commit()
         return {"files": n_files, "chunks": n_chunks, "skipped": n_skip,
                 "unchanged": n_unchanged, "removed": removed,
+                "prune_skipped_empty": not seen,
                 "seconds": round(time.time() - t0, 3), "scope": scope, "class": klass,
                 "corpus": corpus, "root": str(root)}
 
@@ -607,7 +609,16 @@ class Docs:
         Rows whose file is not in this pass's `seen` set are retired even without a ledger row:
         a pass killed between its chunk writes and its ledger upsert leaves rows the ledger
         never learned (the 2026-10-31 founding pass left 66 for one Hume volume), and a
-        ledger-only prune cannot see them. Returns the number of ledger files retired."""
+        ledger-only prune cannot see them. Returns the number of ledger files retired.
+
+        EMPTY `seen` SKIPS THE PRUNE (item 7): an empty walk means the folder vanished,
+        was unmounted, or held no indexable files this pass - and `<> all(%s)` over an
+        empty set is true for EVERY row, so pruning would wipe the whole corpus off one
+        bad folder path. Warn and retire nothing; a human empties a corpus via remove()."""
+        if not seen:
+            print(f"[docs] WARNING: index walk of corpus {corpus!r} found no files - "
+                  "SKIPPING prune (corpus rows kept); check the folder path", file=sys.stderr)
+            return 0
         with self.svc.lock:
             stale = [r[0] for r in self.svc.conn.execute(
                 "select path from docs where corpus=%s", (corpus,)).fetchall()

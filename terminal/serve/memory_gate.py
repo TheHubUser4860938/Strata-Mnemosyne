@@ -188,6 +188,48 @@ def quote_in(quote: str, user_text: str) -> bool:
     return len(q) >= 8 and q in _norm_span(user_text)
 
 
+# ATTRIBUTION GROUNDING (the journal's write-gate finding, 2026-12-16: the model invented the
+# user name "Dustin" in a stated write recalled from the store). A user-stated fact may carry a
+# name only when the user actually said it in this conversation. Capitalised tokens are name
+# candidates; sentence-initial common words, template verbs and role nouns are not. Grounding is
+# a casefolded substring check - "Dustin" grounds when the user wrote "dustin" in any turn - and
+# a possessive/hyphenated token grounds on its base word. An empty user_text means there is
+# nothing to ground against (the store itself may be the source) and yields nothing.
+_NAME_STOP = frozenset("""
+a an and are as at be because before being between but by can cannot could did do does
+done during either for from had has have having her here him his how however if in into is
+it its might may more most must neither no nor not of on only or our ours out over perhaps
+probably she should since so some still such than that the their them then there therefore
+these they this those thus to until up us use used using very was we were what when where
+whether which while who whom why will with would yet your yours
+decided noted stated confirmed reported mentioned described prefers prefer likes want wants
+needs need works work lives live uses named called known born
+today yesterday tomorrow
+user users assistant agent model store system server conversation session fact
+rule law preference decision project file repo branch commit test tests suite code
+""".split())
+
+
+def ungrounded_names(text: str, user_text: str) -> list:
+    """Capitalised tokens in a user-stated fact the user never wrote in this conversation
+    (casefolded substring, possessive/hyphenated tokens checked on their base word)."""
+    said = str(user_text or "")
+    if not said.strip():
+        return []
+    said_fold = said.casefold()
+    out, seen = [], set()
+    for tok in re.findall(r"[A-Za-z][A-Za-z0-9'’-]*", text or ""):
+        if len(tok) < 3 or tok.casefold() in _NAME_STOP or not tok[0].isupper():
+            continue
+        base = re.split(r"['’-]", tok)[0]
+        if tok.casefold() in said_fold or (len(base) >= 3 and base.casefold() in said_fold):
+            continue
+        if tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+    return out
+
+
 def fingerprint(text: str) -> str:
     """The do-not-record identity of a fact: sha256 of the normalized text (same identity
     norm_text uses), so a rephrase differing only in case/punctuation hits the same veto."""

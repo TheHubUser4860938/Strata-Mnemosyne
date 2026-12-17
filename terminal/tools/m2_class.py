@@ -11,7 +11,7 @@ filtered recall; it can never change what an unfiltered conversation sees.
                      the 50-group merge audit set as law: eyeball before you shelve.
   --apply            post {"op": "classify", "id": ..., "class": ...} for each proposed row.
 
-Usage:  python3 tools/m2_class.py [--apply] [--url http://127.0.0.1:8005]
+Usage:  python3 tools/m2_class.py [--apply] [--url http://127.0.0.1:8006]
 
 The store list is capped at 500 per GET (the dev budget keeps the store well under that; a
 full page warns rather than silently truncating). Corrections inherit their shelf at op=correct
@@ -39,7 +39,7 @@ def http(url, payload=None, timeout=30):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--url", default="http://127.0.0.1:8005")
+    ap.add_argument("--url", default="http://127.0.0.1:8006")
     ap.add_argument("--apply", action="store_true", help="post the shelves (default: dry-run)")
     a = ap.parse_args()
 

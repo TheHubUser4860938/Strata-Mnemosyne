@@ -61,9 +61,9 @@ def main() -> int:
     # query keyed on "no vector" alone, so a store embedded by bge and switched to embeddinggemma-2
     # at the same width printed "unembedded active rows: 0" while the cosine arm excluded every row.
     stamp = conn.execute("select value from meta where key='embedder_model'").fetchone()
-    model = a.model or str(data_dir(ROOT) / "embeddings" / (stamp[0] if stamp else "bge-small-en-v1.5"))
+    model = a.model or str(data_dir(ROOT) / "embeddings" / (stamp[0] if stamp else "embeddinggemma-2"))
     print(f"embedder: {Path(model).name} (store stamp: {stamp[0] if stamp else 'none'})")
-    emb = create(model, threads=a.threads)     # create(), not Embedder(): the model's
+    emb = create(model, threads=a.threads)     # create(), not _create_emb(): the model's
     # recipe is a class law (serve/embedder.py OUT) - the bge class against the gemma
     # files embeds with the wrong prefix and the wrong pooling, silently.
     name = getattr(emb, "model_name", Path(model).name)

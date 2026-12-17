@@ -57,7 +57,7 @@ def main() -> int:
                     help="the A/B tool's --work dir (holds the embedded 'hyb' and 'lex' copies)")
     ap.add_argument("--data", default=str(LME_DATA))
     ap.add_argument("--map", dest="mpath", default=lme_path("lme_oracle_full.jsonl.map"))
-    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
+    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/embeddinggemma-2"))
     ap.add_argument("--budgets", default="96:24000,192:48000",
                     help="note-cap:char-cap pairs to compare, comma separated")
     ap.add_argument("--arms", choices=("both", "hybrid", "lexical"), default="both")
@@ -96,7 +96,7 @@ def main() -> int:
         if not (d / "pgdata").exists() and not (d / "memory.db.enc").exists():
             print(f"no store copy at {d} - run tools/lme_retrieval_ab.py --offline --work {work} first")
             return 2
-        kw = {"embedder": __import__("serve.embedder", fromlist=["Embedder"]).Embedder(a.model, threads=4)} \
+        kw = {"embedder": __import__("serve.embedder", fromlist=["create"]).create(a.model, threads=4)} \
             if embed else {}
         services[lab] = MemoryService(str(d), recall_limit=192, max_block_chars=48000, encrypt=True,
                                       key_file=str(d / "memory.key"), **kw)

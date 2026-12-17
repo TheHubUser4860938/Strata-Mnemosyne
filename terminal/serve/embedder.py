@@ -47,7 +47,16 @@ import numpy as np
 from pathlib import Path
 
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
+CODE_QUERY_PREFIX = "task: code search | query: "
 DIMS = 384
+
+
+def clamp_threads(threads) -> int:
+    try:
+        from serve import cpu_coordinator as _coord
+        return _coord.clamp_threads(threads)
+    except Exception:  # noqa: BLE001 - script-mode import fallback
+        return max(1, min(int(threads or 4), 4))
 
 
 def _sha256(path: Path) -> str:
@@ -74,7 +83,9 @@ def _verify_pinned(model_dir: Path) -> None:
                 "a swapped model silently changes every ranking in the store")
 
 
-class Embedder:
+class _EmbedderBase:
+    """Shared ONNX embedder machinery. Phase 7 deleted the bge model class; the
+    only concrete embedder is EmbeddingGemma2 below (create() never builds this)."""
     """Load bge-small ONNX from model_dir and embed text on CPU. threads caps the ORT
     intra-op parallelism so curation backfills never starve the engine's host work.
 
@@ -106,7 +117,11 @@ class Embedder:
         import onnxruntime as ort                  # lazy: opt-in feature, not a base import
         from tokenizers import Tokenizer           # ditto
         so = ort.SessionOptions()
-        so.intra_op_num_threads = max(1, int(threads))
+        _want = int(threads or 4)
+        so.intra_op_num_threads = clamp_threads(_want)
+        if so.intra_op_num_threads < _want:
+            print(f"[strata] embedder: intra-op threads clamped {_want} -> "
+                  f"{so.intra_op_num_threads} (Phase 7 CPU cap <= 4)", flush=True)
         so.inter_op_num_threads = 1
         self.sess = ort.InferenceSession(str(d / fname), so,
                                          providers=["CPUExecutionProvider"])
@@ -137,7 +152,14 @@ class Embedder:
             # this graph, so text-only mode loads exactly what it uses.
             if feat in self.input_names:
                 feed[feat] = np.zeros((0, 512), np.float32)
-        out = self.sess.run([self.OUT], feed)[0]
+        try:
+            from serve import cpu_coordinator as _coord
+            _slot = _coord.onnx_slot(foreground=True, timeout=float("inf"))  # embed must never fail on contention
+        except Exception:  # noqa: BLE001
+            import contextlib as _cl
+            _slot = _cl.nullcontext()
+        with _slot:
+            out = self.sess.run([self.OUT], feed)[0]
         if self.OUT == "last_hidden_state":        # (n, seq, dims) -> masked mean
             m = mask[..., None].astype(np.float32)
             out = (out * m).sum(1) / np.clip(m.sum(1), 1e-9, None)
@@ -146,6 +168,11 @@ class Embedder:
 
     def embed_query(self, query: str) -> np.ndarray:
         return self._encode([self.QUERY_PREFIX + (query or "")])[0]
+
+    def embed_code_query(self, query: str) -> np.ndarray:
+        """The pre-recall gate's code track (Phase 7): same graph, code prefix."""
+        prefix = getattr(self, "CODE_QUERY_PREFIX", CODE_QUERY_PREFIX)
+        return self._encode([prefix + (query or "")])[0]
 
     def embed_docs(self, texts: list[str]) -> np.ndarray:
         """Documents embed under the model's document recipe (bge: unprefixed). Chunked to
@@ -156,7 +183,7 @@ class Embedder:
                           for chunk in _chunks(texts, 64)])
 
 
-class EmbeddingGemma2(Embedder):
+class EmbeddingGemma2(_EmbedderBase):
     """google/embeddinggemma-2, text-only mode, community q8 ONNX (worst-case cosine to
     fp32 0.9997 per the repo's own precision table). 768-d native - and stored at FULL
     dimension on purpose (owner's call, 2026-10-24): an MRL vector stored at 768 can be
@@ -170,6 +197,7 @@ class EmbeddingGemma2(Embedder):
     MAX_SEQ = 8192
     OUT = "sentence_embedding"
     QUERY_PREFIX = "task: search result | query: "
+    CODE_QUERY_PREFIX = "task: code search | query: "
     DOC_PREFIX = "title: none | text: "
     PAD_TOKEN, PAD_ID = "<pad>", 0
 
@@ -190,17 +218,22 @@ def resolve_class(name: str) -> type:
     if "embeddinggemma" in n:
         return EmbeddingGemma2
     if "bge" in n:
-        return Embedder
-    raise ValueError(f"unknown embedder name {name!r}: known names contain 'bge' or "
-                     f"'embeddinggemma'")
+        raise ValueError("bge embedders were removed in Phase 7: set the embedder name to "
+                         "'embeddinggemma-2' and run `python -m serve.reembed` to rebuild vectors")
+    raise ValueError(f"unknown embedder name {name!r}: known names contain 'embeddinggemma'")
 
 
 def create(model_dir: str | Path, threads: int = 4, name: str | None = None,
-           max_seq: int | None = None, file: str | None = None) -> Embedder:
-    """Build the embedder a config names; no name means the directory's own name decides
-    (the bge default discovery in server.py writes dirs named after their model)."""
+           max_seq: int | None = None, file: str | None = None,
+           quantization: str | None = None) -> _EmbedderBase:
+    """Build the embedder a config names; no name means the directory's own name decides."""
+    if str(quantization or "").strip().lower() == "fp16":
+        raise ValueError("embedder quantization 'fp16' is refused by name: the shipped "
+                         "embeddinggemma-2 ONNX export is int8 (use 'int8' or 'fp32')")
     cls = resolve_class(name or Path(model_dir).name)
-    return cls(model_dir, threads=threads, max_seq=max_seq, file=file)
+    obj = cls(model_dir, threads=clamp_threads(threads), max_seq=max_seq, file=file)
+    obj.quantization = str(quantization or "int8").strip().lower()
+    return obj
 
 
 def _chunks(xs, n):

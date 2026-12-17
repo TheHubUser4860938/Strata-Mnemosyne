@@ -36,7 +36,7 @@ from strata_control.datafolder import data_dir                    # noqa: E402  
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 from serve.memory import MemoryService, STOP, norm_text            # noqa: E402
-from serve.embedder import Embedder                                # noqa: E402
+from serve.embedder import create as _create_emb                                # noqa: E402
 from lme_harness import load_map, recall_metrics                   # noqa: E402
 from memtest_paths import LME_DATA, lme_path                    # noqa: E402
 
@@ -88,7 +88,7 @@ def main() -> int:
     import _storeclone
     _storeclone.clone_store(src, work)    # R5b: honest dump/restore; the old file loop copied
                                           # legacy sqlite files (or nothing) on a PG store
-    emb = Embedder(str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"), threads=4)
+    emb = _create_emb(str(data_dir(ROOT) / "embeddings/embeddinggemma-2"), threads=4)
     sealed = False                        # a Postgres-native clone is born readable at rest
     svc = MemoryService(str(work), recall_limit=a.wide, max_block_chars=24000, embedder=emb,
                         encrypt=sealed, key_file=str(work / "memory.key"))

@@ -3066,3 +3066,58 @@ Four knobs the box carries for the reboot: `graph_weight 0.8`, `graph_sim_k 8`,
 `evidence_chars 160` / `evidence_budget 600`, `fusion interleave`, `payload_style compact`,
 `stale_demote 0.15`. Each is measured with its n in `PLAN-2026-11-24.md`; each falls back to
 today's bytes at its default.
+
+## Phase 7: the decision model (2026-12-17)
+
+Strata now carries a second CPU helper beside the embedder: **Arc53/arc-decide-0.4b-v0.3**,
+a 0.4B decision model exported to ONNX (int8, 511 MB of weights, pinned revision
+`c804955b`, SHA-256 checked at download). It answers typed questions about a short state —
+`noul` (a calibrated P(yes)), `choice` (with per-option `fits`), and `score` — in well
+under a second for guard-sized states, on CPU only. No GPU memory is touched.
+(measured on this box, 2026-12-17: one `/v1/systemone` ask with two questions over a
+one-line state took 317 ms of CPU time; injection scored 0.88 on an attack string vs
+0.04 on a benign sentence, `supported` 0.99 vs 0.01 on matching/mismatching claims)
+
+**Configuration** (`strata-<model>.json`, written by setup from one shared schema in
+`strata_control/helper_config.py`):
+
+- `memory` gains `idle_cooldown_sec`, `case_gate_enabled`, `max_auto_recall_tokens`,
+  `profile_max_lines`, `cluster_merge_cos` / `cluster_jaccard`, and an opt-in
+  `intra_turn_loop_guard` (off by default).
+- `embedder` is now a **top-level block** (the legacy nested `memory.embedder` merges
+  under it). `embeddinggemma-2` is the only embedder setup downloads and the only name
+  resolution accepts; a config still naming bge degrades loudly to lexical recall with a
+  banner pointing at `python -m serve.reembed`. Threads clamp to ≤ 4, inter-op is always 1.
+- `decision_model.enabled` is `"auto"` at setup (on for x86_64 Linux/Windows with the
+  weights downloaded and ≥ 2 GB RAM; off on Apple Silicon and low RAM) and a bool after
+  that. An old config with no `decision_model` block is untouched at load. `fp16` embedder
+  quantization is refused by name.
+
+**One CPU coordinator** (`serve/cpu_coordinator.py`) serializes the two ONNX sessions:
+foreground asks take the slot at once, background asks wait until the server has been idle
+for `idle_cooldown_sec`. The decision model's own client (vendored from upstream, MIT,
+`serve/arc_decide.py` + `serve/arc_decide_onnx.py`) is local-checkpoint only — it never
+fetches from the Hub at runtime.
+
+**Where it is wired**
+
+- `POST /v1/systemone` `{state, questions}` → `{answers, model, cpu_ms}`; 503
+  `decision_model_disabled` when off or missing. A 5-level score question answers 400:
+  this checkpoint's `score:5` head has no tokens. State and status also appear in
+  `/health` and `/v1/status`.
+- The pre-recall gate: `needs_retrieval < pre_recall_threshold` (default 0.3, measured
+  on LongMemEval oracle questions vs trivial turns 2026-12-17: trivial ≤ 0.20, oracle
+  only 2% below 0.3 but 29% below the plan's-theoretical 0.5) skips the recall block
+  (the turn still journals). Token-count mirrors never pay a decision ask.
+- `memory_remember` refuses text scoring `injection ≥ 0.9`.
+- The idle sweep (`tools/curate_loop.py`, via `/v1/systemone` with
+  `X-Strata-Background: 1`): `memory_worthy` screens episodes before extraction,
+  `supported` drops ungrounded facts, an injection guard blocks proposes, and a
+  both-ways `supported` prefilter decides duplicate pairs before the LLM law judge.
+  With the endpoint off (503) the sweep behaves exactly as before.
+- Tool-output injection warnings and the inter-turn retry-loop hint are opt-in
+  (`scan_tool_outputs`, `inter_turn_loop_detector`); the hint composes the canonical
+  `goal_status` + `tool_succeeded` questions and lands on the last message only.
+
+Every feature fails open: disabled, missing weights, or any error returns `None` and
+chat and memory run exactly as before Phase 7.

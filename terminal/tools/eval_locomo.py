@@ -13,6 +13,7 @@ for _p in (str(ROOT), str(ROOT / "tools")):
         sys.path.insert(0, _p)
 
 import argparse
+import datetime
 import json
 
 import bench_adapters as A
@@ -20,6 +21,7 @@ import lme_harness as H
 from memtest_paths import path as memtest_path
 from serve.embedder import create as embedder_create
 from serve.memory import MemoryService
+from strata_control.datafolder import data_dir
 
 # Metric keys aggregated over rows; abstention rows yield None from
 # recall_metrics and must be skipped (same convention as the harness).
@@ -108,11 +110,22 @@ def evaluate(mem, questions, k=10) -> dict:
             "by_category": by_category, "rows": rows}
 
 
+def _report_path(out: Path, now=None) -> Path:
+    """Never overwrite a previous report (item 41): the requested path is used only when
+    free; otherwise a timestamped sibling (name.YYYYMMDD-HHMMSS.json) carries this run."""
+    if not out.exists():
+        return out
+    stamp = (now or datetime.datetime.now()).strftime("%Y%m%d-%H%M%S")
+    return out.with_name(f"{out.stem}.{stamp}{out.suffix}")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--data", default=str(memtest_path("locomo", "data", "locomo10.json")))
     ap.add_argument("--store", default=str(memtest_path("locomo", "venue-store")))
-    ap.add_argument("--model", default="/home/eugene/Strata-data/embeddings/embeddinggemma-2")
+    # Embedder resolved like eval_procedural (item 41): data_dir()/embeddings/embeddinggemma-2,
+    # never a hardcoded home path - an install whose data folder moved still resolves.
+    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings" / "embeddinggemma-2"))
     ap.add_argument("--limit", type=int, default=20, help="first N questions overall")
     ap.add_argument("--sample-ids", default="", help="comma-separated sample_ids to convert from raw json")
     ap.add_argument("--out", default=str(memtest_path("locomo", "retrieval_report.json")))
@@ -140,9 +153,10 @@ def main(argv=None) -> int:
     finally:
         mem.close()
 
-    out = Path(a.out)
+    out = _report_path(Path(a.out))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2))
+    print(f"report -> {out}")
     # Console gets the summary only; full rows live in the report file.
     print(json.dumps({"questions": report["questions"],
                       "overall": report["overall"],

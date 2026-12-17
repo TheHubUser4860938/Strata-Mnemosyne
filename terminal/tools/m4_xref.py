@@ -50,7 +50,7 @@ from strata_control.datafolder import data_dir                    # noqa: E402  
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 from serve.memory import MemoryService, STOP, norm_text          # noqa: E402
-from serve.embedder import Embedder                              # noqa: E402
+from serve.embedder import create as _create_emb                              # noqa: E402
 from m4_shelf_nav import vote                                    # noqa: E402  the same router law
 
 
@@ -69,7 +69,7 @@ def subjects_of(rows, tab, max_sub=6):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dir", default=str(data_dir(ROOT) / "memory-eval"))
-    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
+    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/embeddinggemma-2"))
     ap.add_argument("--probes", type=int, default=20, help="probes per shelf, plus the wild bucket")
     ap.add_argument("--min-rows", type=int, default=40)
     ap.add_argument("--df-max", type=int, default=20, help="a subject is a token this rare or rarer")
@@ -86,7 +86,7 @@ def main() -> int:
                                           # live; the old plaintext check aborted on PG, and the
                                           # db+wal+shm loop copied files that no longer exist
     m = MemoryService(str(work), recall_limit=a.notes, max_block_chars=a.chars,
-                      embedder=Embedder(str(ROOT / a.model if not Path(a.model).is_absolute() else a.model),
+                      embedder=_create_emb(str(ROOT / a.model if not Path(a.model).is_absolute() else a.model),
                                         threads=4))
     rows = m.conn.execute("select id, text, coalesce(nullif(class,''),'(wild)') from memories"
                           " where invalid_at is null order by id").fetchall()

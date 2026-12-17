@@ -96,6 +96,17 @@ EDITABLE = [
     ("memory.graph_sim_k", ("section", "memory", "int>=0"),
      "The graph arm's similarity layer: each seed also votes for its k nearest rows by embedding, "
      "no LLM. 0 turns it off. Restarts with the model"),
+    ("decision_model.enabled", ("section", "decision_model", ("enum", ["auto", "on", "off"])),
+     "Phase 7 decision model (arc-decide, CPU): auto (on where weights/platform/RAM allow), on or off. "
+     "Restarts with the model"),
+    ("decision_model.injection_threshold", ("section", "decision_model", "num>=0"),
+     "Injection score at/above which text is refused (default 0.9)"),
+    ("decision_model.pre_recall_gate", ("section", "decision_model", "bool"),
+     "Skip the recall block when the turn needs no retrieval"),
+    ("decision_model.claim_grounding", ("section", "decision_model", "bool"),
+     "Drop swept facts the decision model says are unsupported"),
+    ("decision_model.scan_tool_outputs", ("section", "decision_model", "bool"),
+     "Warn on tool output that scores as injection (off by default)"),
 ]
 SPEC = {k: kind for k, kind, _ in EDITABLE}
 
@@ -123,9 +134,28 @@ def view(cfg: dict, path: str | Path) -> dict:
     out = []
     for key, kind, help_ in EDITABLE:
         k = kind[0] if isinstance(kind, tuple) else kind
-        out.append({"key": key, "value": value_of(cfg, key), "help": help_,
-                    "kind": "number" if k in ("sampling", "arg", "int>=0", "num>=0") else k,
-                    **({"choices": kind[1]} if k == "enum" else {})})
+        value = value_of(cfg, key)
+        fk = "number" if k in ("sampling", "arg", "int>=0", "num>=0") else k
+        extra = {"choices": kind[1]} if k == "enum" else {}
+        if k == "section" and isinstance(kind[2], tuple) and kind[2][0] == "enum":
+            # e.g. decision_model.enabled: the Settings select is an enum
+            # (auto/on/off) while the file keeps explicit true/false verbatim;
+            # only the displayed value maps onto the choices.
+            fk = "enum"
+            extra = {"choices": list(kind[2][1])}
+            if value is True:
+                value = "on"
+            elif value is False:
+                value = "off"
+            elif isinstance(value, str) and value.strip().lower() in ("true", "on"):
+                value = "on"
+            elif isinstance(value, str) and value.strip().lower() in ("false", "off"):
+                value = "off"
+        elif k == "section" and kind[2] == "bool":
+            fk = "bool"
+        elif k == "section" and kind[2] in ("int>=0", "int>=1", "num>=0"):
+            fk = "number"
+        out.append({"key": key, "value": value, "help": help_, "kind": fk, **extra})
     return {"file": Path(path).name, "keys": out,
             "note": "Saved to the run config; used from the next start of the model."}
 
@@ -172,11 +202,31 @@ def check(key: str, v, cfg: dict):
         # ("section", "memory", "int>=0"): a key that lives INSIDE a config block (the memory
         # system's knobs) checked by the same rules the flat keys use (added 2026-11-07 so
         # /settings can offer block_doc_cap and recall_limit without a bespoke validator).
-        return check(key, v, cfg) if kind[2] == "section" else {
+        inner = kind[2]
+        if isinstance(inner, tuple) and inner[0] == "enum":
+            # decision_model.enabled (auto/on/off): the Settings select sends
+            # strings, the file keeps explicit true/false verbatim, and
+            # "auto" is stored as the string "auto".
+            if isinstance(v, bool):
+                return v
+            if isinstance(v, str):
+                s = v.strip().lower()
+                if s == "auto" and "auto" in inner[1]:
+                    return "auto"
+                if s in ("on", "true", "1", "yes"):
+                    return True
+                if s in ("off", "false", "0", "no"):
+                    return False
+            raise ValueError(f"{key}: expected one of auto, on, off, not {v!r}")
+        if inner == "bool":
+            if not isinstance(v, bool):
+                raise ValueError(f"{key}: expected true or false, not {v!r}")
+            return v
+        return {
             "int>=0": lambda: _number(key, v, whole=True),
             "int>=1": lambda: _number(key, v, whole=True, lo=1),
             "num>=0": lambda: _number(key, v),
-        }[kind[2]]()
+        }[inner]()
     rule = kind[1]                                     # a sampling key: the server's own rules
     if rule == "num>=0":
         return float(_number(key, v))

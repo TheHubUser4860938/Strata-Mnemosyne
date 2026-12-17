@@ -56,6 +56,7 @@ class ProbeLib:
             # the matrix that runs setup paid one download, and the net policy counted it.  The bytes are in no
             # golden (the store runs lexical without them), so the simulated machine says they are already there.
             "fetch_embedder": lambda root, data=None: True,
+            "fetch_decision_model": lambda root, data=None, enabled=True: True,
         }
 
     def __getattr__(self, name):

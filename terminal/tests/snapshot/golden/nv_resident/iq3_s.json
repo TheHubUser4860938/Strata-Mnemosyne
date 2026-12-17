@@ -91,17 +91,16 @@
       "attach_mode": "anchor",
       "facts": false,
       "files": [
-       "terminal/persona/agent.md",
-       "terminal/persona/skill.md",
-       "terminal/persona/user.md",
-       "terminal/persona/always.md",
-       "terminal/persona/owner-voice.md"
+       "persona/agent.md",
+       "persona/skill.md",
+       "persona/user.md",
+       "persona/always.md",
+       "persona/owner-voice.md"
       ],
       "minted": true
      },
      "inject": false,
      "block_position": "head",
-     "memory": true,
      "block_cover_terms": 3,
      "cover_weight": 0.15,
      "proof_weight": 0.15,
@@ -126,10 +125,42 @@
      "evidence_budget": 600,
      "stale_demote": 0.15,
      "fusion": "interleave",
-     "payload_style": "compact"
+     "payload_style": "compact",
+     "procedural": true
     },
     "slot_save_path": "<ROOT>/data/sessions",
     "slot_retain": 6,
+    "embedder": {
+     "model_id": "embeddinggemma-2",
+     "name": "embeddinggemma-2",
+     "quantization": "int8",
+     "mrl_dim": 768,
+     "max_seq": 8192,
+     "intra_op_num_threads": 4,
+     "inter_op_num_threads": 1,
+     "dir": "/home/eugene/Strata-data/embeddings/embeddinggemma-2"
+    },
+    "decision_model": {
+     "enabled": true,
+     "model_id": "Arc53/arc-decide-0.4b-v0.3",
+     "onnx_file": "onnx/model.onnx",
+     "questions_file": "questions.json",
+     "low_memory": true,
+     "intra_op_num_threads": 4,
+     "inter_op_num_threads": 1,
+     "max_foreground_tokens": 512,
+     "injection_threshold": 0.9,
+     "pre_recall_threshold": 0.3,
+     "pre_recall_gate": true,
+     "ome_noise_filter": true,
+     "claim_grounding": true,
+     "dedup_prefilter": true,
+     "inter_turn_loop_detector": true,
+     "systemone_endpoint": true,
+     "scan_tool_outputs": false,
+     "background_idle_only": true,
+     "dir": "/home/eugene/Strata-data/decisions/arc-decide-0.4b-v0.3"
+    },
     "vision": {
      "exe": "<ROOT>/engine/strata-vision",
      "mmproj": "<ROOT>/data/models/mmproj-Qwen3.8-Flash-Next-BF16.gguf",

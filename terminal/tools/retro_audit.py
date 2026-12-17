@@ -106,7 +106,7 @@ def _stratify(pool: list, n: int, seed: int = 20261018) -> list:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--url", default=os.environ.get("STRATA_URL", "http://127.0.0.1:8005"))
+    ap.add_argument("--url", default=os.environ.get("STRATA_URL", "http://127.0.0.1:8006"))
     ap.add_argument("--limit", type=int, default=5000)
     ap.add_argument("--json", default="", help="write flagged rows as jsonl here (local, review)")
     ap.add_argument("--sample", type=int, default=0,

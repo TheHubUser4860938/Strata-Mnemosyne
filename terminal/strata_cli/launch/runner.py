@@ -652,7 +652,11 @@ WEB_SETTINGS_KEYS = ("reasoning_budget_tokens", "fit_max_tokens", "anthropic_thi
                      # "section" kind in serve/runconfig.py, so they ride nested under "memory", and a launch
                      # that dropped them would silently reset the store's recall budget on the next start.
                      "reason_modes", "reason_mode", "memory.recall_limit", "memory.block_doc_cap",
-                     "memory.graph_weight", "memory.graph_seeds", "memory.graph_sim_k")
+                     "memory.graph_weight", "memory.graph_seeds", "memory.graph_sim_k",
+                     # Phase 7: the decision-model keys the Settings view writes (section kind, nested)
+                     "decision_model.enabled", "decision_model.injection_threshold",
+                     "decision_model.pre_recall_gate", "decision_model.claim_grounding",
+                     "decision_model.scan_tool_outputs")
 WEB_SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p")     # the editable keys of the "sampling" block
 #: The thinking level of requests that name none (Qwen4's `effort`, the plain `thinking` switch of Qwen4 and Ling, the generic `reasoning_effort`). Kept apart from WEB_SETTINGS_KEYS
 #: because the Settings view does not edit them; they are carried the same way, but only when this launch names no level of its own (--effort / --thinking win), so a bare
@@ -745,6 +749,10 @@ def _has_setting(cfg: dict, key: str) -> bool:
 def _setting_of(cfg: dict, key: str):
     if key.startswith("sampling."):
         return (cfg.get("sampling") or {}).get(key.split(".", 1)[1]) if isinstance(cfg.get("sampling"), dict) else None
+    if "." in key:   # Phase 7: section keys (memory.*, decision_model.*) ride nested
+        section, sub = key.split(".", 1)
+        sec = cfg.get(section)
+        return sec.get(sub) if isinstance(sec, dict) else None
     return cfg.get(key)
 
 
@@ -759,6 +767,11 @@ def apply_user_defaults(cfg: dict, base: dict, defaults: dict) -> dict:
             merged = dict(cfg["sampling"]) if isinstance(cfg.get("sampling"), dict) else {}
             merged[key.split(".", 1)[1]] = value
             cfg["sampling"] = merged
+        elif "." in key:   # section default (memory.*, decision_model.*): nested, never flat
+            _sec, _sub = key.split(".", 1)
+            _merged = dict(cfg[_sec]) if isinstance(cfg.get(_sec), dict) else {}
+            _merged[_sub] = value
+            cfg[_sec] = _merged
         elif key == "lazy_load" and value and cfg.get("vision"):
             continue                                         # lazy loading is text-only
         else:
@@ -798,6 +811,14 @@ def carry_settings(cfg: dict, prev: dict | None, effort_asked: bool = False, bas
         return key in from_defaults and _setting_of(prev, key) == from_defaults[key]
 
     for key in WEB_SETTINGS_KEYS:
+        if "." in key:   # section key: read/write nested, never flat (Phase 7)
+            section, sub = key.split(".", 1)
+            sec = prev.get(section)
+            if not isinstance(sec, dict) or sub not in sec or untouched_default(key):
+                continue
+            out_sec = cfg.get(section) if isinstance(cfg.get(section), dict) else {}
+            cfg[section] = {**out_sec, sub: sec[sub]}
+            continue
         if key not in prev or untouched_default(key):
             continue
         if key == "lazy_load" and prev[key] and cfg.get("vision"):

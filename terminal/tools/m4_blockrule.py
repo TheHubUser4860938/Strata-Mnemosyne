@@ -81,7 +81,7 @@ def main() -> int:
     ap.add_argument("--store", default=lme_path("ground-new-replay"))
     ap.add_argument("--data", default=str(LME_DATA))
     ap.add_argument("--map", dest="map_path", default=str(ROOT / "spikes/lme/oracle-20261013-full.map"))
-    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
+    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/embeddinggemma-2"))
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--floors", default="0,0.010,0.011,0.012,0.0125,0.013,0.0135,0.014,0.0145,0.015,0.0164")
     ap.add_argument("--shapes", default="96:24000,8:2000", help="k:budget pairs - the head block and the per-turn block")
@@ -95,8 +95,8 @@ def main() -> int:
     # side effect is hits bumps on a store that exists only to be probed. --work stays accepted
     # so old runbook lines run unchanged; it simply does nothing now.
     from serve.memory import MemoryService
-    from serve.embedder import Embedder
-    svc = MemoryService(a.store, embedder=Embedder(a.model, a.threads))
+    from serve.embedder import create as _create_emb
+    svc = MemoryService(a.store, embedder=_create_emb(a.model, a.threads))
     svc.search("warm", limit=1)
 
     maps = H.load_map(a.map_path)

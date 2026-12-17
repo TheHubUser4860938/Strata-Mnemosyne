@@ -37,7 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np                                                # noqa: E402
-from serve.embedder import Embedder                               # noqa: E402
+from serve.embedder import create as _create_emb                               # noqa: E402
 from serve.memory import attach, norm_text, STOP                  # noqa: E402
 import urllib.request as U                                        # noqa: E402
 import json                                                       # noqa: E402
@@ -120,7 +120,7 @@ def shared_terms(texts, df: Counter, bar: int):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dir", default=str(data_dir(ROOT) / "memory-eval"))
-    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/bge-small-en-v1.5"))
+    ap.add_argument("--model", default=str(data_dir(ROOT) / "embeddings/embeddinggemma-2"))
     ap.add_argument("--bar", type=float, default=0.62, help="cosine to join a cluster")
     ap.add_argument("--min", type=int, default=5, help="smallest cluster worth proposing")
     ap.add_argument("--all", action="store_true", help="cluster every active row, not only wild")
@@ -132,7 +132,7 @@ def main() -> int:
                          "and six exemplar ids are not it")
     ap.add_argument("--apply", default=None, help="class to post with --ids instead of proposing")
     ap.add_argument("--ids", default="", help="comma-separated row ids for --apply")
-    ap.add_argument("--url", default="http://127.0.0.1:8005")
+    ap.add_argument("--url", default="http://127.0.0.1:8006")
     a = ap.parse_args()
 
     if not (Path(a.dir) / "pgdata").exists():
@@ -158,7 +158,7 @@ def main() -> int:
         return 0
 
     want = "wild" if (a.klass == "wild" or (a.klass is None and not a.all)) else a.klass
-    emb = Embedder(a.model, threads=4)
+    emb = _create_emb(a.model, threads=4)
     items = rows_with_vectors(conn, emb, want)
     if not items:
         print("no rows matched")

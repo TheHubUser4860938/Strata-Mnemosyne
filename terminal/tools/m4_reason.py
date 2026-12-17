@@ -37,7 +37,7 @@ from __future__ import annotations
 import argparse, http.client, json, re, subprocess, sys, time, urllib.request
 from pathlib import Path
 
-HOST = "http://127.0.0.1:8005"
+HOST = "http://127.0.0.1:8006"
 
 # ---------------------------------------------------------------- checkers (deterministic, by design)
 

@@ -140,6 +140,21 @@ class MergePendingAndPropose(unittest.TestCase):
         self.assertEqual(results[-1].get("skipped"), "mixed-scope sources",
                          "the mixed-scope skill update was skipped, not filed")
 
+    def test_merged_pending_sends_union_in_evidence(self):
+        # item 33 client side: server dedupe never updates the payload, so the merged
+        # union must ride evidence.memory_ids + observations (m14 trusts >=2 there).
+        sent = []
+        parsed = {"profile": [], "pending": [{"text": "Works nights", "section": "Who",
+                                               "kind": "implicit_traits", "evidence_ids": [2]}],
+                  "do_not_record": [], "skill_updates": [], "dropped_sensitive": 0}
+        existing = [{"text": "Works nights", "section": "Who", "item_kind": "implicit_traits",
+                     "pending": True, "evidence_ids": [1]}]
+        R.propose_all("http://unused", parsed, {}, existing_pending=existing,
+                      post_fn=lambda b: sent.append(b) or {})
+        self.assertEqual(sent[0]["evidence"]["memory_ids"], [1, 2])
+        self.assertEqual(sent[0]["evidence"]["observations"], 2)
+        self.assertEqual(sent[0]["payload"]["evidence_ids"], [1, 2])
+
     def test_pending_with_two_observations_files_as_profile(self):
         sent = []
         parsed = {"profile": [], "pending": [{"text": "Works nights", "section": "Who",
@@ -167,6 +182,26 @@ class LoadInputs(unittest.TestCase):
             self.assertTrue(any("tabs" in t for t in texts), texts)
             self.assertFalse(any("Catholic" in t for t in texts), "sensitive fact leaked into inputs")
             self.assertEqual(len(inputs["cases"]), 1)
+        finally:
+            mem.close()
+            tmp.cleanup()
+
+    def test_sensitive_cases_never_enter_the_prompt_inputs(self):
+        # item 32: the docstring promised the gate on procedural text too; the code
+        # only filtered facts. A sensitive outcome must not reach CASES either.
+        tmp = tempfile.TemporaryDirectory()
+        mem = MemoryService(tmp.name)
+        try:
+            mem.remember_case(scope="fw", task_intent="Fix the pool",
+                              outcome="pool works", evidence={"kind": "test", "ref": "pool tests pass"})
+            mem.remember_case(scope="fw", task_intent="Arrange the parish rota",
+                              outcome="the user is a practising Catholic and confirmed the rota",
+                              evidence={"kind": "user_confirmed", "ref": "user confirmed the rota"})
+            inputs = R.load_inputs(mem.conn)
+            case_texts = [c["outcome"] for c in inputs["cases"]]
+            self.assertTrue(any("pool works" in t for t in case_texts), case_texts)
+            self.assertFalse(any("Catholic" in t for t in case_texts),
+                             "sensitive case leaked into inputs")
         finally:
             mem.close()
             tmp.cleanup()

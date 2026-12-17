@@ -97,7 +97,7 @@ def main(argv=None) -> int:
                         procedural=True, recall_limit=8)
     failures = []
     try:
-        existing = mem.stats()["procedural"]["verified_cases"]
+        existing = (mem.stats().get("procedural") or {}).get("verified_cases", 0)
         if existing and not a.reuse:
             print(f"store {a.dir} already seeded ({existing} verified cases) - pass --reuse")
             return 2
@@ -124,7 +124,23 @@ def main(argv=None) -> int:
             return {"id": out["id"], "updated": out.get("updated"),
                     "cluster_key": out.get("cluster_key")}
 
-        result = D.distill_group(a.url, group, apply=True, post_fn=post_in_process)
+        # Item 41: a down :8006 must be a graceful message + exit code, not a traceback
+        # (URLError/KeyError) - probe the model endpoint before the one expensive call.
+        try:
+            probe_status, _probe = D._status_get(a.url)
+        except Exception as e:                                    # noqa: BLE001
+            probe_status, _probe = 0, {"error": f"{type(e).__name__}: {e}"}
+        if probe_status != 200:
+            print(f"EVAL FAIL: model server unreachable at {a.url} (status {probe_status}: "
+                  f"{str(_probe)[:160]}) - start the server or pass --url; "
+                  "use --calibrate-only to seed/calibrate without it", file=sys.stderr)
+            return 2
+        try:
+            result = D.distill_group(a.url, group, apply=True, post_fn=post_in_process)
+        except Exception as e:                                    # noqa: BLE001
+            print(f"EVAL FAIL: distill call failed ({type(e).__name__}: {e}) - "
+                  f"is the model server up at {a.url}?", file=sys.stderr)
+            return 2
         print(f"distilled: {json.dumps(result, default=str)[:600]}")
         skill_id = result["written"]
         if not skill_id:

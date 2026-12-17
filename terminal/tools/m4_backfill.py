@@ -31,7 +31,7 @@ Two honest notes on the walk:
   * auto_classify mints its drawers in the shelves table as it decides, so a dry run leaves
     empty learned drawers behind; the apply run prunes the ones that end up holding nothing.
 
-    python3 tools/m4_backfill.py [--dir Strata-data/memory-eval] [--url http://127.0.0.1:8005]
+    python3 tools/m4_backfill.py [--dir Strata-data/memory-eval] [--url http://127.0.0.1:8006]
                                  [--apply] [--show 2] [--limit N]
                                  [--exclude "POL/*,MEM/PDFS"]
 """
@@ -62,7 +62,7 @@ def classify_via_api(url: str, rid: int, klass: str) -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dir", default=str(data_dir(ROOT) / "memory-eval"))
-    ap.add_argument("--url", default="http://127.0.0.1:8005")
+    ap.add_argument("--url", default="http://127.0.0.1:8006")
     ap.add_argument("--apply", action="store_true", help="land the proposals (default: dry run)")
     ap.add_argument("--show", type=int, default=2, help="exemplars printed per proposed drawer")
     ap.add_argument("--limit", type=int, default=0, help="first N wild rows only (smoke)")

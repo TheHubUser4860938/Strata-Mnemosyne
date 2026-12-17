@@ -174,6 +174,12 @@ LOOP_TAIL_CHARS = 2048           # chars at the end of the reasoning also checke
 LOOP_TAIL_PERIOD = 64            # a period at most this long in that tail reads as a fully repeated window
 
 
+def ngram_repeat_coverage(text):
+    """Phase 7: the repeat-coverage math, generalized to any generated text lane
+    (reasoning or content, per memory.intra_turn_loop_guard.apply_to)."""
+    return reasoning_repeat_coverage(text)
+
+
 def reasoning_repeat_coverage(text):
     """Coverage of recent words by 12-word passages seen at least three times.
 

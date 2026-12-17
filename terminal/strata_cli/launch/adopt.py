@@ -516,7 +516,11 @@ def write(path: Path, cfg: dict) -> None:
     except (FileNotFoundError, ValueError):
         old = None
     if isinstance(old, dict):
-        saved_mcp = {key: old[key] for key in ("mcp_servers", "mcpServers", "mcp") if key in old}
-        cfg = {**saved_mcp, **cfg}
+        # MCP + Phase 7 helper blocks + slot keys are the person's settings: an
+        # adopt rebuild must never silently drop them (setup's old bug, plan §1 #4).
+        keep = ("mcp_servers", "mcpServers", "mcp", "memory", "embedder", "decision_model",
+                "slot_save_path", "slot_retain", "host", "api_key")
+        saved = {key: old[key] for key in keep if key in old}
+        cfg = {**saved, **cfg}
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text(json.dumps(cfg, indent=1) + "\n", encoding="utf-8")

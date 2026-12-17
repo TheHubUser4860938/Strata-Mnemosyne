@@ -1,6 +1,8 @@
 """Quarantine table for unreviewed memory writes (Phase 0.4 of the EverOS->Strata port).
 
 Upstream: https://github.com/EverMind-AI/EverOS (Apache-2.0) @6ddd190.
+Strata-native reimplementation of the proposals/quarantine idea; no upstream file is
+vendored here, so there is no per-file path to cite.
 
 Memory writes land here as proposals before they are approved/rejected, so the
 server can quarantine unreviewed content instead of mutating the live store.
@@ -72,7 +74,7 @@ def propose(conn, kind, scope, payload, evidence=None, confidence=0.5, note=""):
         norm = normalize(text)
         rows = conn.execute(
             """
-            select id, evidence, payload->>'text' as text from proposals
+            select id, evidence, payload->>'text' as text, payload from proposals
             where status = 'proposed' and kind = %s and scope = %s
               and jsonb_exists(payload, 'text')
             """,
@@ -96,15 +98,46 @@ def propose(conn, kind, scope, payload, evidence=None, confidence=0.5, note=""):
                         merged["turn_ids"] = sorted({int(t) for t in ids})
                     except (TypeError, ValueError):
                         merged["turn_ids"] = sorted({str(t) for t in ids})
+                # Bug 33 (audit): the payload must merge too, or m12's pending union
+                # (evidence_ids / observations / episodes) never lands and the
+                # "seen >=2" rules freeze on the first filing.
+                old_pl = row[3] if len(row) > 3 and isinstance(row[3], dict) else {}
+                new_pl = {**old_pl, **payload}
+                def _union(key, srcs):
+                    out = []
+                    for s in srcs:
+                        for v in (s.get(key) or []):
+                            if v not in out:
+                                out.append(v)
+                    return out
+                ev_ids = _union("evidence_ids", (old_pl, payload))
+                if ev_ids:
+                    new_pl["evidence_ids"] = ev_ids
+                if len(ev_ids) >= 2:
+                    new_pl.pop("pending", None)
+                # episodes/filings accumulate like turn_ids (bug 3)
+                eps = []
+                for s in (old_ev, evidence):
+                    for e in (s.get("episodes") or []):
+                        if e not in eps:
+                            eps.append(e)
+                if eps:
+                    merged["episodes"] = eps
+                if isinstance(old_ev.get("filings"), int) or isinstance(evidence.get("filings"), int):
+                    merged["filings"] = int(old_ev.get("filings") or 0) + int(evidence.get("filings") or 0)
+                mids = _union("memory_ids", (old_ev, evidence))
+                if mids:
+                    merged["memory_ids"] = mids
                 conn.execute(
                     """
                     update proposals
                     set confidence = greatest(confidence, %s),
                         evidence = %s,
+                        payload = %s,
                         updated_at = now()
                     where id = %s
                     """,
-                    (confidence, Jsonb(merged), row[0]),
+                    (confidence, Jsonb(merged), Jsonb(new_pl), row[0]),
                 )
                 conn.commit()
                 return {"id": row[0], "deduped": True, "status": "proposed"}

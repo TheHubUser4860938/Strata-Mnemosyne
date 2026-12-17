@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from m15_prune_turns import prune_turns
+from m15_prune_turns import (DEFAULT_DAYS, PROPOSAL_EXPIRY_DAYS, prune_turns)
 from serve.test_memory import MemoryService
 
 
@@ -53,6 +53,25 @@ class PruneTurns(unittest.TestCase):
     def test_days_must_be_positive(self):
         with self.assertRaises(ValueError):
             prune_turns(self.conn, 0)
+
+    def test_default_horizon_outlives_proposal_expiry(self):
+        # item 38: m14 expires proposals at 30d; the turn default must sit past it.
+        self.assertGreater(DEFAULT_DAYS, PROPOSAL_EXPIRY_DAYS)
+
+    def test_turn_cited_by_live_proposal_is_spared(self):
+        cited = self._turn("cited old processed", 1, 40)
+        uncited = self._turn("uncited old processed", 1, 40)
+        from psycopg.types.json import Jsonb
+        self.conn.execute(
+            "insert into proposals(kind,scope,payload,evidence,confidence,status)"
+            " values('fact','fw',%s,%s,0.5,'proposed')",
+            (Jsonb({"text": "a cited fact"}), Jsonb({"turn_id": cited})))
+        self.conn.commit()
+        res = prune_turns(self.conn, 30, vacuum=False)
+        self.assertEqual(res["deleted"], 1, res)
+        ids = {r[0] for r in self.conn.execute("select id from turns").fetchall()}
+        self.assertIn(cited, ids)
+        self.assertNotIn(uncited, ids)
 
 
 if __name__ == "__main__":

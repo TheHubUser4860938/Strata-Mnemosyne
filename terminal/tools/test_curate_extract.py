@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import curate_loop
 from curate_loop import (parse_extract_line, extract_lines, fact_class, _state_pick, state_text,
                          EXTRACT_PROMPT, EXTRACT_PROMPT_UNDATED)
 
@@ -89,6 +90,20 @@ class ExtractHonesty(unittest.TestCase):
         c = parse_extract_line(ln, "I always reboot it myself, never you", "ok")
         self.assertTrue(c["quote_ok"])
         self.assertEqual(c["attr"], "user")
+
+    def test_a_user_stated_name_the_user_never_said_is_flagged_ungrounded(self):
+        """The Dustin leak on the sweep path: parse carries the deterministic
+        verdict (memory_gate.ungrounded_names against the TURN's user text), and
+        the extraction loop skips attr=user candidates carrying it."""
+        ln = ("FACT: Dustin prefers tabs over spaces || PROBE: what does Dustin prefer? || "
+              "GOLD: tabs || SCOPE: user || ATTR: user || QUOTE: I prefer tabs")
+        c = parse_extract_line(ln, "I prefer tabs over spaces", "noted")
+        self.assertIsNotNone(c)
+        self.assertEqual(c["ungrounded_names"], ["Dustin"])
+        grounded = parse_extract_line(
+            ln.replace("Dustin prefers", "Eugene prefers"),
+            "Eugene here - I prefer tabs over spaces", "noted")
+        self.assertEqual(grounded["ungrounded_names"], [])
 
 
 class Lanes(unittest.TestCase):
@@ -299,6 +314,52 @@ class AttrSubclass(unittest.TestCase):
     def test_non_usr_shelves_are_untouched_by_attr(self):
         self.assertEqual(fact_class("decided to ship the router", "project", "fact", "attributed"),
                          "DEC")
+
+
+class ScopeRowsPaging(unittest.TestCase):
+    """Item 31: the picker pages by the (updated_at, id) cursor its sort uses, not
+    by id< over an updated_at order (that skipped/repeated rows)."""
+
+    def test_scope_rows_pages_by_updated_at_cursor(self):
+        calls = []
+        pages = [
+            [{"id": 1, "updated_at": 300.0}, {"id": 9, "updated_at": 200.0}],
+            [{"id": 2, "updated_at": 100.0}],
+        ]
+
+        def fake_http(u, payload=None, headers=None, timeout=960):
+            calls.append(u)
+            return 200, {"memories": pages[len(calls) - 1]}
+
+        orig = curate_loop.http
+        curate_loop.http = fake_http
+        curate_loop._SCOPE_CACHE.pop(("http://x", "user"), None)
+        try:
+            rows = curate_loop._scope_rows("http://x", "user", lambda d: None,
+                                           pages=8, page=2, refresh=True)
+        finally:
+            curate_loop.http = orig
+        self.assertEqual([r["id"] for r in rows], [1, 9, 2])
+        self.assertIn("before_updated_at=200.0", calls[1])
+        self.assertIn("before_id=9", calls[1])
+        self.assertNotIn("before_id=2", calls[1])
+
+    def test_injection_threshold_comes_from_status_with_cache(self):
+        calls = []
+
+        def fake_http(u, payload=None, headers=None, timeout=960):
+            calls.append(u)
+            return 200, {"decision_model": {"injection_threshold": 0.77}}
+
+        orig = curate_loop.http
+        curate_loop.http = fake_http
+        curate_loop._INJ_TH_CACHE.pop("http://y", None)
+        try:
+            self.assertEqual(curate_loop.injection_threshold("http://y"), 0.77)
+            self.assertEqual(curate_loop.injection_threshold("http://y"), 0.77)
+        finally:
+            curate_loop.http = orig
+        self.assertEqual(len(calls), 1, "one status read per sweep, cached")
 
 
 if __name__ == "__main__":

@@ -78,7 +78,9 @@ class Watcher(unittest.TestCase):
         res = W.watch(self.out, self.mem, apply=True)
         self.assertEqual(res["corrected"], 0, res)
         self.assertGreaterEqual(res["unchanged"], 1)
-        self.assertEqual(res["read_only"], 4, res)   # CASE + profile + concept + code notes
+        # CASE + profile + concept + code + Home.md + facts.base + chain.base (item 40d:
+        # m10 now manifests its generated files; the watcher treats them read-only)
+        self.assertEqual(res["read_only"], 7, res)
         self.assertEqual(res["errors"], [], res)
 
     def test_human_edit_imports_by_supersession(self):
@@ -164,12 +166,40 @@ class Watcher(unittest.TestCase):
         res = W.watch(self.out, self.mem, apply=True)
         self.assertGreaterEqual(res["skipped_human"], 1, res)
         self.assertEqual(res["imported"], 1, res)
+        # item 36: an applied inbox import CONSUMES its file - no re-import every run
+        self.assertFalse((inbox / "new fact.md").exists())
+        self.assertEqual(W.watch(self.out, self.mem, apply=True)["imported"], 0)
         self.assertEqual(human.read_text(), "---\nid: 99999\nshelf: \"TECH\"\n---\nhuman words\n")
         with self.mem.lock:
             got = self.mem.conn.execute(
                 "select source, class from memories where text like '%inbox fact%'").fetchone()
             self.mem.conn.commit()
         self.assertEqual(got, ("vault", "TECH"))
+
+    def test_wild_shelf_inbox_imports(self):
+        # item 36: WILD was missing from VAULT_CLASSES, so wild-shelf notes (the very
+        # rows m10 exports into a WILD folder) could never import back.
+        self.assertIn("WILD", W.VAULT_CLASSES)
+        inbox = self.out / "inbox"
+        inbox.mkdir(exist_ok=True)
+        (inbox / "wild fact.md").write_text(
+            '---\nshelf: "WILD"\nscope: "fw"\n---\na wild inbox fact landed\n', encoding="utf-8")
+        res = W.watch(self.out, self.mem, apply=True)
+        self.assertEqual(res["imported"], 1, res)
+        with self.mem.lock:
+            got = self.mem.conn.execute(
+                "select class from memories where text like '%wild inbox fact%'").fetchone()
+            self.mem.conn.commit()
+        self.assertEqual(got, ("WILD",))
+
+    def test_inbox_dry_run_does_not_consume(self):
+        inbox = self.out / "inbox"
+        inbox.mkdir(exist_ok=True)
+        f = inbox / "dry fact.md"
+        f.write_text('---\nshelf: "TECH"\nscope: "fw"\n---\ndry inbox fact\n', encoding="utf-8")
+        res = W.watch(self.out, self.mem, apply=False)
+        self.assertEqual(res["imported"], 1, res)
+        self.assertTrue(f.exists(), "dry run must leave the inbox file in place")
 
 
 class DeprecatePromote(unittest.TestCase):
