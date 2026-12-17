@@ -11186,6 +11186,49 @@ def make_handler(svc: Service):
                                        confidence=req.get("confidence"),
                                        provenance=req.get("provenance"),
                                        klass=req.get("class"))       # absent -> inherits the old row's shelf
+            elif op == "case":
+                # everos-port 1.2: one worked case - a CASE row + its procedural side row in
+                # one call, validated before anything writes (task_intent+outcome required;
+                # verified derives from the evidence shape server-side, never the caller's flag).
+                r = svc.memory.remember_case(
+                    scope=str(req.get("scope") or "user"),
+                    source=str(req.get("source") or "manual"),
+                    confidence=req.get("confidence"), provenance=req.get("provenance"),
+                    task_intent=str(req.get("task_intent") or ""),
+                    outcome=str(req.get("outcome") or ""),
+                    approach=str(req.get("approach") or ""),
+                    key_insight=str(req.get("key_insight") or ""),
+                    quality=float(req.get("quality", 0.5)),
+                    maturity=float(req.get("maturity", 0.6)),
+                    verified=bool(req.get("verified")),
+                    evidence=req.get("evidence") if isinstance(req.get("evidence"), dict) else None,
+                    file_refs=req.get("file_refs") or (),
+                    git_sha=str(req.get("git_sha") or "")[:64],
+                    guard=req.get("guard", True) not in (False, "false", "off", 0))
+                if not r.get("procedural_attached", True):
+                    raise ValueError(r.get("error") or "case deduped into a non-case row")
+            elif op == "skill":
+                # everos-port 1.3: one skill, idempotent by cluster_key (explicit cluster_key,
+                # else scope+source_ids): a re-distillation updates the row via correct() and
+                # never duplicates it - renames included.
+                r = svc.memory.remember_skill(
+                    scope=str(req.get("scope") or "user"),
+                    source=str(req.get("source") or "manual"),
+                    confidence=req.get("confidence"), provenance=req.get("provenance"),
+                    name=str(req.get("name") or ""), description=str(req.get("description") or ""),
+                    trigger=str(req.get("trigger") or ""), steps=req.get("steps") or (),
+                    key_insight=str(req.get("key_insight") or ""),
+                    cluster_key=str(req.get("cluster_key") or ""),
+                    source_ids=req.get("source_ids") or (),
+                    quality=float(req.get("quality", 0.5)),
+                    maturity=float(req.get("maturity", 0.6)),
+                    verified=bool(req.get("verified")),
+                    evidence=req.get("evidence") if isinstance(req.get("evidence"), dict) else None,
+                    file_refs=req.get("file_refs") or (),
+                    git_sha=str(req.get("git_sha") or "")[:64],
+                    guard=req.get("guard", True) not in (False, "false", "off", 0))
+                if not r.get("procedural_attached", True):
+                    raise ValueError(r.get("error") or "skill deduped into a non-skill row")
             elif op == "classify":
                 # PHASE 4.5: shelve one fact (the backfill tool and the hand-review path)
                 r = {"classified": svc.memory.classify(int(req.get("id") or 0), str(req.get("class") or ""))}
@@ -11474,6 +11517,65 @@ def make_handler(svc: Service):
                         raise ValueError(f"no proposal {pid}")
                     if prop["status"] != "proposed":
                         r = {"proposal": {"id": pid, "status": prop["status"], "changed": False}}
+                    elif prop["kind"] in ("case", "skill"):
+                        # everos-port 1.2/1.3: a proposed case/skill promotes through the same
+                        # server-side validators as a direct write - the proposal is reviewed
+                        # content, not a trusted one (do-not-record, sensitive-quote, and the
+                        # case/skill field laws all still run inside remember_case/skill).
+                        payload = prop["payload"] or {}
+                        prov = dict(payload.get("provenance") or {})
+                        prov["proposal_id"] = pid
+                        attr = str(payload.get("attr") or prov.get("attribution") or "").strip().lower()
+                        quote = str(payload.get("quote") or prov.get("source_quote") or "").strip()
+                        ev = payload.get("evidence") if isinstance(payload.get("evidence"), dict) \
+                            else (prop.get("evidence") if isinstance(prop.get("evidence"), dict) else {})
+                        if prop["kind"] == "case":
+                            probe_text = memory_api.memory_procedural.case_text(
+                                str(payload.get("task_intent") or ""), str(payload.get("outcome") or ""),
+                                str(payload.get("approach") or ""), str(payload.get("key_insight") or ""))
+                            klass = "CASE"
+                        else:
+                            probe_text = str(payload.get("text") or "")
+                            klass = "SKILL"
+                        if probe_text.strip() and svc.memory.is_do_not_record(probe_text):
+                            raise ValueError("this text is on the user's do-not-record list")
+                        sens = memory_api.memory_gate.sensitive_kind(probe_text, klass)
+                        if sens and not (attr == "user" and quote and prov.get("quote_ok", True) is not False):
+                            raise ValueError(f"sensitive subject ({sens}) needs user-stated attr + a "
+                                             "verbatim quote to promote")
+                        if prop["kind"] == "case":
+                            out = svc.memory.remember_case(
+                                scope=prop["scope"], source=str(payload.get("source") or "proposal")[:40],
+                                confidence=payload.get("confidence", prop["confidence"]), provenance=prov,
+                                task_intent=str(payload.get("task_intent") or ""),
+                                outcome=str(payload.get("outcome") or ""),
+                                approach=str(payload.get("approach") or ""),
+                                key_insight=str(payload.get("key_insight") or ""),
+                                quality=float(payload.get("quality", 0.5)),
+                                maturity=float(payload.get("maturity", 0.6)),
+                                evidence=ev, file_refs=payload.get("file_refs") or (),
+                                git_sha=str(payload.get("git_sha") or "")[:64])
+                        else:
+                            out = svc.memory.remember_skill(
+                                scope=prop["scope"], source=str(payload.get("source") or "proposal")[:40],
+                                confidence=payload.get("confidence", prop["confidence"]), provenance=prov,
+                                name=str(payload.get("name") or ""),
+                                description=str(payload.get("description") or ""),
+                                trigger=str(payload.get("trigger") or ""),
+                                steps=payload.get("steps") or (),
+                                key_insight=str(payload.get("key_insight") or ""),
+                                cluster_key=str(payload.get("cluster_key") or ""),
+                                source_ids=payload.get("source_ids") or (),
+                                quality=float(payload.get("quality", 0.5)),
+                                maturity=float(payload.get("maturity", 0.6)),
+                                evidence=ev, file_refs=payload.get("file_refs") or (),
+                                git_sha=str(payload.get("git_sha") or "")[:64])
+                        if not out.get("procedural_attached", True):
+                            raise ValueError(out.get("error") or "proposal did not attach its side row")
+                        dec = memory_proposals.decide(svc.memory.conn, pid, "approved",
+                                                      note=f"promoted to memory {out.get('id')}")
+                        r = {"proposal": {**dec, "memory_id": out.get("id"),
+                                          "deduped": out.get("deduped", False)}}
                     elif prop["kind"] != "fact":
                         raise ValueError(f"proposal kind {prop['kind']!r} is not promotable yet (only fact)")
                     else:
@@ -11524,6 +11626,7 @@ def make_handler(svc: Service):
                 # and the menu moves with them, or the menu lies
                 raise ValueError('op: one of "remember", "forget", "purge", "invalidate", "correct", '
                                  '"classify", "pin", "link", "curate", "search", "turn", "turns", "cartridge", '
+                                 '"case", "skill", '
                                  '"docs", "mint", "remint", "retire", "carts", "graph", "propose", '
                                  '"proposals", "promote", "reject", "do_not_record"')
             # EVERY op answers under its own key AND under `result` (audit 2026-11-07): the docs
@@ -13683,6 +13786,12 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
               f"budget {svc.memory._fact_cap() or 'unlimited'} "
               f"(facts; max_memories {svc.memory.max_memories or 'unlimited'}, "
               f"max_facts {svc.memory.max_facts or 'unlimited'}); "
+              # everos-port 1.4: the procedural lane's state belongs in the banner like every
+              # other knob (the 2026-11-07 invisible-knob audit): off / on with its weights+limits.
+              f"procedural {'on (skills x%.2g, cases x%.2g, %d+%d slots <= %d chars)' % (
+                  1 + svc.memory.skill_weight, 1 + svc.memory.case_weight,
+                  svc.memory.procedural_limit, svc.memory.procedural_limit,
+                  svc.memory.procedural_chars) if svc.memory.procedural else 'off'}; "
               f"floor cos {svc.memory.floor_cosine or 'off'}; "
               f"auto-shelve {svc.memory.auto_shelve and 'on (sub-shelves only)' or 'off'}; "
               f"block floor {svc.memory.block_min_score or 'off (quota)'}; "

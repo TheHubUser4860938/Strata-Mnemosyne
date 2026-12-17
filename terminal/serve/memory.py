@@ -53,6 +53,7 @@ from pathlib import Path
 from serve.codegraph import CodeGraph, default_graph   # the row↔code seam (2026-11-24, the merge)
 from serve import memory_gate   # the write-policy gate for memory_remember (everos-port 0.2)
 from serve import memory_proposals   # the proposals quarantine table (everos-port 0.4)
+from serve import memory_procedural   # the CASE/SKILL side table (everos-port 1.1)
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -518,6 +519,10 @@ MEMORY_TOOL = {
                                                        "walks that drawer newest-first"},
             "since": {"type": "string", "description": "optional lower date bound: YYYY-MM-DD or epoch seconds"},
             "until": {"type": "string", "description": "optional upper date bound: YYYY-MM-DD or epoch seconds"},
+            "kind": {"type": "string", "enum": ["skill", "case", "procedural"],
+                     "description": "optional procedural lane (everos-port 1.4): skill = reusable "
+                                    "procedures only, case = worked cases only, procedural = both; "
+                                    "absent = the ordinary mixed search"},
             "limit": {"type": "integer", "description": "max facts to return, 1-20 (default 8)"},
             "offset": {"type": "integer", "description": "the walk's cursor: rows (or shelves, with"
                                                          " catalog) to skip - page 2 of a drawer is"
@@ -564,7 +569,11 @@ MEMORY_REMEMBER_TOOL = {
                     "worked case). Sensitive subjects (politics, religion, health, finance, family) "
                     "require 'quote': words copied verbatim from the user's own message - without it "
                     "the write is refused. One call = one fact, text <= "
-                    + str(memory_gate.REMEMBER_MAX_CHARS) + " characters."),
+                    + str(memory_gate.REMEMBER_MAX_CHARS) + " characters. For class CASE you may "
+                    "instead pass task_intent + outcome (+ approach, key_insight); for SKILL pass "
+                    "name + trigger + steps - the structured fields build the row server-side. "
+                    "'verification': {kind: test|command_exit_0|user_confirmed, ref: what proves "
+                    "the outcome} marks a case verified; without valid evidence it never verifies."),
     "parameters": {
         "type": "object",
         "properties": {
@@ -583,8 +592,21 @@ MEMORY_REMEMBER_TOOL = {
             "quote": {"type": "string",
                       "description": "verbatim words from the user's message; required for "
                                      "sensitive subjects"},
+            "task_intent": {"type": "string", "description": "CASE only: what was attempted"},
+            "outcome": {"type": "string", "description": "CASE only: what actually happened"},
+            "approach": {"type": "string", "description": "CASE only: how it was done"},
+            "key_insight": {"type": "string", "description": "CASE/SKILL: the reusable lesson"},
+            "name": {"type": "string", "description": "SKILL only: procedure name (slug)"},
+            "description": {"type": "string", "description": "SKILL only: one-line summary"},
+            "trigger": {"type": "string", "description": "SKILL only: WHEN to use it"},
+            "steps": {"type": "array", "items": {"type": "string"},
+                      "description": "SKILL only: the procedure steps, in order"},
+            "verification": {"type": "object",
+                             "description": "{kind: test|command_exit_0|user_confirmed, "
+                                            "ref: the passing run / exit-0 command / user turn}"},
+            "quality": {"type": "number", "description": "optional 0-1 confidence in the case/skill"},
         },
-        "required": ["text", "class"],
+        "required": ["class"],
     },
 }
 
@@ -621,6 +643,8 @@ def _payload_text(mem: "MemoryService", out: dict) -> str:
             bits.append(f"said {f['when'][:10]}")
         if f.get("pinned"):
             bits.append("pinned")
+        if f.get("kind"):
+            bits.append(f["kind"] + (" verified" if f.get("verified") else ""))
         if f.get("why"):
             bits.append(f"why: {f['why']}")
         if f.get("links"):
@@ -774,6 +798,10 @@ def tool_result(mem: "MemoryService", arguments, scope: str = "default",
     cat = args.get("catalog")
     catalog = cat is True or (isinstance(cat, str) and cat.strip().lower() in ("1", "true", "on", "yes"))
     named = [x.strip() for x in str(args.get("class") or "").split(",") if x.strip()]
+    kind = str(args.get("kind") or "").strip().lower() or None
+    if kind is not None and kind not in ("skill", "case", "procedural"):
+        return _tool_done(t0, False, json.dumps(
+            {"error": "kind must be one of: skill, case, procedural"}, ensure_ascii=False))
     code = args.get("code")
     if code:
         # THE SIXTH VERB (the merge, 2026-11-24): a file path answers "what did we decide about
@@ -828,7 +856,7 @@ def tool_result(mem: "MemoryService", arguments, scope: str = "default",
         return _tool_done(t0, True, json.dumps(out, ensure_ascii=False))
     stats: dict = {}
     hits = mem.search(q, scope=scope, limit=limit, classes=cls, since=since, until=until,
-                      semantic=semantic, stats=stats)
+                      semantic=semantic, stats=stats, kind=kind)
     said: dict[int, object] = {}
     filed: dict[int, object] = {}
     pinned: dict[int, bool] = {}
@@ -923,6 +951,17 @@ def tool_result(mem: "MemoryService", arguments, scope: str = "default",
             # The row's cited file is gone (item 14). The score moved and the payload says why —
             # a model that knows the address is stale quotes the DECISION without quoting the path.
             f["stale"] = True
+        if h.get("procedural_kind"):
+            # everos-port 1.4: the lane says what kind of row this is and whether its evidence
+            # verified it; a skill also names its source cases so a follow-up can read them.
+            f["kind"] = h["procedural_kind"]
+            proc = h.get("procedural") or {}
+            if "verified" in proc:
+                f["verified"] = bool(proc["verified"])
+            if proc.get("source_ids"):
+                f["source_ids"] = proc["source_ids"]
+            if proc.get("cluster_key"):
+                f["cluster_key"] = proc["cluster_key"]
         if proof.get(h["id"]):
             # THE OBSERVATION RUNG (item 5): how many sayings back this belief. A 4 is "the person
             # said this repeatedly"; a 1 is "the harvest inferred it once". Same words, weightier.
@@ -992,11 +1031,6 @@ def tool_remember(mem: "MemoryService", arguments, scope: str = "default",
         return _tool_done(t0, False, json.dumps({"error": msg}, ensure_ascii=False))
 
     text = " ".join(str(args.get("text") or "").split())
-    if not text:
-        return fail("text is empty - one durable fact sentence is required")
-    if len(text) > memory_gate.REMEMBER_MAX_CHARS:
-        return fail(f"text is {len(text)} characters (max {memory_gate.REMEMBER_MAX_CHARS}) - "
-                    "keep one fact per call")
     try:
         klass = class_name(args.get("class") or "")
     except ValueError as e:
@@ -1004,9 +1038,52 @@ def tool_remember(mem: "MemoryService", arguments, scope: str = "default",
     if klass not in memory_gate.REMEMBER_CLASSES:
         return fail("class must be one of: " + ", ".join(memory_gate.REMEMBER_CLASSES)
                     + " - other shelves belong to the store's own tools, not memory_remember")
-    why_refused = memory_gate.reject_reason(text, klass)
-    if why_refused:
-        return fail(why_refused)
+    # Structured procedural writes (everos-port 1.2): a CASE with task_intent+outcome or a
+    # SKILL with name+trigger+steps builds its canonical text server-side, so `text` may be
+    # empty. The task-state reject stands aside for these - a case's outcome legitimately
+    # says "tests passed" - but the sensitive-subject quote law below still applies in full.
+    case_fields = {k: args.get(k) for k in ("task_intent", "outcome", "approach", "key_insight")}
+    skill_fields = {k: args.get(k) for k in ("name", "description", "trigger", "steps")}
+    structured = None
+    if klass == "CASE" and any(str(v or "").strip() for v in case_fields.values()):
+        structured = "case"
+        text = memory_procedural.case_text(case_fields["task_intent"] or "",
+                                           case_fields["outcome"] or "",
+                                           case_fields["approach"] or "",
+                                           case_fields["key_insight"] or "")
+        if len(text) > 4000:
+            return fail(f"case text is {len(text)} characters (max 4000) - keep fields terse")
+        if not str(case_fields["task_intent"] or "").strip() or \
+                not str(case_fields["outcome"] or "").strip():
+            return fail("a CASE write needs task_intent and outcome (or use plain text)")
+    elif klass == "SKILL" and any(str(v or "").strip() if isinstance(v, str)
+                                  else bool(v) for v in skill_fields.values()):
+        structured = "skill"
+        steps = skill_fields["steps"]
+        if isinstance(steps, str):
+            steps = steps.splitlines()
+        if not isinstance(steps, (list, tuple)):
+            return fail("steps: a list of step strings")
+        text = memory_procedural.skill_text(skill_fields["name"] or "",
+                                            skill_fields["description"] or "",
+                                            skill_fields["trigger"] or "", list(steps),
+                                            str(args.get("key_insight") or ""))
+        if len(text) > 4000:
+            return fail(f"skill text is {len(text)} characters (max 4000) - keep steps terse")
+        if not str(skill_fields["name"] or "").strip() or \
+                not str(skill_fields["trigger"] or "").strip() or \
+                not [s for s in steps if str(s).strip()]:
+            return fail("a SKILL write needs name, trigger, and at least one step "
+                        "(or use plain text)")
+    if structured is None:
+        if not text:
+            return fail("text is empty - one durable fact sentence is required")
+        if len(text) > memory_gate.REMEMBER_MAX_CHARS:
+            return fail(f"text is {len(text)} characters (max {memory_gate.REMEMBER_MAX_CHARS}) - "
+                        "keep one fact per call")
+        why_refused = memory_gate.reject_reason(text, klass)
+        if why_refused:
+            return fail(why_refused)
     # scope: this conversation's project scope (ctx) or the shared 'user' profile; a model cannot
     # drop a fact into some other project's scope.
     cur = scope_name(ctx.get("scope") or scope, DEFAULT_PROJECT)
@@ -1032,6 +1109,20 @@ def tool_remember(mem: "MemoryService", arguments, scope: str = "default",
                 ev.append(int(x))
             except (TypeError, ValueError):
                 return fail("evidence: a list of integer turn ids")
+    # verification/quality/file_refs ride only the structured procedural path; the verdict
+    # itself is derived server-side from the evidence shape (memory_procedural), never from
+    # the model's bare claim - an invalid verification object is a refusal, not a shrug.
+    verification = args.get("verification")
+    if verification is not None and not isinstance(verification, dict):
+        return fail("verification: an object {kind, ref}")
+    try:
+        quality = float(args.get("quality", 0.5))
+        maturity = float(args.get("maturity", 0.6))
+    except (TypeError, ValueError):
+        return fail("quality/maturity: numbers between 0 and 1")
+    file_refs = args.get("file_refs") or ()
+    if isinstance(file_refs, str) or not isinstance(file_refs, (list, tuple)):
+        return fail("file_refs: a list of repo-relative paths")
     kind = memory_gate.sensitive_kind(text, klass)
     quote = str(args.get("quote") or "").strip()[:400]
     if kind:
@@ -1046,12 +1137,39 @@ def tool_remember(mem: "MemoryService", arguments, scope: str = "default",
     if quote:
         prov["quote"] = quote
     try:
-        out = mem.remember(text, scope=sc, source="stated", confidence=0.9,
-                           provenance=prov, klass=klass)
+        if structured == "case" and hasattr(mem, "remember_case"):
+            out = mem.remember_case(
+                scope=sc, source="stated", confidence=0.9, provenance=prov,
+                task_intent=case_fields["task_intent"] or "", outcome=case_fields["outcome"] or "",
+                approach=case_fields["approach"] or "", key_insight=case_fields["key_insight"] or "",
+                quality=quality, maturity=maturity, verified=bool(verification),
+                evidence=verification, file_refs=file_refs,
+                git_sha=str(args.get("git_sha") or "")[:64])
+        elif structured == "skill" and hasattr(mem, "remember_skill"):
+            out = mem.remember_skill(
+                scope=sc, source="stated", confidence=0.9, provenance=prov,
+                name=skill_fields["name"] or "", description=skill_fields["description"] or "",
+                trigger=skill_fields["trigger"] or "", steps=list(skill_fields["steps"])
+                if isinstance(skill_fields["steps"], (list, tuple))
+                else str(skill_fields["steps"]).splitlines(),
+                key_insight=str(args.get("key_insight") or ""), quality=quality,
+                maturity=maturity, verified=bool(verification), evidence=verification,
+                file_refs=file_refs, git_sha=str(args.get("git_sha") or "")[:64])
+        else:
+            out = mem.remember(text, scope=sc, source="stated", confidence=0.9,
+                               provenance=prov, klass=klass)
     except ValueError as e:
         return fail(str(e))
+    if structured and not out.get("procedural_attached", True):
+        return fail(out.get("error") or "procedural write did not attach its side row")
     stored = {"stored": True, "id": out.get("id"), "class": klass, "scope": sc,
               "deduped": out.get("deduped", False)}
+    if structured:
+        side = out.get("procedural") or {}
+        stored["kind"] = structured
+        stored["verified"] = bool(side.get("verified"))
+        if out.get("cluster_key"):
+            stored["cluster_key"] = out["cluster_key"]
     if out.get("superseded"):
         stored["superseded"] = out["superseded"]
     mem.note_tool("remembers", False)
@@ -1513,7 +1631,9 @@ class MemoryService:
                  cover_weight: float = 0.0, proof_weight: float = 0.0,
                  turn_recall_agg: int = 0, route_glossary: float = 0.0,
                  route_top: int = ROUTE_TOP, block_shelf_tags: bool = False,
-                 block_harvest: bool = False):
+                 block_harvest: bool = False,
+                 procedural: bool = False, skill_weight: float = 0.8, case_weight: float = 0.5,
+                 procedural_limit: int = 2, procedural_chars: int = 4000):
         self.directory = memory_dir(directory)      # absolute, created 0700 - same rules as slot_save_path
         # STORAGE (ADR-002 native rebase, 2026-10-16): PostgreSQL, no SQLite anywhere. Production
         # OWNS its cluster under <dir>/pgdata - a unix socket inside the data dir, so the store
@@ -1610,6 +1730,19 @@ class MemoryService:
         # offset pages it. Cost is ~13 characters per shown line plus one instruction clause -
         # measured on the panel, not guessed. False = today's bytes exactly.
         self.block_shelf_tags = bool(block_shelf_tags)
+        # PROCEDURAL LANE (everos-port 1.4, 2026-12-16): CASE/SKILL rows, distilled from worked
+        # cases. Off by default and byte-identical when off - the rows are still ordinary facts to
+        # every existing arm. On, search() guarantees up to procedural_limit skills and cases their
+        # own boosted slots, hits carry their side-table fields, and _render_block spends
+        # procedural_chars on them separately from the fact budget. The weights are BOOST fractions
+        # (score *= 1 + weight): a lane weight below 1.0 as a plain multiplier would demote the very
+        # rows the lane exists to surface. inject stays the owner's lever: this lane rides the
+        # search/tool path and the block only where injection already runs.
+        self.procedural = bool(procedural)
+        self.skill_weight = max(0.0, float(skill_weight))
+        self.case_weight = max(0.0, float(case_weight))
+        self.procedural_limit = max(0, int(procedural_limit))
+        self.procedural_chars = max(0, int(procedural_chars))
         # HOW FAR THE HARVEST HAS GOT (2026-11-13, fieldnotes_ai's question on Moltbook). The header
         # already says how much of the store is IN VIEW (`shown="3 of 2,106 active"`) and never says
         # how fresh it is, so a miss and a not-yet-filed fact look identical to the reader. Turn
@@ -1850,6 +1983,9 @@ class MemoryService:
             # everos-port 0.4: the proposals quarantine table rides the same idempotent schema
             # open (its own module so tools/CLI can use the CRUD without a MemoryService).
             memory_proposals.ensure_schema(self.conn)
+            # everos-port 1.1: the procedural side table, same additive law (a new empty table on
+            # an old store; nothing existing moves). Tested on a store copy before first deploy.
+            memory_procedural.ensure_schema(self.conn)
             row = self.conn.execute("select value from meta where key='version'").fetchone()
             if row is None:
                 self.conn.execute("insert into meta values('version','1')")
@@ -2613,6 +2749,111 @@ class MemoryService:
         new["invalidated"] = int(old_id)
         return new
 
+    # ---- procedural writes (everos-port 1.2/1.3, 2026-12-16) ----------------------------
+    # A CASE/SKILL row is an ordinary memories row (class CASE/SKILL, searchable by every
+    # existing arm) PLUS one procedural side row. The write paths below validate BEFORE the
+    # memory write so a refused case never orphans a bare CASE row with no side table, and
+    # they never attach a side row to a dedupe carrier that is not itself a case/skill: a
+    # semantic dedupe into an ordinary fact returns procedural_attached=False instead of
+    # dressing that fact in case fields its text does not carry.
+
+    @staticmethod
+    def _proc_clean(text) -> str:
+        return " ".join(memory_procedural.sanitize_case_text(str(text or "")).split())
+
+    def _proc_carrier_ok(self, memory_id: int, kind: str, text: str) -> bool:
+        with self.lock, _rollback_on_error(self.conn):
+            row = self.conn.execute(
+                "select class, text from memories where id = %s and invalid_at is null",
+                (int(memory_id),)).fetchone()
+            self.conn.commit()
+        if row is None:
+            return False
+        if (row[0] or "").split("/", 1)[0].upper() != kind.upper():
+            return False
+        return norm_text(row[1]) == norm_text(text)
+
+    @_heals
+    def remember_case(self, *, scope: str = USER_SCOPE, source: str = "manual",
+                      confidence: float | None = None, provenance: dict | None = None,
+                      task_intent: str = "", outcome: str = "", approach: str = "",
+                      key_insight: str = "", quality: float = 0.5, maturity: float = 0.6,
+                      verified: bool = False, evidence: dict | None = None,
+                      file_refs=(), git_sha: str = "", guard: bool = True,
+                      exact: bool = True) -> dict:
+        """Store one worked case: a CASE memory row plus its procedural side row (Phase 1.2).
+
+        task_intent + outcome are required and validated BEFORE anything is written. The
+        searchable text is case_text()'s canonical shape; the side row carries the structured
+        fields, the evidence, and the verified verdict (evidence-derived only - see
+        memory_procedural.upsert). Think/tool noise is stripped from the FIELDS here; the
+        raw turns that evidence a case stay untouched in the journal."""
+        clean = {k: self._proc_clean(v) for k, v in
+                 (("task_intent", task_intent), ("outcome", outcome),
+                  ("approach", approach), ("key_insight", key_insight))}
+        if not clean["task_intent"] or not clean["outcome"]:
+            raise ValueError("a case requires non-empty task_intent and outcome")
+        text = memory_procedural.case_text(clean["task_intent"], clean["outcome"],
+                                           clean["approach"], clean["key_insight"])
+        prov = dict(provenance or {})
+        prov.setdefault("procedural_kind", "case")
+        out = self.remember(text, scope=scope, source=source, confidence=confidence,
+                            provenance=prov, klass="CASE", guard=guard, exact=exact)
+        if not self._proc_carrier_ok(out["id"], "case", text):
+            return {**out, "procedural_attached": False,
+                    "error": "deduped into a row that is not this case - no side row attached"}
+        side = memory_procedural.upsert(
+            self.conn, memory_id=out["id"], kind="case", **clean, quality=quality,
+            maturity=maturity, verified=verified, evidence=evidence,
+            file_refs=file_refs, git_sha=git_sha)
+        return {**out, "procedural": side, "procedural_attached": True}
+
+    @_heals
+    def remember_skill(self, *, scope: str = USER_SCOPE, source: str = "manual",
+                       confidence: float | None = None, provenance: dict | None = None,
+                       name: str = "", description: str = "", trigger: str = "",
+                       steps=(), key_insight: str = "", cluster_key: str = "",
+                       source_ids=(), quality: float = 0.5, maturity: float = 0.6,
+                       verified: bool = False, evidence: dict | None = None,
+                       file_refs=(), git_sha: str = "", guard: bool = True,
+                       exact: bool = True) -> dict:
+        """Store one skill, idempotent by cluster_key (Phase 1.3): a skill distilled from the
+        same source cases UPDATES (via correct(), so the version chain shows the rename/edit)
+        and never duplicates. Renaming a skill keeps its cluster_key because the key names the
+        source cases + scope, not the title. name/trigger/at-least-one-step are required and
+        validated before any write, for the same orphan reason as remember_case."""
+        clean_name, clean_desc, clean_trigger = (self._proc_clean(x) for x in (name, description, trigger))
+        raw_steps = steps.splitlines() if isinstance(steps, str) else list(steps or ())
+        clean_steps = [s for s in (self._proc_clean(s) for s in raw_steps) if s]
+        if not clean_name or not clean_trigger or not clean_steps:
+            raise ValueError("a skill requires a name, a trigger (WHEN), and at least one step")
+        key = (cluster_key or "").strip()
+        if not key and source_ids:
+            key = memory_procedural.cluster_key(scope_name(scope, USER_SCOPE), source_ids)
+        text = memory_procedural.skill_text(clean_name, clean_desc, clean_trigger, clean_steps,
+                                            self._proc_clean(key_insight))
+        prov = dict(provenance or {})
+        prov.setdefault("procedural_kind", "skill")
+        existing = memory_procedural.by_cluster(self.conn, key, "skill") if key else None
+        updated = existing is not None
+        if existing:
+            out = self.correct(text, int(existing["memory_id"]), scope=scope, source=source,
+                               confidence=confidence, provenance=prov, klass="SKILL")
+        else:
+            out = self.remember(text, scope=scope, source=source, confidence=confidence,
+                                provenance=prov, klass="SKILL", guard=guard, exact=exact)
+        if not self._proc_carrier_ok(out["id"], "skill", text):
+            return {**out, "procedural_attached": False, "cluster_key": key, "updated": updated,
+                    "error": "deduped into a row that is not this skill - no side row attached"}
+        side = memory_procedural.upsert(
+            self.conn, memory_id=out["id"], kind="skill", cluster_key=key,
+            task_intent=clean_name, approach="; ".join(clean_steps), outcome="",
+            key_insight=self._proc_clean(key_insight), quality=quality, maturity=maturity,
+            source_ids=source_ids, verified=verified, evidence=evidence,
+            file_refs=file_refs, git_sha=git_sha)
+        return {**out, "procedural": side, "procedural_attached": True,
+                "cluster_key": key, "updated": updated}
+
     @_heals
     def classify(self, memory_id: int, klass: str) -> bool:
         """Shelve one fact (op=classify, the backfill and the hand-review path). Works on superseded
@@ -3305,7 +3546,8 @@ class MemoryService:
     def search(self, query: str, scope: str = DEFAULT_PROJECT, limit: int | None = None,
                classes: list[str] | None = None, since: float | None = None,
                until: float | None = None, semantic: bool = True,
-               credit: bool = True, stats: dict | None = None) -> list[dict]:
+               credit: bool = True, stats: dict | None = None,
+               kind: str | None = None, _procedural_lane: bool = True) -> list[dict]:
         """tsvector/GIN candidates over the user scope plus this request's project scope - the native
         twin of the SQLite-era bm25 arm (ADR-002): to_tsquery ORs with |, the GIN probe supplies the
         candidate set, _bm25() ranks it with REAL Lucene bm25 (ts_rank_cd was tried and rejected the
@@ -3341,6 +3583,10 @@ class MemoryService:
         classes = class_list(classes)          # a name that is not a call number addresses NOTHING
         if classes is not None and not classes:
             return []                          # ...and not, as it used to, everything
+        kind = str(kind).strip().lower() if kind else None
+        if kind is not None and kind not in ("skill", "case", "procedural"):
+            return []                          # a kind that names nothing addresses nothing
+        lane_on = bool(_procedural_lane and (self.procedural or kind is not None))
         words = WORD_RE.findall(query.lower())[:MAX_QUERY_WORDS]
         # tsquery OR is | ; WORD_RE words are \w{2,} so no tsquery operator character can leak in
         # unescaped - the closed alphabet replaces the old per-word FTS5 quoting.
@@ -3517,13 +3763,86 @@ class MemoryService:
                         h["score"] = round(h["score"] * (1.0 - self.stale_demote), 6)
                         h["stale"] = True       # the reader sees WHY the number moved
                 out.sort(key=lambda x: -x["score"])
+        # PROCEDURAL LANE (everos-port 1.4): dedicated SKILL/CASE searches whose top hits are
+        # guaranteed slots in the answer, boosted by their lane weight. Runs AFTER every other
+        # ranking stage and only when lane_on (procedural=true or an explicit kind=) - off, the
+        # candidate list above is returned exactly as before. The lane searches themselves run
+        # with credit=False (the vote proposes; only the final shown hits credit, below) and
+        # _procedural_lane=False. A lane hit under score 0.10 in its OWN lane is not evidence
+        # enough to guarantee a slot (the lane's rank-1 sits near 0.5 by construction when it
+        # matched anything, so the floor only ever refuses the tail of an empty match).
+        lane_front: list[dict] = []
+        if lane_on and self.procedural_limit > 0 and words:
+            heads = {(c or "").split("/", 1)[0].upper() for c in (classes or [])}
+            by_id = {h["id"]: h for h in out}
+            for pkind, cls, weight in (("skill", "SKILL", self.skill_weight),
+                                       ("case", "CASE", self.case_weight)):
+                if kind is not None and kind not in ("procedural", pkind):
+                    continue
+                if heads and cls not in heads:
+                    continue        # an explicit shelf filter outranks the lane, conflict = no lane
+                got = self.search(query, scope=scope, limit=self.procedural_limit,
+                                  classes=[cls], since=since, until=until, semantic=semantic,
+                                  credit=False, _procedural_lane=False)
+                for h in got:
+                    if float(h.get("score") or 0.0) < 0.10:
+                        continue
+                    h = dict(h)
+                    h["score"] = round(float(h["score"] or 0.0) * (1.0 + weight), 6)
+                    h["procedural_kind"] = pkind
+                    lane_front.append(h)
+                    ex = by_id.get(h["id"])
+                    if ex is not None:
+                        ex["score"] = max(float(ex.get("score") or 0.0), h["score"])
+                        ex["procedural_kind"] = pkind
+            if lane_front:
+                have = {h["id"] for h in out}
+                out.extend(h for h in lane_front if h["id"] not in have)
+                if kind is not None:
+                    want_cls = {"skill": {"SKILL"}, "case": {"CASE"},
+                                "procedural": {"SKILL", "CASE"}}[kind]
+                    out = [h for h in out
+                           if (h.get("class") or "").split("/", 1)[0].upper() in want_cls]
+                out.sort(key=lambda x: -x["score"])
         hits = out[:limit]
+        if lane_front and hits:
+            # guaranteed slots: the lane's own order (skills, then cases - the loop appended in
+            # that order) rides at the front of the answer, ahead of the general ranking.
+            merged = {h["id"]: h for h in out}
+            front, front_ids = [], set()
+            for h in lane_front:
+                if h["id"] in merged and h["id"] not in front_ids and len(front) < 2 * self.procedural_limit:
+                    front.append(merged[h["id"]])
+                    front_ids.add(h["id"])
+            hits = (front + [h for h in hits if h["id"] not in front_ids])[:limit]
         if hits and credit:
             self._seen([h["id"] for h in hits])
         if hits:
             self._attach_provenance(hits)   # the reading stage's join (2026-11-02):
                                             # a DOC row is a MAP entry, and a hit that
                                             # cannot name its file cannot be expanded
+        if hits and (self.procedural or kind is not None):
+            # Procedural decoration (1.4): kind on every CASE/SKILL hit, the side-table fields
+            # where a side row exists. Only credited (shown) hits accrue uses - the lane votes
+            # above ran credit=False precisely so this count means "shown", not "proposed".
+            with self.lock, _rollback_on_error(self.conn):
+                proc = memory_procedural.for_ids(self.conn, [h["id"] for h in hits])
+            shown_proc = []
+            for h in hits:
+                side = proc.get(h["id"])
+                pkind = h.get("procedural_kind") or (side or {}).get("kind") or (
+                    (h.get("class") or "").split("/", 1)[0].lower()
+                    if (h.get("class") or "").split("/", 1)[0].upper() in ("SKILL", "CASE") else None)
+                if pkind in ("skill", "case"):
+                    h["procedural_kind"] = pkind
+                    if side:
+                        h["procedural"] = {k: side[k] for k in (
+                            "kind", "verified", "quality", "maturity", "source_ids",
+                            "cluster_key", "uses", "file_refs", "git_sha")}
+                        shown_proc.append(h["id"])
+            if shown_proc and credit:
+                with self.lock:
+                    memory_procedural.touch_used(self.conn, shown_proc)
         return hits
 
     def _trust_tier(self, hits: list[dict]) -> None:
@@ -4511,7 +4830,7 @@ class MemoryService:
 
     @_heals
     def _render_block(self, hits: list[dict], budget: int, scope: str,
-                      query: str = "") -> tuple[str, list[dict]]:
+                      query: str = "", procedural_budget: int = 0) -> tuple[str, list[dict]]:
         """One fact block, byte-shaped identically for head and tail use: header + instruction line +
         one "[n] (scope) text" line per fact, kept under `budget` characters. Returns the block and the
         hits it ACTUALLY shows - what a later request dedups against and what the journal credits must
@@ -4559,11 +4878,24 @@ class MemoryService:
                 h += f' harvest="{bucket}"'
             return (h + f' missing="{missing}">' if missing else h + ">")
 
+        def proc_kind(h: dict) -> str:
+            # everos-port 1.4: only when the lane is ON does a CASE/SKILL row render as a
+            # procedure rather than a plain fact - off, every byte above is today's bytes.
+            if not self.procedural:
+                return ""
+            pk = h.get("procedural_kind") or \
+                (h.get("class") or "").split("/", 1)[0].lower()
+            return pk if pk in ("skill", "case") else ""
+
         def show(h: dict) -> str:     # the block shows a document row's head, not its 3,900
             t = h["text"]             # chars; the ellipsis says the passage is longer, and
             if self.block_doc_cap and str(h.get("class") or "").startswith("DOC/") \
                     and len(t) > self.block_doc_cap:      # the tool arm can reach the rest
                 t = t[:self.block_doc_cap].rsplit(" ", 1)[0] + " …"
+            pk = proc_kind(h)
+            if pk:
+                ver = (h.get("procedural") or {}).get("verified")
+                t = f"[{pk}{' verified' if ver else ''}] {t}"
             return t
 
         # One rule, one place: see coverage_gap. Computed on the CANDIDATE list, not the shown list:
@@ -4582,7 +4914,8 @@ class MemoryService:
         # tail budget. lines[0] is the header, lines[1] the instruction, lines[-1] the close
         # tag; the +8 covers the three joiner newlines they will be joined with.
         trimmed, used = [], len(lines[0]) + len(lines[1]) + len(lines[-1]) + 8
-        shown = []
+        used_proc = 0     # the procedural lane's separate budget (1.4): its lines price
+        shown = []        # against procedural_chars, never against the fact budget
         for h, line in zip(hits, lines[2:-1]):
             sc = h.get("score")
             if self.block_min_score > 0.0 and sc is not None and sc < self.block_min_score:
@@ -4591,9 +4924,14 @@ class MemoryService:
                 # below. A hit without a score passes: the floor cannot gate what it cannot
                 # read, and silently emptying a pinned block would be a worse bug than the
                 # stuffing this replaces.
-            used += len(line) + 1
-            if used > budget:
-                break
+            if proc_kind(h) and procedural_budget > 0:
+                if used_proc + len(line) + 1 > procedural_budget:
+                    continue    # this procedure does not fit ITS budget; a shorter fact may
+                used_proc += len(line) + 1
+            else:
+                used += len(line) + 1
+                if used > budget:
+                    break
             trimmed.append(line)
             shown.append(h)
         return "\n".join([head(len(shown), missing), instruction] + trimmed + [lines[-1]]), shown
@@ -4701,7 +5039,11 @@ class MemoryService:
         of what search returned), and the filter arm's fail-open counted the same rows twice in one
         turn. The vote already abstains for the same reason (search's credit=False); this finishes
         the law the test named: the vote PROPOSES, only shown rows CREDIT. A caller that shows
-        exactly what it gets - the memory_search tool, op=search - passes credit=True unchanged."""
+        exactly what it gets - the memory_search tool, op=search - passes credit=True unchanged.
+        kind (everos-port 1.4): "skill" | "case" | "procedural" restricts the answer to that
+        procedural lane. The lane itself (guaranteed boosted slots) runs only when
+        self.procedural is on OR kind was asked for explicitly; off + no kind is today's bytes.
+        _procedural_lane=False is the dedicated lane searches' own recursion guard."""
         want = classes if classes is not None else (self._route(query, scope) if pick is None else pick)
         if classes is None and want and 0.0 < self.route_demote < 1.0:
             hits = self.search(query, scope=scope, classes=None, semantic=semantic, limit=limit,
@@ -4782,7 +5124,8 @@ class MemoryService:
         hits = self._router_search(query, scope, classes, semantic)
         if not hits:
             return None, [], query
-        block, shown = self._render_block(hits, self.max_block_chars, scope, query=query)
+        block, shown = self._render_block(hits, self.max_block_chars, scope, query=query,
+                                          procedural_budget=self.procedural_chars)
         if shown:
             self._seen([h["id"] for h in shown])    # credit the LINES, not the candidate pool
         self._pin(key, (block, [h["id"] for h in shown]))
@@ -4830,7 +5173,8 @@ class MemoryService:
         if not hits:
             self._pin(key, ("", []))                # the miss is pinned too: same message, same nothing
             return None, []
-        block, shown = self._render_block(hits, self.turn_block_chars, scope, query=q)
+        block, shown = self._render_block(hits, self.turn_block_chars, scope, query=q,
+                                          procedural_budget=self.procedural_chars)
         if not shown:
             self._pin(key, ("", []))                # nothing fits the budget: inject no bytes at all
             return None, []
@@ -5110,6 +5454,12 @@ class MemoryService:
                 " where m.invalid_at is null").fetchone()[0]
             pending = self.conn.execute("select count(*) from turns where processed=0").fetchone()[0]
             turns = self.conn.execute("select count(*) from turns").fetchone()[0]
+            # everos-port 1.4: active procedural rows by kind + verified, for stats()/the
+            # distiller's report. The table is ensured at startup; this stays one grouped read.
+            proc_counts = dict(self.conn.execute(
+                "select p.kind || ':' || (case when p.verified then 'verified' else 'unverified' end),"
+                " count(*) from procedural p join memories m on m.id = p.memory_id"
+                " where m.invalid_at is null group by 1").fetchall())
             self.conn.commit()
         cap = self._fact_cap()
         out = {"version": self.version(), "memories": memories,
@@ -5124,6 +5474,13 @@ class MemoryService:
                 "turns": turns, "turns_pending": pending, "inject": self.inject,
                 "max_memories": self.max_memories, "max_facts": self.max_facts,
                 "fact_cap": cap, "derived_share_cap": self.derived_share_cap,
+                "procedural": {"on": self.procedural, "skill_weight": self.skill_weight,
+                               "case_weight": self.case_weight,
+                               "limit": self.procedural_limit, "chars": self.procedural_chars,
+                               "cases": proc_counts.get("case:unverified", 0),
+                               "verified_cases": proc_counts.get("case:verified", 0),
+                               "skills": proc_counts.get("skill:unverified", 0),
+                               "verified_skills": proc_counts.get("skill:verified", 0)},
                 "invalid": invalid,
                 "dedup_recall": self.dedup_recall,
                 "at_rest": ("off" if not self.encrypt else {
@@ -5801,6 +6158,13 @@ def service_from_config(directory: str, mcfg: dict, *, pg_uri: str | None = None
         # threaded here reads as the constructor default no matter what the config says — the live
         # header proved this the minute after the boot that was supposed to turn it on)
         block_position=str(mcfg.get("block_position") or "head"),
+        # everos-port 1.4: the procedural CASE/SKILL lane, default off (byte-identical until
+        # a config turns it on); weights are boost fractions, see __init__.
+        procedural=flag("procedural"),
+        skill_weight=num("skill_weight", 0.8, float),
+        case_weight=num("case_weight", 0.5, float),
+        procedural_limit=num("procedural_limit", 2),
+        procedural_chars=num("procedural_chars", 4000),
         cache_entries=num("cache_entries", 64),
         embedder=(embedder if embedder is not None else (mcfg.get("embedder") or None)),
     )
