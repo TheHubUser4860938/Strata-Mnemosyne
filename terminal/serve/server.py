@@ -11616,28 +11616,52 @@ def make_handler(svc: Service):
                         text = " ".join(str(payload.get("text") or "").split())
                         if not text:
                             raise ValueError("proposal payload has no text")
-                        if svc.memory.is_do_not_record(text):
+                        if str(payload.get("action") or "") == "deprecate":
+                            # everos-port 4.2: a vault deletion/status proposal completes by
+                            # retiring its target row(s) - the reviewed path, so a stray
+                            # watcher tick can never delete unattended. A pinned row refuses
+                            # (invalidate returns False) and the proposal stays proposed.
+                            targets = [int(i) for i in (payload.get("memory_id") and [payload["memory_id"]]
+                                                        or (prop.get("evidence") or {}).get("memory_ids") or [])]
+                            if not targets:
+                                raise ValueError("deprecate proposal has no target memory_id")
+                            moved = [t for t in targets if svc.memory.invalidate(t)]
+                            if len(moved) != len(targets):
+                                raise ValueError(f"deprecate refused for rows {sorted(set(targets) - set(moved))} "
+                                                 "(pinned or already retired)")
+                            dec = memory_proposals.decide(
+                                svc.memory.conn, pid, "approved",
+                                note=f"deprecated rows {moved} (vault proposal)")
+                            r = {"proposal": {**dec, "memory_id": moved[0],
+                                              "deprecated": moved}}
+                            # flag so the remember-path below stands aside (review fix:
+                            # falling through re-stored the very row just deprecated)
+                            payload = {**payload, "_deprecate_done": True}
+                        if payload.get("_deprecate_done"):
+                            pass
+                        elif svc.memory.is_do_not_record(text):
                             raise ValueError("this text is on the user's do-not-record list")
-                        if memory_api.memory_gate.is_task_state(text):
+                        elif memory_api.memory_gate.is_task_state(text):
                             raise ValueError("task/session state cannot be promoted")
-                        prov = dict(payload.get("provenance") or {})
-                        attr = str(payload.get("attr") or prov.get("attribution") or "").strip().lower()
-                        quote = str(payload.get("quote") or prov.get("source_quote") or "").strip()
-                        klass = memory_api.class_name(str(payload.get("class") or ""))
-                        sens = memory_api.memory_gate.sensitive_kind(text, klass)
-                        if sens and not (attr == "user" and quote and prov.get("quote_ok", True) is not False):
-                            raise ValueError(f"sensitive subject ({sens}) needs user-stated attr + a "
-                                             "verbatim quote to promote")
-                        prov["proposal_id"] = pid
-                        out = svc.memory.remember(
-                            text, scope=prop["scope"],
-                            source=str(payload.get("source") or "proposal")[:40],
-                            confidence=payload.get("confidence", prop["confidence"]),
-                            provenance=prov, klass=klass or None)
-                        dec = memory_proposals.decide(svc.memory.conn, pid, "approved",
-                                                      note=f"promoted to memory {out.get('id')}")
-                        r = {"proposal": {**dec, "memory_id": out.get("id"),
-                                          "deduped": out.get("deduped", False)}}
+                        if not payload.get('_deprecate_done'):
+                            prov = dict(payload.get("provenance") or {})
+                            attr = str(payload.get("attr") or prov.get("attribution") or "").strip().lower()
+                            quote = str(payload.get("quote") or prov.get("source_quote") or "").strip()
+                            klass = memory_api.class_name(str(payload.get("class") or ""))
+                            sens = memory_api.memory_gate.sensitive_kind(text, klass)
+                            if sens and not (attr == "user" and quote and prov.get("quote_ok", True) is not False):
+                                raise ValueError(f"sensitive subject ({sens}) needs user-stated attr + a "
+                                                 "verbatim quote to promote")
+                            prov["proposal_id"] = pid
+                            out = svc.memory.remember(
+                                text, scope=prop["scope"],
+                                source=str(payload.get("source") or "proposal")[:40],
+                                confidence=payload.get("confidence", prop["confidence"]),
+                                provenance=prov, klass=klass or None)
+                            dec = memory_proposals.decide(svc.memory.conn, pid, "approved",
+                                                          note=f"promoted to memory {out.get('id')}")
+                            r = {"proposal": {**dec, "memory_id": out.get("id"),
+                                              "deduped": out.get("deduped", False)}}
             elif op == "reject":
                 # retire one proposed row without touching memories: {"id", "note"?}
                 pid = int(req.get("id") or 0)

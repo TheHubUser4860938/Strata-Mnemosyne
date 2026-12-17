@@ -38,6 +38,7 @@ answer to the size.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -116,6 +117,21 @@ def front(row: dict, links: list[dict]) -> str:
              f"shelf: {esc(row.get('class') or '')}",
              f"scope: {esc(row.get('scope') or '')}",
              f"when: {esc(row.get('when') or '')}"]
+    # everos-port 4.1: the watcher (m13) needs kind/status/hash/updated to round-trip an
+    # edit safely - kind marks CASE/SKILL/page notes read-only, status starts every exported
+    # note active (a human flip to deprecated becomes a proposal, never a silent delete),
+    # content_sha256 names the body the DB held, updated is the DB epoch the conflict
+    # rule compares the file mtime against.
+    if row.get("kind"):
+        lines.append(f"kind: {esc(row['kind'])}")
+    lines.append(f"status: {esc(row.get('status') or 'active')}")
+    lines.append(f"content_sha256: {hashlib.sha256(str(row.get('text') or '').encode()).hexdigest()}")
+    if row.get("updated_epoch"):
+        lines.append(f"updated: {int(row['updated_epoch'])}")
+    if row.get("invalidated_by"):
+        lines.append(f"invalidated_by: {esc(row['invalidated_by'])}")
+    if row.get("deprecation_reason"):
+        lines.append(f"deprecation_reason: {esc(row['deprecation_reason'])}")
     if row.get("filed"):
         lines.append(f"filed: {esc(row['filed'])}")
     if row.get("confidence") is not None:
@@ -256,7 +272,8 @@ def project(out: Path, rows: list[dict], linkmap: dict, *, apply: bool = True,
     """
     out.mkdir(parents=True, exist_ok=True)
     mpath = out / MANIFEST
-    owned: set[str] = set()
+    sha_map: dict[str, str] = {}   # everos-port 4.1: per-file body hashes, so the watcher can
+    owned: set[str] = set()        # tell "human edited" from "exporter has not re-run yet"
     if mpath.exists():
         owned = set(json.loads(mpath.read_text(encoding="utf-8")).get("files", []))
     fresh: set[str] = set()
@@ -277,6 +294,7 @@ def project(out: Path, rows: list[dict], linkmap: dict, *, apply: bool = True,
             rel = f"{rel}.strata.md"
             fresh.add(rel)
             target = out / rel
+        sha_map[rel] = hashlib.sha256(body.encode()).hexdigest()
         if target.exists() and target.read_text(encoding="utf-8") == body:
             same += 1
             continue
@@ -292,6 +310,7 @@ def project(out: Path, rows: list[dict], linkmap: dict, *, apply: bool = True,
             same += 1
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
+        sha_map[name] = hashlib.sha256(text.encode()).hexdigest()
         target.write_text(text, encoding="utf-8")
         written += 1
     for rel in sorted(owned - fresh):
@@ -304,7 +323,8 @@ def project(out: Path, rows: list[dict], linkmap: dict, *, apply: bool = True,
         (out / "facts.base").write_text(BASE_LEDGER, encoding="utf-8")
         (out / "chain.base").write_text(BASE_CHAIN, encoding="utf-8")
         (out / "Home.md").write_text(HOME, encoding="utf-8")
-        mpath.write_text(json.dumps({"files": sorted(fresh), "rows": len(rows)}, indent=1),
+        mpath.write_text(json.dumps({"files": sorted(fresh), "rows": len(rows), "version": 2,
+                                     "sha256": sha_map}, indent=1),
                          encoding="utf-8")
     return {"rows": len(rows), "written": written, "unchanged": same, "pruned": len(pruned),
             "pruned_paths": pruned[:8], "owned": len(fresh)}
@@ -438,8 +458,14 @@ def pull(out: Path, svc) -> dict:
         if len(body) < 3:
             continue
         note = body[2].split("## ", 1)[0].strip()      # the fact text, before the link sections
-        cur = svc.conn.execute("select text from memories where id = %s", (rid,)).fetchone()
+        # everos-port 4.1 polish: scope/class ride the row (the old pull wrote every edit
+        # to scope "default" with no shelf - a silent misfile), and CASE/SKILL notes are
+        # read-only here exactly as in the m13 watcher.
+        cur = svc.conn.execute(
+            "select text, scope, coalesce(class,'') from memories where id = %s", (rid,)).fetchone()
         svc.conn.commit()
+        if cur and (cur[2] or "").split("/", 1)[0].upper() in ("CASE", "SKILL"):
+            continue
         # Compare LINES, not raw bytes: the harvest's text carries a trailing newline and
         # can fold long sentences; the note is that text, one strip removed. A human edit
         # changes a line; projection noise does not.
@@ -447,7 +473,7 @@ def pull(out: Path, svc) -> dict:
             return "\n".join(ln.rstrip() for ln in str(s or "").strip().splitlines())
         if cur is None or norm(note) == norm(cur[0]):
             continue
-        r = svc.remember(note, scope=cur and "default", klass=None)
+        r = svc.remember(note, scope=cur[1] or "default", klass=cur[2] or None)
         if r.get("id") and cur is not None:
             svc.invalidate(rid, by_id=r["id"])
         pulled.append({"id": rid, "new": r.get("id"), "note": f})
@@ -518,7 +544,12 @@ def main() -> int:
         for nm in cites[:2]:                   # two files per note: the join, not a wall of links
             res = cg.resolve(nm)
             code += res["nodes"][:3]
+        _head = (r[2] or "").split("/", 1)[0].upper()
         facts.append({"id": int(r[0]), "text": r[1], "class": r[2], "scope": r[3],
+                      # everos-port 4.1: kind marks CASE/SKILL notes read-only for the watcher
+                      "kind": _head.lower() if _head in ("CASE", "SKILL") else "fact",
+                      "status": "active",
+                      "updated_epoch": int(r[6].timestamp()) if r[6] else 0,
                       "confidence": r[4], "proof": int(prov.get("proof") or 0),
                       "when": when, "filed": "", "stale": bool(prov.get("stale")),
                       "why": prov.get("why") or "", "scar": prov.get("scar") or [],
@@ -527,8 +558,22 @@ def main() -> int:
                                      if str(prov.get("supersedes") or "").isdigit() else ""),
                       "superseded_by": (f"[[{note_name(int(r[9]), '')[:-3]}]]" if r[9] else "")})
     extra = {}
+    # everos-port 4.1: the profile page rides the vault as a read-only note (its truth is
+    # the pages table + the reflection proposals that wrote it, never a vault edit).
+    prow = svc.conn.execute(
+        "select answer, scope, source, updated_at, rev from pages where name='profile'").fetchone()
+    svc.conn.commit()
+    if prow and prow[0]:
+        pwhen = prow[3].strftime("%Y-%m-%d %H:%M") if prow[3] else ""
+        pepoch = int(prow[3].timestamp()) if prow[3] else 0
+        extra["profile.md"] = "\n".join([
+            "---", "kind: \"page\"", "name: \"profile\"", "shelf: \"PAGE\"",
+            f"scope: \"{prow[1] or 'user'}\"", f"when: \"{pwhen}\"", f"updated: {pepoch}",
+            "status: \"active\"",
+            f"content_sha256: {hashlib.sha256(prow[0].encode()).hexdigest()}",
+            f"rev: {prow[4]}", "---", prow[0].strip(), ""]) + "\n"
     if concepts:
-        extra = concept_notes(concepts, {f["id"]: f for f in facts})
+        extra = {**extra, **concept_notes(concepts, {f["id"]: f for f in facts})}
     if not a.no_code:
         cited = [c["node"] for f in facts for c in f.get("code") or []]
         cited += [r["node"] for f in facts for c in f.get("code") or []

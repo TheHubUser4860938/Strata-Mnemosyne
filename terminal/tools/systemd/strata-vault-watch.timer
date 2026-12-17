@@ -1,0 +1,11 @@
+[Unit]
+Description=Strata memory: daily vault watcher import
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=20min
+Persistent=true
+Unit=strata-vault-watch.service
+
+[Install]
+WantedBy=timers.target

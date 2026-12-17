@@ -1,0 +1,12 @@
+# Vault watcher (everos-port 4.2): import human Obsidian edits back into the store.
+# DB canonical - edits supersede, deletes/status flips only file proposals, conflicts
+# write .conflict.md and lose. Run the m10 exporter by hand (or after import) to
+# project the new state back into notes; this unit only imports.
+[Unit]
+Description=Strata memory: vault watcher import (human edits -> supersessions/proposals)
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/eugene/Projects/Strata-Mnemosyne/terminal
+ExecStart=/home/eugene/Projects/Strata-Mnemosyne/terminal/.venv/bin/python tools/m13_vault_watch.py --out /tank/vault/strata --apply --once
