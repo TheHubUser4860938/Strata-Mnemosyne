@@ -95,6 +95,26 @@ def summarize(reject_rows: Iterable[dict], accept_rows: Iterable[dict]) -> dict[
     }
 
 
+def summarize_labels(rows: Iterable[dict]) -> dict[str, Any]:
+    """Score the gate against a CLEAN labeled subset (decision 2C, 2026-12-16): rows carry
+    {text, label} with label TASK (the reject class) or DURABLE (the accept class), labeled
+    by rubric + audit rather than inherited from the purge's own judgment. Pure like
+    summarize() above."""
+    tp = fp = fn = tn = 0
+    for row in rows:
+        flagged = is_task_state(row_text(row))
+        if row.get("label") == "TASK":
+            tp, fn = tp + bool(flagged), fn + (not flagged)
+        elif row.get("label") == "DURABLE":
+            fp, tn = fp + bool(flagged), tn + (not flagged)
+    return {
+        "task_total": tp + fn, "task_flagged": tp,
+        "recall": _rate(tp, tp + fn),
+        "durable_total": fp + tn, "durable_flagged": fp,
+        "false_positive_rate": _rate(fp, fp + tn),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Score the write-policy gate against the 2026-12-16 purge ledger."
@@ -102,7 +122,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dir", default=DEFAULT_DIR, help="corpus directory (default: %(default)s)")
     parser.add_argument("--json", action="store_true", dest="as_json", help="print one JSON object")
     parser.add_argument("--limit", type=int, default=0, help="sample first N rows per ledger (0 = all)")
+    parser.add_argument("--labels", default="",
+                        help="clean labeled subset JSONL {text,label:TASK|DURABLE} (decision 2C); "
+                             "when given, scores recall/FP on it instead of the purge ledgers")
     args = parser.parse_args(argv)
+
+    if args.labels:
+        label_rows = load_jsonl(Path(args.labels))
+        summary = summarize_labels(label_rows)
+        summary["labels"] = args.labels
+        if args.as_json:
+            print(json.dumps(summary, sort_keys=True))
+        else:
+            print(f"gate on labeled subset {args.labels}: recall {summary['task_flagged']}/"
+                  f"{summary['task_total']} ({summary['recall']}), false positives "
+                  f"{summary['durable_flagged']}/{summary['durable_total']} "
+                  f"({summary['false_positive_rate']})")
+        return 0
 
     corpus = Path(args.dir)
     reject_path = corpus / REJECT_FILE

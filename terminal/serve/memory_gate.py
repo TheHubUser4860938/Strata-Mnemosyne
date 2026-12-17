@@ -32,16 +32,33 @@ REMEMBER_MAX_CHARS = 1000
 # a date (a dated census is a fact) or to a constant word; the narration arm stands.
 _WS_CONST = re.compile(r"\b(ceiling|limit|cap\b|caps\b|budget|per tick|per pass|per boot|threshold|default)\b", re.I)
 _WS_DATE = re.compile(r"\b20\d\d-\d\d-\d\d\b")
+# decision-2 tuning (2026-12-16, clean labeled subset /tank/Memory-Tests/gate-labels):
+# the bare "store <n>" counter arm matched branch names ("memory-core on 2026-10-31") and
+# dated decisions, so it is gone - the tally arm is digits+tally-noun only, still yielding
+# to a constant word or a date. Measured on the subset: FP 3.9% -> 2.2% from these arms alone.
 _WS_COUNTER = re.compile(
-    r"\b(store|memory|memories)\b[^.]{0,25}\b\d{2,4}\b"          # counters: "store 381", "memory 2,655 rows"
-    r"|\b\d{2,4}\b[^.]{0,25}\b(rows|active|vectors|pending|turns)\b", re.I)
+    r"\b\d{2,4}\b[^.]{0,25}\b(rows|active|vectors|pending|turns)\b", re.I)
+# Narration core (2026-12-16 tuning): a bare "commit <hash>" citation in a dated decision
+# ("DEC 2026-12-10: ... (commit 84b80597) compiles") is a durable record, not narration -
+# only a push/merge verb near the hash counts. "going to" needs a task verb after it (the
+# idiomatic "going to be X" in durable prose matched freely). The bare "re-record" arm is
+# gone: "the venue re-record" is a standing gate name in durable decisions.
+_TASK_VERB = r"(?:implement|build|fix|add|write|refactor|test|ship|migrate|change|run|check|verify)"
 _WS_NARRATE = re.compile(
-    r"commit [0-9a-f]{7,8}|remote head|pushed as commit|head at commit"
+    r"(?:pushed|push|merging|merged|landing)\b[^.]{0,30}\bcommit [0-9a-f]{7,8}\b"
+    r"|remote head|pushed as commit|head at commit"
     r"|during this session|current conversation|at the moment|right now"
-    r"|\b(is|are|was|were)\s+(building|coding|developing|working on|planning|scheduled|preparing)\b"
-    r"|\b(plans|planning|going)\s+to\s|\bwill\s+(be\s+)?(build|implement|ship)\w*\b"
-    r"|\barm\s+[abc]\s+(test|run|result|configuration)\b|\bre-record\b|\bqueued behind\b", re.I)
-WORK_STATE = re.compile(_WS_COUNTER.pattern + "|" + _WS_NARRATE.pattern, re.I)   # the one-name view
+    r"|\b(plans|planning|going)\s+to\s+" + _TASK_VERB + r"\b"
+    r"|\bwill\s+(be\s+)?(build|implement|ship)\w*\b"
+    r"|\barm\s+[abc]\s+(test|run|result|configuration)\b|\bqueued behind\b", re.I)
+# PRESENT-CONTINUOUS, split out (2026-12-16 tuning): "the user is developing <project>" is
+# durable project knowledge, while "the assistant is building <session work>" is narration.
+# is_work_state applies the user-subject exemption below; WORK_STATE keeps the union view.
+_WS_CONTINUOUS = re.compile(
+    r"\b(is|are|was|were)\s+(building|coding|developing|working on|planning|scheduled|preparing)\b", re.I)
+_USER_SUBJECT = re.compile(r"\b(user|eugene|owner|dustin)\b[^.]{0,24}$", re.I)
+WORK_STATE = re.compile(_WS_COUNTER.pattern + "|" + _WS_NARRATE.pattern + "|"
+                        + _WS_CONTINUOUS.pattern, re.I)   # the one-name view
 
 # The tool-side task/session list (memory_remember only; the existing curate_loop is_work_state
 # callers keep the exact older behaviour). Mirrors the shapes the owner named when the 2026-12-16
@@ -58,18 +75,38 @@ _TASK_ONLY = re.compile(
     r"|\b(just|currently|now)\s+(running|testing|building|working on|debugging|fixing|checking)\b"
     r"|\b(plan|plans|planning)\s+to\s+(implement|build|fix|add|write|refactor|test|ship|migrate|change)\b"
     r"|\b(about to|going to|will)\s+(implement|build|fix|add|write|refactor|test|ship|migrate)\b"
-    r"|\b(tests?|suite)\b[^.]{0,30}\b(pass(?:es|ed)?|fail(?:s|ed)?|green|red|ran|running|complete)\b"
+    # sentence-initial only (2026-12-16 tuning): a test-result clause inside a durable
+    # sentence ("...drifts every release; tests green, red across the matrix") is not
+    # narration - "The tests pass on the new branch" still flags.
+    r"|(?:^|[.!?]\s+)(?:the\s+)?(tests?|suite)\b[^.]{0,30}\b(pass(?:es|ed)?|fail(?:s|ed)?|green|red|ran|running|complete)\b"
     r"|\b\d+\s*(?:/|of)\s*\d+\b[^.]{0,20}\b(pass|passed|complete|done)\b"
-    r"|\b(push(?:ed)?|commit(?:ted)?|merged?)\b[^.]{0,20}\b(?:to\s+)?(main|master|branch|origin)\b",
+    # adjacency-tightened (2026-12-16 tuning): the old 20-char gap matched stack
+    # terminology ("push/peek/pop/branch") in durable technical prose.
+    r"|\b(push(?:ed)?|commit(?:ted)?|merged?)\s+(?:to\s+)?(main|master|branch|origin)\b",
     re.I)
+
+# Broad user-request verbs (2026-12-16 tuning, decision 2C): "the user requested/tasked/
+# instructed/ordered X" is usually a one-off task ask - the clean subset showed 9 such
+# misses against 4 durable hits, and the durable ones carry standing markers ("for all
+# future runs", "format for...", "specification for..."), which exempt below.
+_BROAD_USER_REQUEST = re.compile(
+    r"\bthe user (requested|tasked|instructed|ordered|asked)\b[^.]{0,90}", re.I)
+_STANDING_MARKERS = re.compile(
+    r"\b(for all future|standing|always|permanent|format for|specification for|in future)\b", re.I)
 
 
 def is_work_state(fact: str) -> bool:
     """The filter as the sweep applies it: a narration is always work-state; a tally is, UNLESS the
     sentence names the constant it bounds ('row ceiling is 4,000 characters', '2 windows of 60
-    turns per tick') or carries a date - a dated census is a fact by the store's own doctrine."""
+    turns per tick') or carries a date - a dated census is a fact by the store's own doctrine.
+    Present-continuous narration carries the user-subject exemption (2026-12-16 tuning):
+    "the user is developing <project>" is durable project knowledge; the assistant/session
+    subjects it names are the narration cases the arm exists for."""
     f = fact or ""
     if _WS_NARRATE.search(f):
+        return True
+    m = _WS_CONTINUOUS.search(f)
+    if m and not _USER_SUBJECT.search(f[:m.start()]):
         return True
     return bool(_WS_COUNTER.search(f)) and not (_WS_CONST.search(f) or _WS_DATE.search(f))
 
@@ -78,7 +115,10 @@ def is_task_state(fact: str) -> bool:
     """True when a sentence is task/session state - the wider tool-side reject list around the
     sweep's work-state filter. The journal keeps the conversation; this is not a durable fact."""
     f = fact or ""
-    return is_work_state(f) or bool(_TASK_ONLY.search(f))
+    if is_work_state(f) or _TASK_ONLY.search(f):
+        return True
+    m = _BROAD_USER_REQUEST.search(f)
+    return bool(m and not _STANDING_MARKERS.search(m.group(0)))
 
 
 # SENSITIVE SUBJECTS (the owner's list, 2026-12-16): family, religion, politics, health,

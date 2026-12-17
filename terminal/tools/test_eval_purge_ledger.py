@@ -129,3 +129,17 @@ def test_human_report_names_the_ledger(corpus: Path, gate: None, capsys: pytest.
     assert "purge-ledger" in out
     assert "sensitive_accept 1" in out
     assert "ops=1" in out
+
+
+def test_summarize_labels_recall_and_fp(gate: None) -> None:
+    rows = [
+        {"text": "task state one", "label": "TASK"},
+        {"text": "task state two", "label": "TASK"},
+        {"text": "a durable fact", "label": "DURABLE"},
+        {"text": "task state durable?", "label": "DURABLE"},
+        {"text": "no label row", "label": "OTHER"},
+    ]
+    out = tool.summarize_labels(rows)
+    assert out == {"task_total": 2, "task_flagged": 2, "recall": 1.0,
+                   "durable_total": 2, "durable_flagged": 1,
+                   "false_positive_rate": 0.5}
