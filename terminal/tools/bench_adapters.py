@@ -103,7 +103,17 @@ def _dia_to_session_number(dia_id) -> int | None:
 
 
 def convert_conversation(conv: dict) -> list[dict]:
-    """Convert one locomo10.json conversation into harness question dicts."""
+    """Convert one locomo10.json conversation into harness question dicts.
+
+    INGEST CAVEAT (measured on the first live retrieval run): lme_harness.ingest writes
+    op=remember with exact dedupe ON, and remember()'s exact dedupe is global across
+    scopes - every LoCoMo question re-ingests the SAME conversation, so questions 2+
+    fold into question 1's scope and their own scopes stay empty. Retrieval evals use
+    tools/eval_locomo.py (exact=False, the doc-index pattern). An answer-level LoCoMo
+    run through lme_harness needs the same exact=False ingest path before its numbers
+    mean anything; LME haystacks are per-question unique, so the filed protocol is
+    unaffected there.
+    """
     sample_id = conv.get("sample_id", "unknown")
     qa_list = conv.get("qa") or []
     # Review fix (real data): locomo10 wraps the dialogues under conv["conversation"]

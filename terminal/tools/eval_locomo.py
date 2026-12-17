@@ -51,7 +51,12 @@ def ingest_question(mem, q) -> dict[int, tuple[bool, str]]:
             if turn.get("role") != "user":
                 lead += "The assistant told the user: "
             for piece in H.chunk_turn(lead + text):
-                res = mem.remember(piece, scope=scope, guard=False)
+                # exact=False is load-bearing here (review fix from the first live run):
+                # remember()'s exact dedupe is GLOBAL across scopes, and every LoCoMo
+                # question re-ingests the SAME conversation - with exact dedupe on, questions
+                # 2+ fold into question 1's scope rows and their own scopes stay empty
+                # (top1=None across the board). One row per chunk per scope, like doc-index.
+                res = mem.remember(piece, scope=scope, guard=False, exact=False)
                 if isinstance(res, dict) and res.get("deduped") == "semantic":
                     raise RuntimeError(f"semantic dedupe while ingesting {scope}")
                 rid = res.get("id") if isinstance(res, dict) else None
