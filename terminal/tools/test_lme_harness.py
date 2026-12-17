@@ -411,3 +411,28 @@ class CoverageMetric(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class IngestExactOff(unittest.TestCase):
+    """LoCoMo ingest law: exact_off rides the remember body; the filed default omits it."""
+
+    def test_ingest_body_exact_flag(self):
+        sent = []
+
+        def fake_post(url, path, body, headers=None, timeout=240.0):
+            sent.append(dict(body))
+            return {"id": 1000 + len(sent)}
+
+        q = {"question_id": "x", "haystack_session_ids": ["s1"],
+             "haystack_dates": ["2023-05-02 (Tue) 10:00"],
+             "haystack_sessions": [[{"role": "user", "content": "hello world",
+                                     "has_answer": True}]]}
+        orig = H.post
+        try:
+            H.post = fake_post
+            H.ingest("http://unused", q, "scope_x")
+            self.assertNotIn("exact", sent[-1])
+            H.ingest("http://unused", q, "scope_x", exact_off=True)
+            self.assertIs(sent[-1]["exact"], False)
+        finally:
+            H.post = orig

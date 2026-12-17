@@ -140,7 +140,7 @@ def chunk_turn(full: str, cap: int = 3900) -> list[str]:
     return pieces
 
 
-def ingest(url: str, q: dict, scope: str) -> dict[int, tuple[bool, str]]:
+def ingest(url: str, q: dict, scope: str, exact_off: bool = False) -> dict[int, tuple[bool, str]]:
     """Remember every turn of every haystack session, date-prefixed, into the question's own
     scope. Returns row-id -> (has_answer, session_id) so recall hits score turn- AND session-level.
 
@@ -167,8 +167,14 @@ def ingest(url: str, q: dict, scope: str) -> dict[int, tuple[bool, str]]:
             # boundaries and EVERY chunk carries the turn's gold: an answer that lands in chunk
             # 3 of a turn must still count as a hit, and the session-level score is unchanged
             for piece in chunk_turn(lead + text):
-                r = post(url, "/memory", {"op": "remember", "text": piece, "scope": scope,
-                                          "guard": False})
+                body = {"op": "remember", "text": piece, "scope": scope, "guard": False}
+                if exact_off:
+                    # LoCoMo law (decision 3, measured): the same conversation is the
+                    # haystack for ~200 questions, and exact dedupe is global across
+                    # scopes - without this, questions 2+ fold into question 1's rows.
+                    # LME haystacks are per-question unique; filed runs keep exact on.
+                    body["exact"] = False
+                r = post(url, "/memory", body)
                 if r.get("deduped") == "semantic":
                     raise RuntimeError(
                         f"{q['question_id']}: the server folded an ingest write into row {r.get('id')} "
@@ -357,7 +363,7 @@ def load_map(map_path: str) -> dict[str, dict[int, tuple[bool, str]]]:
 def run(url: str, data: list[dict], out_path: str, repeats: int, k: int, types: set,
         skip_ingest: bool, use_judge: bool, muted_control: bool, limit: int,
         style: str = "direct", map_path: str | None = None, no_embedder: bool = False,
-        browse: bool = False, per_type: int = 0, log=print) -> dict:
+        browse: bool = False, per_type: int = 0, log=print, ingest_exact_off: bool = False) -> dict:
     done, map_path = {}, map_path or out_path + ".map"
     try:
         for line in open(out_path):
@@ -397,7 +403,7 @@ def run(url: str, data: list[dict], out_path: str, repeats: int, k: int, types: 
                 raise SystemExit(f"{qid}: no gold map for {qid} - --skip-ingest needs a map "
                                  f"from an earlier run ({map_path})")
             else:
-                where = ingest(url, q, scope)
+                where = ingest(url, q, scope, exact_off=ingest_exact_off)
                 maps[qid] = where
                 mapf.write(json.dumps({"question_id": qid,
                                        "where": {str(i): list(v) for i, v in where.items()}}) + "\n")
@@ -504,6 +510,9 @@ def main(argv=None) -> int:
                     help="answer instruction: direct, or the authors' recommended extract-then-answer")
     ap.add_argument("--map", dest="map_path", default=None,
                     help="gold-map sidecar (default: OUT.map) - point at an earlier run's map to --skip-ingest")
+    ap.add_argument("--ingest-exact-off", action="store_true",
+                    help="ingest with exact dedupe off (LoCoMo: same conversation is every "
+                         "question's haystack; LME runs keep the filed exact-on law)")
     ap.add_argument("--browse", action="store_true",
                     help="the TOOL ARM (Browse Day, 2026-10-24): every ask declines the injected "
                          "block (X-Strata-Memory-Block: off) and names the memory tool ON - the "
@@ -526,7 +535,8 @@ def main(argv=None) -> int:
               file=sys.stderr)
     got = run(a.url, data, a.out, a.repeats, a.recall_k, {t.strip() for t in a.types.split(",")
             if t.strip()}, a.skip_ingest, not a.no_judge, a.muted_control, a.limit, a.style, a.map_path,
-                   no_embedder=a.no_embedder, browse=a.browse, per_type=a.per_type)
+                   no_embedder=a.no_embedder, browse=a.browse, per_type=a.per_type,
+                   ingest_exact_off=a.ingest_exact_off)
     with open(a.out + ".metrics.json", "w") as f:                  # the venue record
         json.dump({"data": a.data, "url": a.url, "repeats": a.repeats, "recall_k": a.recall_k,
                    "muted_control": a.muted_control, "style": a.style, "browse": a.browse,
