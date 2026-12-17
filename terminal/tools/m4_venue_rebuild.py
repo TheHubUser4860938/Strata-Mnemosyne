@@ -39,7 +39,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import lme_harness as H                                       # noqa: E402  day_of, chunk_turn - the laws
 from memtest_paths import LME_DATA, lme_path                  # noqa: E402
 from serve.memory import MemoryService                        # noqa: E402
-from serve.embedder import Embedder                           # noqa: E402
+from serve.embedder import Embedder, create as embedder_create  # noqa: E402
 
 
 def main() -> int:
@@ -61,7 +61,9 @@ def main() -> int:
     except FileNotFoundError:
         pass
 
-    svc = MemoryService(a.dir, embedder=Embedder(a.model, a.threads),
+    # create() picks the class by directory name (bge vs embeddinggemma-2): the bge files on
+    # this box are now .done stubs, and the shipped embedder is embeddinggemma-2 (Phase 3 polish).
+    svc = MemoryService(a.dir, embedder=embedder_create(a.model, a.threads),
                         auto_shelve=True)   # ingest-law parity with the venue-day server (2026-10-24);
                                             # the first census kept ALL 10,978 rows wild - the taxonomy
                                             # enumerates our domain, so the shelf router stays mute here
