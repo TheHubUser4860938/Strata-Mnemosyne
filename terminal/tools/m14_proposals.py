@@ -43,11 +43,29 @@ def classify_proposal(p: dict) -> tuple[str, str]:
         return ("skip", "no-text")
     if memory_gate.is_task_state(text):
         return ("skip", "task-state")
+    p_kind = str(p.get("kind") or payload.get("kind") or "fact").strip().lower()
+    if p_kind == "profile" and str(payload.get("section") or "") == "Do not record":
+        # everos-port 2.1: recording a veto retires matching rows - a person's review
+        # call in the weekly report, never an unattended auto-promote. (Checked before
+        # the sensitive skip: naming the topic to exclude it is the point.)
+        return ("hold", "do-not-record needs human review")
     kind = memory_gate.sensitive_kind(text, klass)
     if kind:
         return ("skip", f"sensitive:{kind}")
     if lane == "session":
         return ("skip", "session-lane")
+    if p_kind == "profile":
+        # everos-port 2.1: a profile item promotes on >=2 distinct evidence observations
+        # (pending items hold by construction until reflection re-files them merged);
+        # one observation always waits for review, however confident it reads.
+        if payload.get("pending"):
+            return ("hold", "pending: needs a second observation")
+        ev0 = p.get("evidence") if isinstance(p.get("evidence"), dict) else {}
+        ev_ids = {int(i) for i in (payload.get("evidence_ids") or [])} | \
+                 {int(i) for i in (ev0.get("memory_ids") or [])}
+        if len(ev_ids) >= 2:
+            return ("promote", "profile: >=2 evidence observations")
+        return ("hold", "profile: one observation; needs a second or review")
     attr = str(prov.get("attribution") or payload.get("attr") or "").strip().lower()
     quote = str(prov.get("source_quote") or payload.get("quote") or "").strip()
     quote_ok = prov.get("quote_ok", True) is not False

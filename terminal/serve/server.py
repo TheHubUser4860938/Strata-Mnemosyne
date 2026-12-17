@@ -11576,6 +11576,39 @@ def make_handler(svc: Service):
                                                       note=f"promoted to memory {out.get('id')}")
                         r = {"proposal": {**dec, "memory_id": out.get("id"),
                                           "deduped": out.get("deduped", False)}}
+                    elif prop["kind"] == "profile":
+                        # everos-port 2.2: a profile proposal merges ONE bullet into the
+                        # profile page (never a whole-page overwrite from a single proposal),
+                        # or - for a Do-not-record item - records the veto hash and retires
+                        # matching rows. No memory row is created either way.
+                        payload = prop["payload"] or {}
+                        text = " ".join(str(payload.get("text") or "").split())
+                        if not text:
+                            raise ValueError("profile proposal payload has no text")
+                        if svc.memory.is_do_not_record(text):
+                            raise ValueError("this text is on the user's do-not-record list")
+                        sens = memory_api.memory_gate.sensitive_kind(text, "USR")
+                        if sens and str(payload.get("section") or "") != "Do not record":
+                            raise ValueError(f"sensitive subject ({sens}) never enters the profile page")
+                        ev_ids = payload.get("evidence_ids") or \
+                            (prop.get("evidence") or {}).get("memory_ids") or []
+                        if str(payload.get("section") or "") == "Do not record":
+                            dnr = svc.memory.do_not_record(text)
+                            dec = memory_proposals.decide(
+                                svc.memory.conn, pid, "approved",
+                                note=f"do-not-record recorded; retired {dnr.get('retired')}")
+                            r = {"proposal": {**dec, "memory_id": None,
+                                              "do_not_record": dnr}}
+                        else:
+                            out = svc.memory.merge_profile_item(
+                                str(payload.get("section") or "Standing preferences"), text,
+                                [int(i) for i in ev_ids],
+                                scope=prop["scope"] or "user")
+                            dec = memory_proposals.decide(
+                                svc.memory.conn, pid, "approved",
+                                note=f"merged into profile page rev {(out.get('page') or {}).get('rev')}")
+                            r = {"proposal": {**dec, "memory_id": None,
+                                              "profile_changed": bool(out.get("changed"))}}
                     elif prop["kind"] != "fact":
                         raise ValueError(f"proposal kind {prop['kind']!r} is not promotable yet (only fact)")
                     else:

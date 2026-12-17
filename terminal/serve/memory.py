@@ -4059,6 +4059,76 @@ class MemoryService:
         return {"page": {"name": name, "rev": rev}, "written": True,
                 "changed": bool(cur and cur[2] != answer)}
 
+    PROFILE_SECTIONS = ("Who", "Standing preferences", "Projects", "Do not record")
+
+    @_heals
+    def merge_profile_item(self, section: str, text: str, evidence_ids=(),
+                           scope: str = USER_SCOPE) -> dict:
+        """Add one bullet to the profile page (everos-port 2.2), idempotently.
+
+        The profile page is a standing answer (pages table, name='profile'), rewritten
+        section-wise as reflection proposals are promoted: sections keep their order
+        (Who / Standing preferences / Projects / Do not record), unknown sections ride
+        along untouched at the end, the bullet carries its evidence ids, and re-merging
+        the same text is a no-op (changed=False) - so weekly reflection can re-file the
+        same observation without growing the page. The page's `source` is the union of
+        every evidence id ever merged, which is what makes a rewrite checkable.
+        Not auto-injected anywhere: it is read on purpose (memory_search page='profile').
+        """
+        section = " ".join(str(section or "").split())
+        if section not in self.PROFILE_SECTIONS:
+            raise ValueError(f"profile section must be one of {self.PROFILE_SECTIONS}")
+        clean = " ".join(str(text or "").split())
+        if not clean:
+            raise ValueError("profile item text is empty")
+        ev = sorted({int(i) for i in (evidence_ids or [])})
+        current = self.page(name="profile")["page"]
+        answer = (current.get("answer") if current else "") or ""
+        source = sorted(set((current.get("source") or []) if current else []) | set(ev))
+        # split existing answer into (section -> lines) preserving order + unknown sections
+        order: list[str] = []
+        body: dict[str, list[str]] = {}
+        cur_sec = None
+        for line in answer.splitlines():
+            if line.startswith("## "):
+                cur_sec = line[3:].strip()
+                if cur_sec not in body:
+                    body[cur_sec] = []
+                    order.append(cur_sec)
+                continue
+            if cur_sec is not None:
+                body[cur_sec].append(line.rstrip())
+        bullet = f"- {clean}" + (f" (evidence: {', '.join(map(str, ev))})" if ev else "")
+        norm = lambda s: " ".join(str(s).casefold().split())   # noqa: E731 - local one-liner
+        existing_norm = {norm(ln) for ln in body.get(section, [])}
+        changed = norm(bullet) not in existing_norm and \
+            all(norm(ln) != norm(clean) and not norm(ln).startswith(norm(clean))
+                for ln in body.get(section, []))
+        if changed:
+            lines = [ln for ln in body.get(section, []) if ln.strip()]
+            lines.append(bullet)
+            body[section] = lines
+            if section not in order:
+                order.append(section)
+        # canonical sections first in fixed order, then any unknown sections in filed order
+        render_order = [s for s in self.PROFILE_SECTIONS if s in body] + \
+                       [s for s in order if s not in self.PROFILE_SECTIONS]
+        parts = []
+        for sec in render_order:
+            lines = [ln for ln in body.get(sec, []) if ln.strip()]
+            if sec == section and not lines:
+                lines = [bullet]
+            if lines or sec == section:
+                parts.append(f"## {sec}\n" + "\n".join(lines))
+        new_answer = "\n\n".join(parts) + ("\n" if parts else "")
+        if current and new_answer == answer and len(source) == len(current.get("source") or []):
+            return {**self.page(name="profile"), "written": False, "changed": False}
+        out = self.page(name="profile", answer=new_answer,
+                        question="Who is the user, what do they prefer, and what are they working on?",
+                        scope=scope, source=source)
+        out["changed"] = changed
+        return out
+
     def _proofs(self, ids: list[int]) -> dict[int, int]:
         """{row id: proof count} - how many turns this fact is backed by. The merge path writes it
         (a suppressed near-dupe and a supersede both add one), so a belief the user said five times
