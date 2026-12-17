@@ -169,6 +169,19 @@ class RetrievalLane(unittest.TestCase):
         other = self.mem.search(self.q, scope="elsewhere", limit=8, kind="skill")
         self.assertEqual(other, [], "a skill in another scope never crosses the wall")
 
+    def test_kind_filter_holds_when_the_lane_finds_nothing(self):
+        self.mem.procedural = True
+        hits = self.mem.search("tabs spaces Go files indentation", scope="fw", limit=8,
+                               kind="skill")
+        self.assertEqual(hits, [], "kind=skill must never return ordinary facts")
+
+    def test_kind_filter_holds_with_zero_lane_limit(self):
+        self.mem.procedural = True
+        self.mem.procedural_limit = 0
+        hits = self.mem.search(self.q, scope="fw", limit=8, kind="skill")
+        self.assertTrue(hits, "the skill itself is in the main pool and kind must keep it")
+        self.assertTrue(all(h["id"] == self.skill["id"] for h in hits), hits)
+
     def test_block_renders_skill_prefix_with_separate_budget(self):
         self.mem.procedural = True
         self.mem._blocks.clear()

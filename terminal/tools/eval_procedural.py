@@ -101,7 +101,9 @@ def main(argv=None) -> int:
         if existing and not a.reuse:
             print(f"store {a.dir} already seeded ({existing} verified cases) - pass --reuse")
             return 2
-        ids = seed(mem) if not existing else {}
+        # Re-seeding is idempotent (exact-text dedupe + upsert on the same carrier id), so a
+        # --reuse run re-derives the same ids instead of asserting against an empty map.
+        ids = seed(mem)
         cases = D.load_cases(mem.conn)
         print(f"seeded case ids: {json.dumps(ids)}")
         print(f"pair calibration (eligible pool): {json.dumps(D.pair_calibration([c for c in cases if D.eligible(c)]))}")

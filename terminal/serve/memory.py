@@ -3798,12 +3798,16 @@ class MemoryService:
             if lane_front:
                 have = {h["id"] for h in out}
                 out.extend(h for h in lane_front if h["id"] not in have)
-                if kind is not None:
-                    want_cls = {"skill": {"SKILL"}, "case": {"CASE"},
-                                "procedural": {"SKILL", "CASE"}}[kind]
-                    out = [h for h in out
-                           if (h.get("class") or "").split("/", 1)[0].upper() in want_cls]
                 out.sort(key=lambda x: -x["score"])
+        if kind is not None:
+            # The kind filter is unconditional (Phase 1 polish, 2026-12-16): it used to live
+            # inside `if lane_front:`, so kind=skill returned ordinary facts whenever the lane
+            # found nothing (or procedural_limit was 0). Two red tests now pin this.
+            want_cls = {"skill": {"SKILL"}, "case": {"CASE"},
+                        "procedural": {"SKILL", "CASE"}}[kind]
+            out = [h for h in out
+                   if (h.get("class") or "").split("/", 1)[0].upper() in want_cls]
+            lane_front = [h for h in lane_front if h["id"] in {x["id"] for x in out}]
         hits = out[:limit]
         if lane_front and hits:
             # guaranteed slots: the lane's own order (skills, then cases - the loop appended in
