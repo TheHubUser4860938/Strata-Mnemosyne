@@ -2099,19 +2099,30 @@ class MemoryService:
             except Exception:
                 pass
             if self._srv is not None:
-                try:
-                    import embedded_postgres as _ep
-                except ImportError:
+                # get_server alone returns the CACHED handle without check­ing liveness
+                # (measured 2026-12-17: the heal attempt left the cluster down) - clear the
+                # stale-pid traps _startup clears, then force the postmaster back up.
+                for note in (clear_stale_postmaster(self.pgdata),
+                             prune_dead_handles(self.pgdata)):
+                    if note:
+                        print(f"[strata] memory: {note}", flush=True)
+                ensure = getattr(self._srv, "ensure_postgres_running", None)
+                if ensure is not None:
+                    ensure()
+                else:
                     try:
-                        import pixeltable_pgserver as _ep  # type: ignore
+                        import embedded_postgres as _ep
                     except ImportError:
-                        _ep = None
-                if _ep is not None:
-                    try:
-                        self._srv = _ep.get_server(self.pgdata, cleanup_mode=None)
-                    except TypeError:
-                        self._srv = _ep.get_server(self.pgdata)
-                    self._uri = self._srv.get_uri()
+                        try:
+                            import pixeltable_pgserver as _ep  # type: ignore
+                        except ImportError:
+                            _ep = None
+                    if _ep is not None:
+                        try:
+                            self._srv = _ep.get_server(self.pgdata, cleanup_mode=None)
+                        except TypeError:
+                            self._srv = _ep.get_server(self.pgdata)
+                self._uri = self._srv.get_uri()
             self.conn = psycopg.connect(self._uri, dbname=self._dbname)
             self.conn.execute("set time zone 'UTC'")
 
