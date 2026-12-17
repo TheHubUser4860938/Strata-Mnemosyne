@@ -63,8 +63,12 @@ def main() -> int:
 
     # create() picks the class by directory name (bge vs embeddinggemma-2): the bge files on
     # this box are now .done stubs, and the shipped embedder is embeddinggemma-2 (Phase 3 polish).
+    # everos-port Phase 3 polish: BOTH caps 0 = unlimited on a venue store (owner, 2026-12-16).
+    # The constructor default max_facts=2000 silently evicted haystack rows past 2,000 on the
+    # 2026-12-16 rebuild (retrieval copy opened with exactly 2,000 active rows) - the venue
+    # protocol's max_memories=0 law now covers max_facts too.
     svc = MemoryService(a.dir, embedder=embedder_create(a.model, a.threads),
-                        auto_shelve=True)   # ingest-law parity with the venue-day server (2026-10-24);
+                        auto_shelve=True, max_memories=0, max_facts=0)   # ingest-law parity with the venue-day server (2026-10-24);
                                             # the first census kept ALL 10,978 rows wild - the taxonomy
                                             # enumerates our domain, so the shelf router stays mute here
     data = json.load(open(a.data))
