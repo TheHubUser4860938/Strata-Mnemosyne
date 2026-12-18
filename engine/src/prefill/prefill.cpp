@@ -10229,8 +10229,8 @@ int64_t lm_entries_max(int64_t rows, int64_t G) { return NE + rows / std::max<in
 int64_t lm_table_ints(int64_t rows, int64_t G) { return 5 * rows + 3 * lm_entries_max(rows, G); }
 #ifdef STRATA_RTX30_CUDA
 uint64_t lm_dev_bytes_calc(int64_t s, int64_t T, int64_t G, bool r_dev, bool fz) {
-    const uint64_t per = (uint64_t) (2 * N + HC + 2 * K) * 4 + (uint64_t) N * 2 + (r_dev ? (uint64_t) D * 4 : 0);
-    return (uint64_t) s * per + (uint64_t) lm_table_ints(s * K, G) * 4 + 4096 +
+    const uint64_t per = (uint64_t) (2 * N + HC + 2 * K()) * 4 + (uint64_t) N * 2 + (r_dev ? (uint64_t) D * 4 : 0);
+    return (uint64_t) s * per + (uint64_t) lm_table_ints(s * K(), G) * 4 + 4096 +
            (r_dev ? 0 : (uint64_t) T * D * 4 + 256) + (fz ? (uint64_t) fused::act_bytes(s, N) + 256 : 0);
 }
 std::atomic<bool> g_rtx30_lm_auto{false};
@@ -10265,7 +10265,7 @@ void Prefill::set_rtx30_lm_auto(bool on) { g_rtx30_lm_auto.store(on, std::memory
 bool Prefill::rtx30_lm_auto() { return g_rtx30_lm_auto.load(std::memory_order_relaxed); }
 uint64_t Prefill::lm_device_bytes(int64_t S, int64_t T, bool r_dev, bool fused_act) {
     if (S <= 0 || T <= 0) return 0;
-    return lm_dev_bytes_calc(S, T, T * K, r_dev, fused_act) + (4ULL << 20);
+    return lm_dev_bytes_calc(S, T, T * K(), r_dev, fused_act) + (4ULL << 20);
 }
 bool Prefill::lm_borrow_fits(int64_t S, int64_t T) const {
     const Impl& m = *impl_;
@@ -10273,7 +10273,7 @@ bool Prefill::lm_borrow_fits(int64_t S, int64_t T) const {
     const uint64_t off = (m.borrow_used + 255u) & ~uint64_t(255u);
     if (m.borrow_cap <= off) return false;
     const uint64_t tail = m.borrow_cap - off;
-    const int64_t G = m.group_cap > 0 ? std::min(T * K, m.group_cap) : T * K;
+    const int64_t G = m.group_cap > 0 ? std::min(T * K(), m.group_cap) : T * K();
     return tail >= lm_dev_bytes_calc(S, T, G, /*r_dev=*/true, /*fz=*/true);
 }
 
