@@ -17,6 +17,10 @@
 #include <numeric>
 #include <random>
 #include <thread>
+#include <cstdlib>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 #include <unordered_map>
 #include <unordered_set>
 
@@ -122,6 +126,69 @@ struct HostExpertSlice {
     size_t nbytes = 0;
 };
 
+// --- Phase 3.1a: huge-page + pinned host expert arenas (STRATA_SM89_FAST) ---
+// Master toggle STRATA_SM89_FAST=0 disables every Phase 3 sm_89 fast path
+// (A/B testing). STRATA_SM89_HUGEPAGE=0 disables just this arena treatment.
+inline bool nc_sm89_fast_enabled()
+{
+    const char* e = std::getenv("STRATA_SM89_FAST");
+    return !(e && e[0] == '0');
+}
+inline bool nc_sm89_hugepage_enabled()
+{
+    if (!nc_sm89_fast_enabled()) return false;
+    const char* e = std::getenv("STRATA_SM89_HUGEPAGE");
+    return !(e && e[0] == '0');
+}
+struct NcHostArenaDeleter {
+    bool pinned = false;
+    void operator()(uint8_t* p) const
+    {
+        if (!p) return;
+#if defined(__linux__) && !defined(STRATA_USE_HIP)
+        if (pinned) cudaHostUnregister(p);
+#endif
+        std::free(p);
+    }
+};
+// 2 MiB-aligned arena allocation. With STRATA_SM89_FAST: MADV_HUGEPAGE
+// (advisory) + cudaHostRegister, so LRU promotions H2D directly from the
+// arena (no staging-ring memcpy) and CPU-resident expert reads run on
+// transparent huge pages. Any failure falls back to a plain pageable
+// allocation (previous behavior). Caller owns via NcHostArenaDeleter.
+inline uint8_t* nc_host_arena_alloc(size_t bytes, int dev_id, bool& pinned_out)
+{
+    pinned_out = false;
+    void* p = nullptr;
+    if (nc_sm89_hugepage_enabled() && bytes > 0) {
+        if (posix_memalign(&p, 2ull << 20, bytes) == 0 && p) {
+            // NOTE: MADV_HUGEPAGE is applied by the background pinning thread
+            // (after the fill faults pages in). Advising virgin mmaps here
+            // cost ~7 s of load time in Phase 3.1 measurements for no gain.
+#if !defined(STRATA_USE_HIP)
+            // Registration timing via STRATA_SM89_PIN: "sync" = here (blocks
+            // load ~55 s for 45 GiB, measured Phase 3.1), "0" = never, unset/
+            // "bg" = deferred to the background pinning thread (default;
+            // promotions use the pinned fast path per-arena as it lands).
+            const char* pe = std::getenv("STRATA_SM89_PIN");
+            if (pe && std::strcmp(pe, "sync") == 0) {
+#if defined(__linux__)
+                (void)madvise(p, bytes, MADV_HUGEPAGE);
+#endif
+                (void)cudaSetDevice(dev_id);
+                if (cudaHostRegister(p, bytes, cudaHostRegisterDefault) == cudaSuccess) {
+                    pinned_out = true;
+                } else {
+                    (void)cudaGetLastError(); // clear sticky error for the caller
+                }
+            }
+#endif
+        }
+    }
+    if (!p) p = std::malloc(bytes ? bytes : 1);
+    return static_cast<uint8_t*>(p);
+}
+
 struct MoeLayerWeights {
     float*         d_shortcut_read_logit = nullptr;
     __nv_bfloat16* shortcut_pre_norm = nullptr;
@@ -141,8 +208,9 @@ struct MoeLayerWeights {
     const NcGgufDir* gguf_src = nullptr;
 
     // Variable-size contiguous host RAM arena holding experts (MXFP4, K-quant, or S4_K/S3_K/S2_K)
-    std::unique_ptr<uint8_t[]> host_arena;
+    std::unique_ptr<uint8_t, NcHostArenaDeleter> host_arena;
     size_t host_arena_bytes = 0;
+    bool host_arena_pinned = false; // Phase 3.1a: cudaHostRegister succeeded
     std::string ckpt_prefix;
     std::vector<HostExpertSlice> slices; // size 512
     bool pinned_mxfp4_no_host = false;
@@ -1003,7 +1071,65 @@ struct NcEngine::Impl {
 
     std::unique_ptr<CpuMxfp4Pool> cpu_pool;
 
+    // Phase 3.1a: background arena pinning thread (see start_background_pinning).
+    std::thread pin_thread;
+    std::atomic<bool> pin_stop{false};
+
+    // Registers host arenas on a background thread after load: synchronous
+    // cudaHostRegister over ~45 GiB costs ~55 s of startup (measured), while
+    // direct-H2D promotion (the payoff) works per-arena as soon as that
+    // arena lands. STRATA_SM89_PIN=0 disables; ="sync" pins during load.
+    void start_background_pinning()
+    {
+#if defined(__linux__) && !defined(STRATA_USE_HIP)
+        if (!nc_sm89_hugepage_enabled()) return;
+        const char* pe = std::getenv("STRATA_SM89_PIN");
+        if (pe && (pe[0] == '0' || std::strcmp(pe, "sync") == 0)) return;
+        struct Target { MoeLayerWeights* moe; int dev; };
+        std::vector<Target> targets;
+        for (auto& bw : blocks) {
+            if (bw.spec.ffn != FfnKind::DENSE && bw.moe.host_arena && bw.moe.host_arena_bytes > 0)
+                targets.push_back({&bw.moe, gpus[(size_t)bw.gpu_slot].dev_id});
+        }
+        if (mtp.moe.host_arena && mtp.moe.host_arena_bytes > 0)
+            targets.push_back({&mtp.moe, gpus[(size_t)mtp.gpu_slot].dev_id});
+        if (targets.empty()) return;
+        pin_stop.store(false);
+        pin_thread = std::thread([this, targets]() {
+            const auto t0 = std::chrono::steady_clock::now();
+            size_t done_bytes = 0;
+            for (const auto& t : targets) {
+                if (pin_stop.load()) break;
+                MoeLayerWeights& m = *t.moe;
+                if (__atomic_load_n(&m.host_arena_pinned, __ATOMIC_ACQUIRE)) continue;
+                if (cudaSetDevice(t.dev) != cudaSuccess) { (void)cudaGetLastError(); continue; }
+#if defined(__linux__)
+                (void)madvise(m.host_arena.get(), m.host_arena_bytes, MADV_HUGEPAGE);
+#endif
+                if (cudaHostRegister(m.host_arena.get(), m.host_arena_bytes,
+                                     cudaHostRegisterDefault) == cudaSuccess) {
+                    m.host_arena.get_deleter().pinned = true;
+                    __atomic_store_n(&m.host_arena_pinned, true, __ATOMIC_RELEASE);
+                    done_bytes += m.host_arena_bytes;
+                } else {
+                    (void)cudaGetLastError(); // leave unpinned: ring path stays correct
+                }
+            }
+            const double s = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - t0).count();
+            std::fprintf(stderr,
+                         "[nc] host arena background pinning done: %.2f GiB in %.1f s (stopped=%d)\n",
+                         (double)done_bytes / (1024.0 * 1024.0 * 1024.0), s,
+                         (int)pin_stop.load());
+        });
+        std::fprintf(stderr, "[nc] host arena background pinning started (%zu arenas)\n",
+                     targets.size());
+#endif
+    }
+
     ~Impl() {
+        pin_stop.store(true);
+        if (pin_thread.joinable()) pin_thread.join();
         if (h_emb_stage) cudaFreeHost(h_emb_stage);
         if (h_streams_bridge) cudaFreeHost(h_streams_bridge);
     }
@@ -1426,7 +1552,12 @@ struct NcEngine::Impl {
             cur_off = (cur_off + sl.nbytes + 63u) & ~size_t(63);
         }
         m.host_arena_bytes = cur_off;
-        if (cur_off > 0) m.host_arena.reset(new uint8_t[cur_off]);
+        if (cur_off > 0) {
+            bool pin = false;
+            uint8_t* raw = nc_host_arena_alloc(cur_off, g.dev_id, pin);
+            m.host_arena_pinned = pin;
+            m.host_arena = std::unique_ptr<uint8_t, NcHostArenaDeleter>(raw, NcHostArenaDeleter{pin});
+        }
 
         // Load host-resident experts in parallel
         const int n_thr = std::min(16, nc_usable_cpu_count());   // the affinity mask, not every online CPU
@@ -1970,7 +2101,12 @@ struct NcEngine::Impl {
             cur_off = (cur_off + m.eb.total() + 63u) & ~size_t(63);
         }
         m.host_arena_bytes = cur_off;
-        if (cur_off > 0) m.host_arena.reset(new uint8_t[cur_off]);
+        if (cur_off > 0) {
+            bool pin = false;
+            uint8_t* raw = nc_host_arena_alloc(cur_off, g.dev_id, pin);
+            m.host_arena_pinned = pin;
+            m.host_arena = std::unique_ptr<uint8_t, NcHostArenaDeleter>(raw, NcHostArenaDeleter{pin});
+        }
 
         const int n_thr = std::min(16, nc_usable_cpu_count());   // the affinity mask, not every online CPU
         if (cur_off > 0) {
@@ -2995,10 +3131,18 @@ struct NcEngine::Impl {
                 int old_e = m.slot_to_expert[(size_t)victim_slot];
                 if (old_e >= 0) m.expert_to_slot[(size_t)old_e] = -1;
                 m.slot_to_expert[(size_t)victim_slot] = -1;
-                std::memcpy(g.h_promo_ring[ri], m.host_w1_p(cand), m.eb.total());
-                cudaMemcpyAsync(m.gpu_slot_base(victim_slot, m.eb),
-                                g.h_promo_ring[ri], m.eb.total(),
-                                cudaMemcpyHostToDevice, g.copy_stream);
+                if (__atomic_load_n(&m.host_arena_pinned, __ATOMIC_ACQUIRE)) {
+                    // Phase 3.1a: arena is cudaHostRegister-pinned; H2D directly
+                    // from host RAM (skips the staging-ring memcpy).
+                    cudaMemcpyAsync(m.gpu_slot_base(victim_slot, m.eb),
+                                    m.host_w1_p(cand), m.eb.total(),
+                                    cudaMemcpyHostToDevice, g.copy_stream);
+                } else {
+                    std::memcpy(g.h_promo_ring[ri], m.host_w1_p(cand), m.eb.total());
+                    cudaMemcpyAsync(m.gpu_slot_base(victim_slot, m.eb),
+                                    g.h_promo_ring[ri], m.eb.total(),
+                                    cudaMemcpyHostToDevice, g.copy_stream);
+                }
                 cudaEventRecord(g.promo_ring_ev[ri], g.copy_stream);
                 g.promo_ring_cur = (ri + 1) % GpuCtx::PROMO_RING;
                 m.promo_cands[launched] = cand;
@@ -3318,8 +3462,17 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         size_t fb = 0, tb = 0;
         cudaMemGetInfo(&fb, &tb);
         free_vram[(size_t)i] = fb;
-        NC_CUDA_CHECK(cudaStreamCreate(&g.stream));
-        NC_CUDA_CHECK(cudaStreamCreateWithFlags(&g.copy_stream, cudaStreamNonBlocking));
+        if (nc_sm89_fast_enabled()) {
+            // Phase 3.1b: compute stream highest priority, copy stream lowest,
+            // so promotion H2D never delays compute issue on the same device.
+            int pri_lo = 0, pri_hi = 0;
+            NC_CUDA_CHECK(cudaDeviceGetStreamPriorityRange(&pri_lo, &pri_hi));
+            NC_CUDA_CHECK(cudaStreamCreateWithPriority(&g.stream, cudaStreamNonBlocking, pri_hi));
+            NC_CUDA_CHECK(cudaStreamCreateWithPriority(&g.copy_stream, cudaStreamNonBlocking, pri_lo));
+        } else {
+            NC_CUDA_CHECK(cudaStreamCreate(&g.stream));
+            NC_CUDA_CHECK(cudaStreamCreateWithFlags(&g.copy_stream, cudaStreamNonBlocking));
+        }
         if (cublasCreate(&g.cublas) != CUBLAS_STATUS_SUCCESS) { err = "cublasCreate failed"; return false; }
         cublasSetMathMode(g.cublas, CUBLAS_DEFAULT_MATH);
         // h_promo_ring is allocated after MoE layer metadata is loaded (to match max per-layer m.eb.total())
@@ -3587,6 +3740,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     impl_->gdp_states.resize((size_t)cfg_.num_gdp_layers);
     impl_->dsa_caches.resize((size_t)cfg_.num_dsa_layers);
     size_t total_ram_bytes = 0;
+    size_t total_pinned_ram_bytes = 0; // Phase 3.1a
 
     for (int b = 0; b < n_blocks; ++b) {
         const auto& spec = cfg_.blocks[(size_t)b];
@@ -4082,6 +4236,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             total_vram_exp += mp->vram_slots;
             total_peer_exp += mp->peer_vram_slots;
             total_ram_bytes += mp->host_arena_bytes;
+            if (__atomic_load_n(&mp->host_arena_pinned, __ATOMIC_ACQUIRE)) total_pinned_ram_bytes += mp->host_arena_bytes;
             placement_.expert_vram_gib[(size_t)gi] += (double)((size_t)mp->vram_slots * mp->eb.total()) / (1024.0 * 1024.0 * 1024.0);
             placement_.peer_expert_vram_gib += (double)((size_t)mp->peer_vram_slots * mp->eb.total()) / (1024.0 * 1024.0 * 1024.0);
         }
@@ -4164,6 +4319,8 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     }
     reset_state();
 
+    impl_->start_background_pinning();
+
     double load_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (!opts.quiet) {
         std::fprintf(stderr, "[nc] Loaded in %.2fs | CPU=%d thr (mxfp4=%s, sk=%s) | FP8=%d KQ_lin=%d KQ_exp=%d SK=%d | P2P=%d | overlap=%d | promote=%d | MTP=%d | eprof=%d | kv=%s | chunk=%d\n",
@@ -4193,10 +4350,11 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                          placement_.peer_slots_per_moe, cfg_.num_experts,
                          100.0 * placement_.peer_slots_per_moe / cfg_.num_experts);
         }
-        std::fprintf(stderr, "[nc]   Total VRAM experts: %d/%d (%.1f%%, peer=%d) | Host RAM experts: %.2f GiB\n",
+        std::fprintf(stderr, "[nc]   Total VRAM experts: %d/%d (%.1f%%, peer=%d) | Host RAM experts: %.2f GiB (pinned %.2f GiB)\n",
                      total_vram_exp + total_peer_exp, total_moe_exp,
                      100.0 * (total_vram_exp + total_peer_exp) / total_moe_exp,
-                     total_peer_exp, placement_.expert_ram_gib);
+                     total_peer_exp, placement_.expert_ram_gib,
+                     (double)total_pinned_ram_bytes / (1024.0 * 1024.0 * 1024.0));
     }
     return true;
 }
