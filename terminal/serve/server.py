@@ -7100,11 +7100,15 @@ class Service:
             # REASON MODES (2026-12-18): a DavidAU Inkling template answers to modes - the picker
             # must fire here too, not only in the stock-template branch below. Mode lands after
             # the dialect kwargs (which would erase a persona name), pairs splice like elsewhere.
-            _mode_i = self._reason_for(messages)
+            _rf = getattr(self, "_reason_for", None)
+            _mode_i = _rf(messages) if _rf is not None else None
             if _mode_i:
                 tk = apply_reason_mode(tk, _mode_i)
             rendered = self.template.render(inkling_dialect.prepare_messages(messages, has_tools=bool(tools), thinking=on), tools=tools, **tk)
-            return inkling_dialect.finish_prompt(self.splice_reason_pair(rendered, _mode_i) + tail, has_tools=bool(tools), thinking=on)
+            _sp = getattr(self, "splice_reason_pair", None)
+            if _sp is not None and _mode_i:
+                rendered = _sp(rendered, _mode_i)
+            return inkling_dialect.finish_prompt(rendered + tail, has_tools=bool(tools), thinking=on)
         mode = self._reason_for(messages)       # REASON MODES: the mode names the template's system block (the fork), on top of Inkling's thinking kwargs (upstream)
         effort = kwargs.get("reasoning_effort")
         off = not thinking_enabled(kwargs)
