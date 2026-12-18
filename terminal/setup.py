@@ -782,9 +782,9 @@ DAU_IQ3_S_SHARDS = {
 # 2026-10-17.  The reason-mode flavor is content-based (the server reads the template the tokenizer export
 # writes from his file: reason_mods + {REASON} present = dau dialect, absent = the feature stays off with a
 # banner that says so) - the regular card documents the modes, and the server decides by bytes, not by trust.
-DAUREG_IQ3_S_SHARDS = {
+DAUREG_IQ3_S_SHARDS = {   # 2026-12-18: the Turbo-Brilliance 2.0 UnslothUD repo's shard 1 (metadata grew; shard 2 is byte-identical to the old Reasoning-Instruct repo's)
     "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf":
-        (54817741024, "8a14ab07ca7b54619e6b250cd1d83f97f79ab7eef3caf8ee9e6543bc9ac6a193"),
+        (54817762400, "7369c96d6e5e8b2a36fe633b546e52d112cfaad60db1266d9310a039d10bfdc2"),
     "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf":
         (28800138432, "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113"),
 }
@@ -975,7 +975,7 @@ FAMILIES = {
                "by": "DavidAU's reason-mode re-quant of the original IQ3_S, without the abliteration",
                "about": "the {REASON:} model in its regular dress: the same reason modes, the same size and "
                         "speed as IQ3_S; the abliterated family is the one with the refusal shaping removed",
-               "hf": hf("DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF"),
+               "hf": hf("DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-2.0-50x-UnslothUD-GSQ-RCO-GGUF"),
                "file": "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-0000{i}-of-00002.gguf", "tag": "daureg-",
                "mmproj_hf": hf("ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF"),
                "mmproj": "mmproj-Qwen3.8-Flash-Next-BF16.gguf", "name": "qwen3.8-flash-next-tb-regular",

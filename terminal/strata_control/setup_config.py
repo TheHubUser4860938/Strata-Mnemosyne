@@ -112,6 +112,33 @@ def neutral_profile_if_other_shape(shipped, first_shard, pack, GGUFFile, say=pri
         return Path(shipped)
 
 
+# DavidAU fixed chat templates (owner law 2026-12-18): the repo carries the fixed
+# Turbo-Brilliance templates per architecture; setup swaps the matching one into the
+# pack's tokenizer dir at install time, replacing whatever template the GGUF shipped.
+DAU_FIXED_TEMPLATE_KEYS = {
+    "dau": "Qwen3.8-Flash-Next", "daureg": "Qwen3.8-Flash-Next",
+    "dau4": "Qwen4-35B-A3B", "dau4deckard": "Qwen4-35B-A3B",
+}
+
+
+def swap_dau_fixed_template(inp, say=print) -> None:
+    """Copy the repo's fixed DavidAU template for this setup family into the pack.
+    Fail-soft: a missing pack dir or template leaves the shipped template in place."""
+    key = DAU_FIXED_TEMPLATE_KEYS.get(str(getattr(inp, "family", "") or ""))
+    pack = getattr(inp, "pack", None)
+    if not key or pack is None:
+        return
+    src = Path(__file__).resolve().parent.parent / "serve" / "DavidAU-fixed-chattemplate" / key / "chat_template.jinja"
+    dst = Path(pack) / "tokenizer" / "chat_template.jinja"
+    try:
+        if src.is_file() and dst.parent.is_dir():
+            import shutil
+            shutil.copyfile(src, dst)
+            say(f"  DavidAU fixed chat template swapped in ({key})")
+    except OSError as e:
+        say(f"  DavidAU fixed chat template: swap failed ({e}) - the model's own template stands")
+
+
 def config_for(inp: SetupInputs, lib) -> SetupConfig:
     # ---- the names the body uses: what setup decided (inp) and the helpers (lib)
     a = inp.a
@@ -488,6 +515,7 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
         # outranks it as always. Injects with thinking on and off both (measured), so every harness
         # dialect gets the framing.
         cfg["reason_mode"] = "auto"
+    swap_dau_fixed_template(inp, say=say)   # fixed template into the pack (dau families; no-op otherwise)
     fetch_embedder(ROOT, data)
     _dec_ready = bool(fetch_decision_model(ROOT, data)) if fetch_decision_model else False
     if helper_models_cfg:
