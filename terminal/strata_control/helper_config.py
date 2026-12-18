@@ -46,20 +46,26 @@ DECISION_DEFAULTS = {
     "dedup_prefilter": True, "inter_turn_loop_detector": True,
     "systemone_endpoint": True, "scan_tool_outputs": False,
     "background_idle_only": True,
-    # arc-controller (arc-decide executive around the primary LLM): every new
-    # behaviour is opt-in and default-safe - a present block with none of these
-    # keys keeps the Phase-7 path byte-identical. Flip per A/B leg on
-    # /tank/Memory-Tests (docs/MEMORY_ARC_CONTROLLER.md).
-    "pre_turn_batch_enabled": False, "standalone_expansion_enabled": False,
-    "temporal_order_enabled": False, "shelf_route_decision_enabled": False,
-    "recall_rerank_enabled": False, "recall_min_relevant": 0.35,
+    # arc-controller (arc-decide executive around the primary LLM). The MEMORY
+    # layer is on by default (owner decision 2026-12-18): pre-turn batch,
+    # standalone expansion, rerank+abstention, temporal shaping, shelf routing,
+    # session diversity, write grounding and idle hygiene ship enabled in the
+    # merged decision_model block. The Phase 2/3 executive features (effort
+    # routing, draft verify, tool pre-flight, dynamic tool picks, satisfaction
+    # loop, selective scan) stay opt-in. Every key is a plain bool/number in
+    # the config block: set any of them false (or the cap back to 0) and that
+    # arm returns to the Phase-7 path byte-identical - no restart-time code
+    # change, just edit the block (docs/MEMORY_ARC_CONTROLLER.md).
+    "pre_turn_batch_enabled": True, "standalone_expansion_enabled": True,
+    "temporal_order_enabled": True, "shelf_route_decision_enabled": True,
+    "recall_rerank_enabled": True, "recall_min_relevant": 0.35,
     "recall_candidate_k": 32, "recall_rerank_top_n": 0,
-    "dedup_contradiction_sim": 0.70, "temporal_timestamps_enabled": False,
-    "session_diversity_cap": 0, "effort_routing_enabled": False,
+    "dedup_contradiction_sim": 0.70, "temporal_timestamps_enabled": True,
+    "session_diversity_cap": 4, "effort_routing_enabled": False,
     "concise_max_tokens": 1024, "draft_verify_enabled": False,
     "tool_preflight_enabled": False, "tool_risk_threshold": 2.0,
     "dynamic_tool_loading_enabled": False, "satisfaction_loop_enabled": False,
-    "remember_supported_enabled": False, "idle_hygiene_enabled": False,
+    "remember_supported_enabled": True, "idle_hygiene_enabled": True,
     "selective_tool_scan_enabled": False,
 }
 

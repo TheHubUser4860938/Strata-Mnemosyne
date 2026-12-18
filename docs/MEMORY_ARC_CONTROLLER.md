@@ -29,7 +29,12 @@ multi-model `model_tier` routing and no two-model escalation.
    returns None and the old path runs byte-identical. Token-count mirror
    routes (`count_only`) ask nothing. The CPU coordinator lock is untouched.
 6. **Every behaviour is flag-gated in `decision_model` config**
-   (`strata_control/helper_config.DECISION_DEFAULTS`), default-safe/off.
+   (`strata_control/helper_config.DECISION_DEFAULTS`). The memory layer
+   (pre-turn batch, standalone expansion, rerank/abstention, temporal
+   shaping, shelf routing, session diversity, write grounding, idle
+   hygiene) is **on by default** in the shipped schema (owner decision
+   2026-12-18); the Phase 2/3 executive features are opt-in. Every flag is
+   a plain bool/number in the block - see "Flipping flags" below.
 
 ## Phases
 
@@ -57,7 +62,8 @@ multi-model `model_tier` routing and no two-model escalation.
   the router is on its DEMOTE arm (`0 < route_demote < 1`, the additive arm).
   On the FILTER arm (`route_demote` 0) the pick is recorded in ctx but search
   stays global - a hard exclusion is never applied from a decision read.
-  Temporal reorder is separately opt-in (`temporal_order_enabled`).
+  Temporal reorder has its own switch (`temporal_order_enabled`, on by
+  default with the memory layer).
 - **1.5 Write guards**: `remember_case(gate_source=...)` gates on
   `supported` + `goal_status` for direct callers (`tool_remember` pre-gates
   and is judged once); `memory_remember` injection guard already existed -
@@ -105,13 +111,47 @@ multi-model `model_tier` routing and no two-model escalation.
   (frustrated >= 0.6 or goal_met < 0.4) bumps next effort low->high->max
   in ctx. Auto-CASE emission rides the existing `remember_case` gate.
 
+## Flipping flags
+
+All keys live in the `decision_model` block of the server config. Setup
+writes them from `DECISION_DEFAULTS`; `merge_defaults` fills any key an
+older config lacks, so flipping in the file is the only step (restart the
+server to apply). Set a memory flag `false` and that arm returns to the
+Phase-7 path byte-identical; set an opt-in feature `true` to try it.
+
+On by default (memory layer): `pre_turn_batch_enabled`,
+`standalone_expansion_enabled`, `temporal_order_enabled`,
+`shelf_route_decision_enabled`, `recall_rerank_enabled`,
+`temporal_timestamps_enabled`, `session_diversity_cap` (4),
+`remember_supported_enabled`, `idle_hygiene_enabled`.
+Opt-in (executive features): `effort_routing_enabled`,
+`draft_verify_enabled`, `tool_preflight_enabled`,
+`dynamic_tool_loading_enabled`, `satisfaction_loop_enabled`,
+`selective_tool_scan_enabled`.
+
+```json
+"decision_model": {
+  "pre_turn_batch_enabled": true,
+  "recall_rerank_enabled": true,
+  "effort_routing_enabled": false,
+  "draft_verify_enabled": false
+}
+```
+
+Costs to know before flipping the opt-ins on: the pre-turn batch is one
+extra decision call per turn, rerank is one call per candidate window
+(the shipped 32-candidate pool is the main added latency - lower
+`recall_candidate_k` to shrink it), draft verify can regenerate once per
+non-streaming turn, and pre-flight adds one call per tool call. All fail
+open when the decision model is off or over its token cap.
+
 ## Flags (all in `decision_model`, defaults from DECISION_DEFAULTS)
 
 `pre_turn_batch_enabled`, `standalone_expansion_enabled`,
 `temporal_order_enabled`, `shelf_route_decision_enabled`,
 `recall_rerank_enabled`, `recall_min_relevant` (0.35),
 `recall_candidate_k` (32), `recall_rerank_top_n` (0), `dedup_contradiction_sim`
-(0.70), `temporal_timestamps_enabled`, `session_diversity_cap` (0),
+(0.70), `temporal_timestamps_enabled`, `session_diversity_cap` (4),
 `effort_routing_enabled`, `concise_max_tokens` (1024),
 `draft_verify_enabled`, `tool_preflight_enabled`, `tool_risk_threshold` (2.0),
 `dynamic_tool_loading_enabled`, `satisfaction_loop_enabled`,

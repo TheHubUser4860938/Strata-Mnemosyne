@@ -291,5 +291,31 @@ class TestMemoryArcWiring(unittest.TestCase):
         self.assertEqual(m.idle_hygiene(), {"skipped": True})
 
 
+class TestShippedDefaults(unittest.TestCase):
+    """Owner decision 2026-12-18: the memory layer ships ON in the merged
+    decision_model block; executive features stay opt-in; an explicit false
+    in a user config always wins over the shipped default."""
+
+    def test_memory_layer_on_executive_off_by_default(self):
+        from strata_control.helper_config import merge_defaults
+        dm = merge_defaults({"decision_model": {"enabled": True}})["decision_model"]
+        for k in ("pre_turn_batch_enabled", "standalone_expansion_enabled",
+                  "temporal_order_enabled", "shelf_route_decision_enabled",
+                  "recall_rerank_enabled", "temporal_timestamps_enabled",
+                  "remember_supported_enabled", "idle_hygiene_enabled"):
+            self.assertIs(dm[k], True, k)
+        self.assertEqual(dm["session_diversity_cap"], 4)
+        for k in ("effort_routing_enabled", "draft_verify_enabled",
+                  "tool_preflight_enabled", "dynamic_tool_loading_enabled",
+                  "satisfaction_loop_enabled", "selective_tool_scan_enabled"):
+            self.assertIs(dm[k], False, k)
+
+    def test_explicit_false_wins_over_shipped_true(self):
+        from strata_control.helper_config import merge_defaults
+        dm = merge_defaults({"decision_model": {"enabled": True,
+                                                 "recall_rerank_enabled": False}})["decision_model"]
+        self.assertIs(dm["recall_rerank_enabled"], False)
+
+
 if __name__ == "__main__":
     unittest.main()
