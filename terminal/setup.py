@@ -17966,7 +17966,7 @@ def helper_models_cfg(data, ram=None, prev=None, decision_ready: bool = False) -
                 "decision_model": {"enabled": bool(decision_ready), "model_id": DECISION_REPO,
                                    "dir": str(base / "decisions" / DECISION_NAME),
                                    "onnx_file": "onnx/model.onnx", "questions_file": "questions.json",
-                                   "low_memory": True, "intra_op_num_threads": 4,
+                                   "low_memory": True, "intra_op_num_threads": 0,
                                    "inter_op_num_threads": 1, "max_foreground_tokens": 512,
                                    "injection_threshold": 0.9, "pre_recall_threshold": 0.3,
                                    "pre_recall_gate": True,
