@@ -11916,6 +11916,29 @@ def install_nemochonk(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
         cfg["base_family"] = family
         cfg["base_model"] = model_choice
         cfg["custom_source"] = _CUSTOM.get("source") or str(Path(model_path).resolve())
+    # memory-core fork seam (strata_control/setup_config.py): the same complete memory settings the
+    # main families write -- the Mnemosyne store block with this PC's tuning layer carried over
+    # (last_memory_block), the slot save dir, and the embedder/decision_model helper blocks.  On
+    # except with --memory off.  No helpers are downloaded here: main-family setup fetches them,
+    # a missing embedder runs the store lexical by the fork's law, and on a lived-in box the
+    # prev blocks already point at the fetched ONNX files.
+    cfg.setdefault("sampling", {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005})
+    if str(getattr(a, "memory", "on") or "on").strip().lower() != "off":
+        _data = getattr(a, "data_dir", None) or data_dir(ROOT)
+        _prev_mem = last_memory_block()
+        cfg["memory"] = fork_memory_cfg(ROOT, ram, model_choice, prev=_prev_mem, data=_data)
+        _pc = (_prev_mem or {}).get("cartridges")
+        _need = nemochonk_fit.HOST_EXPERTS_BASE_GIB + nemochonk_fit.MTP_HOST_RAM_GIB
+        if isinstance(_pc, dict) and float(ram or 0) - _need >= CARTRIDGE_MIN_HEADROOM_GB:
+            cfg["memory"]["cartridges"] = {"enabled": True, "class_prefixes": ["USR", "DEC"], "max_chars": 12000,
+                                           **_pc, "enabled": bool(_pc.get("enabled", True))}
+        cfg["slot_save_path"] = str(Path(_data) / "sessions")
+        cfg["slot_retain"] = 6
+        _dec_weights = (Path(_data) / "decisions" / DECISION_NAME / "onnx" / "model.onnx").is_file()
+        _prev_blocks = last_blocks()
+        if isinstance(_prev_blocks.get("decision_model"), dict):
+            _dec_weights = _dec_weights or bool(_prev_blocks["decision_model"].get("enabled"))
+        cfg.update(helper_models_cfg(_data, ram=ram, prev=_prev_blocks, decision_ready=_dec_weights))
     out = home() / f"strata-{tag.lower()}.json"
     write_config(out, cfg)
     say(f"\n  OK Saved {out}")

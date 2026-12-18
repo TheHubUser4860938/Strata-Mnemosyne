@@ -483,6 +483,10 @@ class TestNemochonkTui(unittest.TestCase):
             ch = strata_setup.choices_from_config(written)
             self.assertEqual(ch["family"], "nemochonk")
             self.assertEqual(ch["model"], "Q4_K_M")
+            written_cfg = json.loads(written.read_text(encoding="utf-8"))
+            for key in ("memory", "embedder", "decision_model", "slot_save_path", "slot_retain", "sampling"):
+                self.assertIn(key, written_cfg)
+            self.assertEqual(written_cfg["sampling"], {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005})
 
     def test_no_hardcoded_personal_windows_paths(self):
         setup_text = (TERMINAL_DIR / "setup.py").read_text(encoding="utf-8")
