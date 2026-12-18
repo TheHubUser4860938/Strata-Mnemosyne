@@ -220,8 +220,9 @@ class Offering(unittest.TestCase):
     def test_nvidia_and_amd_offer_them_when_no_engine_is_installed_or_it_is_new_enough(self):
         for version in (None, "0.1.76", "0.1.76.1", "0.2.0"):
             with engine(version):
+                kq = F.KQ_BUILDS if version in (None, "0.2.0") else ()                     # the kquants (public) need engine 0.1.81
                 for be in ("cuda", "hip", None):
-                    self.assertEqual(F.offered_builds(be), F.BUILDS + UD + ABLGSQ + GSQ_OLD + UKIS_OLD + HER_UD + HER_OLD + DAUTB_OLD + DAUNEO, (version, be))
+                    self.assertEqual(F.offered_builds(be), F.BUILDS + UD + ABLGSQ + GSQ_OLD + UKIS_OLD + HER_UD + HER_OLD + DAUTB_OLD + DAUNEO + kq, (version, be))
                     self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ2_S", be))
 
     def test_the_released_engines_do_not_have_the_kernels_so_the_builds_are_hidden_and_the_rest_is_what_it_was(self):
@@ -241,7 +242,7 @@ class Offering(unittest.TestCase):
         with engine("0.1.74.1"):
             self.assertEqual(F.offered_builds("metal"), F.BUILDS + UD + HER_UD + DAUNEO)
         with engine(None):
-            self.assertEqual(F.offered_builds("sycl"), UD + ABLGSQ + GSQ + UKIS + HER + DAUTB + DAUNEO + F.BUILDS)
+            self.assertEqual(F.offered_builds("sycl"), UD + ABLGSQ + GSQ + UKIS + HER + DAUTB + DAUNEO + F.KQ_BUILDS + F.BUILDS)
             self.assertIn("not offered on a Mac", F.gsq_hidden("GSQ-RCO-IQ2_S", "metal"))
             self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ3_XXS", "sycl"))
 
@@ -280,7 +281,7 @@ class Offering(unittest.TestCase):
                 with mock.patch.dict("os.environ", {"STRATA_APP_VERSION": app}):
                     self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ3_S", "cuda"), app)
                     old = app.strip().startswith(("0.2.29", "0.2.30"))          # the 0.2.29 and 0.2.30 apps' tables name neither UD-Q4_K_M nor the abliterated builds (0.2.31)
-                    self.assertEqual(F.offered_builds("hip"), F.BUILDS + ((UD_029 + GSQ_OLD + HER_UD + DAUTB_OLD + DAUNEO) if old else (UD + ABL + GSQ_OLD + UKIS_OLD + HER_UD + HER_OLD + DAUTB_OLD + DAUNEO)), app)
+                    self.assertEqual(F.offered_builds("hip"), F.BUILDS + ((UD_029 + GSQ_OLD + HER_UD + DAUTB_OLD + DAUNEO) if old else (UD + ABL + GSQ_OLD + UKIS_OLD + HER_UD + HER_OLD + DAUTB_OLD + DAUNEO + F.KQ_BUILDS)), app)    # the kquants need app 0.2.32
             with mock.patch.dict("os.environ", {}):
                 os.environ.pop("STRATA_APP_VERSION", None)
                 self.assertIsNone(F.app_too_old("gsq_rco"))

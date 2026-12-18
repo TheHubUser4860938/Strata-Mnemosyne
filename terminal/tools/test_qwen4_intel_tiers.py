@@ -16,7 +16,7 @@ from strata_control import qwen4_family as F, qwen4_fit  # noqa: E402
 
 TIERS = tuple(F.BUILDS)
 UD = tuple(g for g in F.GGUF_BUILDS if g not in F.GSQ_BUILDS)
-ALL_GGUFS = tuple(g for g in F.GGUF_BUILDS if g not in F.KQ_BUILDS)          # the kquants rows stay hidden while their files are not published (KQ_PUBLIC) and below engine 0.1.80
+ALL_GGUFS = tuple(g for g in F.GGUF_BUILDS if g not in F.KQ_BUILDS)          # the GGUF rows before the kquants (these are offered from engine 0.1.81: ggufs_for)
 FLAG = F.ENGINE_CAPABILITY_FLAGS["sycl_tiers"]
 
 
@@ -38,7 +38,9 @@ def tearDownModule():
 
 
 def ggufs_for(version):
-    return ALL_GGUFS if version in ("0.1.76", "0.2.0", None) else UD
+    kq = F.KQ_BUILDS if version in ("0.2.0", None) else ()                     # the kquants (public): from engine 0.1.81, or no engine yet (the install brings it)
+    rows = set(ALL_GGUFS + kq) if version in ("0.1.76", "0.2.0", None) else set(UD)
+    return tuple(g for g in F.GGUF_BUILDS if g in rows)                         # the family table's order (the fork's table has the Deckard rows after the kquants)
 
 
 def engine(declares=True, holds_program=True, windows=True, version="0.1.75"):
@@ -140,8 +142,9 @@ class Features(unittest.TestCase):
                 self.assertFalse(F.parallel_offered(build, "sycl"), build)
                 self.assertEqual(F.parallel_args(8, build, "sycl"), [])
                 self.assertEqual(F.ram_reserve_args(build, "sycl", 4096), [])
-                self.assertEqual(F.parallel_args(8, build, "hip"), ["--parallel", "8"])           # AMD, the standalone host: as before
-                self.assertEqual(F.ram_reserve_args(build, "hip", 4096), ["--ram-reserve-mib", "4096"])
+                saved = {F.SAVED_Q4LITE_ENV: "1"}                                                  # AMD, a saved config still on the standalone host: as before
+                self.assertEqual(F.parallel_args(8, build, "hip", env=saved), ["--parallel", "8"])
+                self.assertEqual(F.ram_reserve_args(build, "hip", 4096, env=saved), ["--ram-reserve-mib", "4096"])
 
     def test_the_withheld_flags_of_an_intel_tier_are_still_named(self):
         self.assertEqual(set(F.INTEL_TIER_WITHHELD_FLAGS), {"--kv", "--vram-reserve", "--parallel", "--batch", "--slots", "--ram-reserve-mib"})

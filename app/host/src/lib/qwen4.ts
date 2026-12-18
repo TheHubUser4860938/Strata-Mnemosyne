@@ -56,7 +56,8 @@ export const QWEN4_GGUF_BUILDS = [
   'GSQ-RCO-IQ2_S', 'GSQ-RCO-Q2_K_XL', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S',
   'UkisAI-GSQ-RCO-IQ2_S', 'UkisAI-GSQ-RCO-Q2_K_XL', 'UkisAI-GSQ-RCO-IQ3_XXS', 'UkisAI-GSQ-RCO-IQ3_S',
   'HereticUD-IQ4_XS', 'HereticUD-Q4_K_XL', 'HereticUD-Q5_K_XL', 'HereticUD-Q8_K_XL', 'HereticGSQ-RCO-Q2_K_XL', 'HereticGSQ-RCO-IQ3_S',
-  'GSQ-RCO-IQ2_S-tb', 'GSQ-RCO-Q2_K_XL-tb', 'GSQ-RCO-IQ3_XXS-tb', 'GSQ-RCO-IQ3_S-tb', 'TBrill-IQ4_XS', 'TBrill-Q4_K_M', 'TBrill-Q5_K_M', 'TBrill-Q6_K', 'TBrill-Q8_0', 'GSQ-RCO-Q3_K_XXS', 'GSQ-RCO-Q3_K', 'GSQ-RCO-Q3_K_XL', 'GSQ-RCO-Q4_K_S'] as const;
+  'GSQ-RCO-IQ2_S-tb', 'GSQ-RCO-Q2_K_XL-tb', 'GSQ-RCO-IQ3_XXS-tb', 'GSQ-RCO-IQ3_S-tb', 'TBrill-IQ4_XS', 'TBrill-Q4_K_M', 'TBrill-Q5_K_M', 'TBrill-Q6_K', 'TBrill-Q8_0', 'GSQ-RCO-Q3_K_XXS', 'GSQ-RCO-Q3_K', 'GSQ-RCO-Q3_K_XL', 'GSQ-RCO-Q4_K_S',
+  'Deckard-IQ1_M', 'Deckard-IQ1_S', 'Deckard-IQ2_M', 'Deckard-IQ2_S', 'Deckard-IQ2_XS', 'Deckard-IQ2_XXS', 'Deckard-IQ3_M', 'Deckard-IQ3_S', 'Deckard-IQ3_XS', 'Deckard-IQ3_XXS', 'Deckard-IQ4_XS', 'Deckard-Q2_K', 'Deckard-Q2_K_S', 'Deckard-Q3_K_L', 'Deckard-Q3_K_M', 'Deckard-Q3_K_S', 'Deckard-Q4_0', 'Deckard-Q4_1', 'Deckard-Q4_K_M', 'Deckard-Q4_K_S', 'Deckard-Q5_K_M', 'Deckard-Q5_K_S', 'Deckard-Q6_K'] as const;
 export const QWEN4_GGUF_BUILD = QWEN4_GGUF_BUILDS[0];
 export const QWEN4_GGUF_TITLES: Readonly<Record<string, string>> = Object.freeze({
   'UD-Q4_K_XL': 'UD-Q4_K_XL (Unsloth GGUF)', 'UD-IQ3_XXS': 'UD-IQ3_XXS (Unsloth GGUF)', 'UD-IQ4_XS': 'UD-IQ4_XS (Unsloth GGUF)', 'UD-Q4_K_M': 'UD-Q4_K_M (Unsloth GGUF)', 'UD-Q5_K_XL': 'UD-Q5_K_XL (Unsloth GGUF)', 'UD-Q6_K_XL': 'UD-Q6_K_XL (Unsloth GGUF)', 'UD-Q8_K_XL': 'UD-Q8_K_XL (Unsloth GGUF)',
@@ -66,6 +67,8 @@ export const QWEN4_GGUF_TITLES: Readonly<Record<string, string>> = Object.freeze
   'HereticUD-IQ4_XS': 'HereticUD-IQ4_XS (Swift heretic, OS-Software GGUF)', 'HereticUD-Q4_K_XL': 'HereticUD-Q4_K_XL (Swift heretic, OS-Software GGUF)', 'HereticUD-Q5_K_XL': 'HereticUD-Q5_K_XL (Swift heretic, OS-Software GGUF)', 'HereticUD-Q8_K_XL': 'HereticUD-Q8_K_XL (Swift heretic, OS-Software GGUF)', 'HereticGSQ-RCO-Q2_K_XL': 'HereticGSQ-RCO-Q2_K_XL (Swift heretic, OS-Software GGUF)', 'HereticGSQ-RCO-IQ3_S': 'HereticGSQ-RCO-IQ3_S (Swift heretic, OS-Software GGUF)',
   'GSQ-RCO-IQ2_S-tb': 'GSQ-RCO-IQ2_S-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'GSQ-RCO-Q2_K_XL-tb': 'GSQ-RCO-Q2_K_XL-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'GSQ-RCO-IQ3_XXS-tb': 'GSQ-RCO-IQ3_XXS-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'GSQ-RCO-IQ3_S-tb': 'GSQ-RCO-IQ3_S-tb (Turbo-Brilliance GSQ-RCO GGUF)', 'TBrill-IQ4_XS': 'TBrill-IQ4_XS (Turbo-Brilliance GGUF)', 'TBrill-Q4_K_M': 'TBrill-Q4_K_M (Turbo-Brilliance GGUF)', 'TBrill-Q5_K_M': 'TBrill-Q5_K_M (Turbo-Brilliance GGUF)', 'TBrill-Q6_K': 'TBrill-Q6_K (Turbo-Brilliance GGUF)', 'TBrill-Q8_0': 'TBrill-Q8_0 (Turbo-Brilliance GGUF)',
   'GSQ-RCO-Q3_K_XXS': 'GSQ-RCO-Q3_K_XXS (ISTA-DASLab GGUF)', 'GSQ-RCO-Q3_K': 'GSQ-RCO-Q3_K (ISTA-DASLab GGUF)', 'GSQ-RCO-Q3_K_XL': 'GSQ-RCO-Q3_K_XL (ISTA-DASLab GGUF)', 'GSQ-RCO-Q4_K_S': 'GSQ-RCO-Q4_K_S (ISTA-DASLab GGUF)',
+  'Deckard-IQ1_M': 'Deckard-IQ1_M (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-IQ1_S': 'Deckard-IQ1_S (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-IQ2_M': 'Deckard-IQ2_M (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-IQ2_S': 'Deckard-IQ2_S (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-IQ2_XS': 'Deckard-IQ2_XS (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-IQ2_XXS': 'Deckard-IQ2_XXS (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-IQ3_M': 'Deckard-IQ3_M (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-IQ3_S': 'Deckard-IQ3_S (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-IQ3_XS': 'Deckard-IQ3_XS (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-IQ3_XXS': 'Deckard-IQ3_XXS (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-IQ4_XS': 'Deckard-IQ4_XS (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-Q2_K': 'Deckard-Q2_K (Heavy Deckard Uncensored Turbo-Brilliance GGUF)',
+  'Deckard-Q2_K_S': 'Deckard-Q2_K_S (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-Q3_K_L': 'Deckard-Q3_K_L (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-Q3_K_M': 'Deckard-Q3_K_M (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-Q3_K_S': 'Deckard-Q3_K_S (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-Q4_0': 'Deckard-Q4_0 (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-Q4_1': 'Deckard-Q4_1 (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-Q4_K_M': 'Deckard-Q4_K_M (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-Q4_K_S': 'Deckard-Q4_K_S (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-Q5_K_M': 'Deckard-Q5_K_M (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-Q5_K_S': 'Deckard-Q5_K_S (Heavy Deckard Uncensored Turbo-Brilliance GGUF)', 'Deckard-Q6_K': 'Deckard-Q6_K (Heavy Deckard Uncensored Turbo-Brilliance GGUF)',
 });
 export const QWEN4_GGUF_TITLE = QWEN4_GGUF_TITLES[QWEN4_GGUF_BUILD];
 /** The canonical GGUF build a model name means ("qwen4-35b-a3b-ud-iq4_xs" or "UD-IQ4_XS" -> "UD-IQ4_XS"), else null. */
@@ -114,27 +117,7 @@ export const QWEN4_RAM_RESERVE_WORK_HINT = 'Keeps 20% of memory free for other p
 export const QWEN4_RAM_RESERVE_PERFORMANCE_HINT = 'Keeps 2 GB of memory free for the system.';
 export const qwen4RamReserveHint = (profile?: string | null): string => String(profile ?? '').toLowerCase() === 'performance' ? QWEN4_RAM_RESERVE_PERFORMANCE_HINT : QWEN4_RAM_RESERVE_WORK_HINT;
 
-/** Opt-in switch to run Qwen4 `.strata` tiers on the main `strata` engine on CUDA/HIP/SYCL (mirrors server/qwen4.mjs and terminal/strata_control/qwen4_family.py). Unset: NVIDIA and Intel always run the tiers on the main engine (one engine, owner 2026-12-14; 0 changes nothing there), AMD keeps strata-q4-lite; 1 puts an AMD tier on the main engine, 0 keeps strata-q4-lite. */
-export const QWEN4_ON_MAIN_ENV = 'STRATA_QWEN4_ON_MAIN';
-export const QWEN4_ON_MAIN_CAPABILITY = 'strata_on_main';
-export const QWEN4_ON_MAIN_SWITCH = Object.freeze({
-  id: 'qwen4_on_main',
-  label: 'Use main strata engine',
-  group: 'Serving',
-  hint: 'Always use the main strata engine for Compact/Balanced/Ultra (sets STRATA_QWEN4_ON_MAIN=1). Only AMD needs it: on NVIDIA, Intel and Mac every tier runs on the main strata engine (one engine, 0.2.32).',
-  default: 'off' as const,
-  env: Object.freeze({ [QWEN4_ON_MAIN_ENV]: '1' }),
-});
-export const qwen4OnMainChoice = (env?: Record<string, string> | null): boolean => {
-  const raw = env?.[QWEN4_ON_MAIN_ENV];
-  return raw !== undefined && raw !== null && String(raw).trim() !== '' && !['0', 'false', 'off', 'no'].includes(String(raw).trim().toLowerCase());
-};
-export function qwen4OnMainPatch(on: boolean, prevEnv?: Record<string, string> | null): Record<string, string> {
-  const next = { ...(prevEnv ?? {}) };
-  if (on) next[QWEN4_ON_MAIN_ENV] = '1';
-  else delete next[QWEN4_ON_MAIN_ENV];
-  return next;
-}
+/** STRATA_QWEN4_ON_MAIN is retired (0.2.34): every Qwen4 .strata tier runs on the main `strata` engine on every backend (AMD too: no package holds strata-q4-lite), so the app has no switch for it. */
 
 /** What choosing a word table really adds to the download, for its option's words: Control's download_extra_gb (the chosen table INSTEAD of the build's own, each counted only when it is not on
  *  the disk), never below 0.  withWordTable moves the total by the same figure, so the option and the total always agree. */

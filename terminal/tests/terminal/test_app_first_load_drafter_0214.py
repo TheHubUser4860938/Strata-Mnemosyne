@@ -34,6 +34,7 @@ def _plan(**kw) -> dict:
 
 class SetupFirstLoadAndStartAgree(unittest.TestCase):
     def test_on_a_12_gb_and_a_24_gb_cuda_card(self):
+        """(sm_89: on an sm_86 card with known memory outside the 12 GB class, Auto is the MTP for IQ3_S since 0.2.32, drafting.AUTO_MTP_FASTER; test_drafting_auto_mtp_sm86.py)"""
         for vram_mib, expected in ((12288, "mtp"), (24576, "dflash2")):
             with self.subTest(vram_mib=vram_mib), tempfile.TemporaryDirectory() as tmp, \
                     mock.patch.object(drafting_cmd, "_hardware", return_value=("cuda", ["sm_89"])), \
