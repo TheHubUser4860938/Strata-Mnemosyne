@@ -30,6 +30,17 @@ class QuietCallers(unittest.TestCase):
                 self.assertEqual(lines, [], kind)                    # (the waiting line comes after 5 s; these end sooner)
                 self.assertLess(time.monotonic() - started, 5, kind)
 
+    def test_a_caller_that_passes_no_timeout_of_its_own_is_bounded_too(self):
+        """The fixture's own guarantee: "never answers" cannot hold a call that gives no timeout. Before 2026-12-04 the scaled windows reached
+        only callers that passed one, and urllib's None waited forever (the 11-minute terminal-suite wedge)."""
+        import urllib.request
+        from strata_control import netpolicy
+        with net_dead.dead_feed("never answers") as dead:
+            started = time.monotonic()
+            with self.assertRaises((OSError, urllib.error.URLError)):
+                netpolicy.urlopen(urllib.request.Request(dead), timeout=None)
+            self.assertLess(time.monotonic() - started, 5)
+
     def test_the_driver_floor_read_is_silent(self):
         for kind in net_dead.KINDS:
             with net_dead.dead_feed(kind) as dead:

@@ -2,7 +2,9 @@ r"""pytest: setup.py's data-folder migration (#198) saves the data folder it set
 (%APPDATA%\Strata\settings.json, ~/.config/strata/settings.json) and can MOVE model files from a folder it finds there.
 A test that reaches it must never touch the real file, so the whole session gets its own config home."""
 import os
+import shutil
 import tempfile
+from pathlib import Path
 
 import pytest as _pytest
 
@@ -70,6 +72,38 @@ os.environ["XDG_CONFIG_HOME"] = _home
 os.environ["LOCALAPPDATA"] = _home
 os.environ["XDG_STATE_HOME"] = _home
 os.environ["XDG_DATA_HOME"] = _home
+# (2026-10-24) The isolation had one blind spot: an EMPTY config home makes data_dir() fall
+# back to the beside-the-install default, so every test gated on "the model is downloaded on
+# this box" skipped ON THE BOX THAT HAS THE MODELS - the real-embedder smokes (bge since
+# 2026-10-14, embeddinggemma-2 since 2026-10-24) never actually ran under pytest here, and a
+# green suite hid it. The fix keeps the law and restores the fact: copy the real settings
+# file in (reads see the box, writes still land in the session's throwaway home). A box with
+# no settings file changes behavior not at all - same empty home as before.
+try:
+    import pwd as _pwd  # posix: the true home, under which the settings file lives
+    _true_home = Path(_pwd.getpwuid(os.getuid()).pw_dir)
+except (ImportError, KeyError):
+    _true_home = None
+# (2026-10-25, the v0.2.4.2 merge round) The copy serves the SERVE suite and only the serve suite: its
+# real-embedder smokes are gated on "the model is on this box" - measured again today, not remembered:
+# serve/test_embedder.py is 10 passed with the copy, 2 passed + 8 skipped without it. tests/terminal
+# assumes the OPPOSITE (an empty config home), and with the box copied in, data_dir() answers this
+# box's folder - 1,696 GB free and the model files already there - so four of their plan/download-size
+# tests argue with the fixture instead of with the code. Measured on this box (RTX 4090, Linux, the
+# live server up, the checkout's own strata-*.json present): 35 distinct failures in the ten worst
+# files today, 31 with this scoping, 30 on a clean upstream v0.2.4.2 in the same conditions - the
+# fork-side delta is down to one test (its model menu is longer than the fixture's screen). So: a run
+# that names only tests/ gets the empty home upstream expects; any other run keeps the box.
+# STRATA_PYTEST_BOX_CONFIG=0 or 1 overrules the guess (a combined `pytest` of both suites wants =1 to
+# hold today's behavior, =0 to see the terminal suite as upstream's fixtures intend).
+_args = [a for a in __import__("sys").argv[1:] if not a.startswith("-")]
+_tests_only = bool(_args) and all(Path(a.replace("\\", "/")).parts[0] == "tests" for a in _args)
+_BOX_CFG = os.environ.get("STRATA_PYTEST_BOX_CONFIG", "0" if _tests_only else "1") != "0"
+if _true_home is not None and _BOX_CFG:
+    _src = _true_home / ".config" / "strata" / "settings.json"
+    if _src.is_file():
+        (_Path := Path(_home) / "strata").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(_src, _Path / "settings.json")
 # Run from PowerShell 7 (GitHub's Windows runners), PSModulePath names PowerShell 7's module folders first: a Windows PowerShell 5.1 child that a
 # test starts (install.ps1, fetch-node.ps1) then finds their Microsoft.PowerShell.Utility/Security and cannot load them ("Get-FileHash is not
 # recognized"). Keep only the folders that are not PowerShell 7's, as in a Windows PowerShell or cmd window.
@@ -199,6 +233,35 @@ def _guarded_getaddrinfo(host, *args, **kwargs):
 socket.socket.connect = _guarded_connect
 socket.socket.connect_ex = _guarded_connect_ex
 socket.getaddrinfo = _guarded_getaddrinfo
+
+# A test that blocks on a socket must fail, not hang the run (2026-12-04: the Terminal suite once sat in a read for 11 minutes at 0% CPU). A socket
+# created without a timeout of its own gets this one; code that passes its own (the network rule's 12 s / 30 s, a test's scaled windows) keeps it.
+# The per-test alarm below is the second net: a block on something that is not a socket (a thread join, a subprocess pipe) fails the test too.
+TEST_SOCKET_TIMEOUT_S = float(os.environ.get("STRATA_TEST_SOCKET_TIMEOUT", "120"))
+socket.setdefaulttimeout(TEST_SOCKET_TIMEOUT_S)
+TEST_TIMEOUT_S = float(os.environ.get("STRATA_TEST_TIMEOUT", "1800" if os.environ.get("STRATA_SLOW_NET_TESTS") == "1" else "300"))
+
+
+@pytest.fixture(autouse=True)
+def _a_test_never_hangs(request):
+    """Fail a test that runs longer than the limit and print every thread's stack first, instead of letting the run wait forever."""
+    import faulthandler
+    import signal
+    if not hasattr(signal, "SIGALRM"):
+        yield                                            # Windows has no alarm; the socket timeout above is the bound there
+        return
+
+    def expire(signum, frame):
+        faulthandler.dump_traceback()
+        raise TimeoutError(f"{request.node.nodeid} ran longer than {TEST_TIMEOUT_S:.0f} s; the stacks above say where it was")
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.alarm(max(1, int(TEST_TIMEOUT_S)))
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 @pytest.fixture(autouse=True)

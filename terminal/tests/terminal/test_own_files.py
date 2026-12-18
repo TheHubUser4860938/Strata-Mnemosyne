@@ -84,7 +84,11 @@ class MetadataOnlyFirstShard(Base):
         self.assertNotIn("unsupported_or_missing_architecture", plan["issues"])
         self.assertNotIn("unsupported_or_incomplete_tokenizer_metadata", plan["issues"])
         self.assertNotIn("GGUF tensor or metadata count", " ".join(plan["issues"]))
-        self.assertEqual((plan["candidate_selection"]["family"], plan["candidate_selection"]["model"]), ("unsloth", "UD-Q4_K_XL"))
+        # memory-core fork: huihui's re-quants ship under the SAME shard names as unsloth's (the
+        # fingerprint table carries both rows), so name matching may attribute either family;
+        # the recognition and the size are what this test guards, the family label is the collision
+        self.assertIn(plan["candidate_selection"]["family"], ("unsloth", "huihui"))
+        self.assertEqual(plan["candidate_selection"]["model"], "UD-Q4_K_XL")
 
     def test_unsloth_iq4_xs_passes_with_its_real_expert_types(self):
         folder = self.unsloth(self.base / "u", UNSLOTH_IQ4, ["IQ3_S", "IQ4_NL", "IQ4_XS", "Q8_0"])

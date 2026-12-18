@@ -46,9 +46,12 @@ class InkTokenizer(ByteTokenizer):
                 "<|content_invoke_tool_json|>", "<|end_message|>"]
 
 
-def scripted_generate(self, ids, max_new, sampling, cancel, embeddings=None):
+def scripted_generate(self, ids, max_new, sampling, cancel, embeddings=None, **kw):
     """The engine's side of the write: one Inkling reply, then filler, and no stop of its own --
-    the real engine without the server's stop ids also writes until the server's max_new."""
+    the real engine without the server's stop ids also writes until the server's max_new.
+    `**kw` is the drift fix (the Intel shim's shape, 0.2.20): the server calls this with every keyword its
+    own generate takes - prefill_only= (memory-core), and whatever the next shape engine adds - and a stub
+    that names them has to be edited the release after each one. Red 1 of 1 on the v0.2.25 merge."""
     opener = self.tok.encode("<|message_model|><|content_text|>", parse_special=True)
     body = self.tok.encode("The answer is 4.")
     end = self.tok.encode(END_TEXT, parse_special=True)

@@ -317,6 +317,7 @@ QWEN4_DRAFTER_MIB = {"dflash2": 580, "dflash2_selq4": 405}
 QWEN4_DRAFTER_GB = {name: int(mib / 10 + 0.5) / 100 for name, mib in QWEN4_DRAFTER_MIB.items()}
 _MARK_QWEN4_GEOM = b"512-wide GEMM tiles"          # engine/src/core/dflash2.cpp Qwen4 DF2P geometry check
 _MARK_DRAFT_TAP = b"--draft-tap"                   # engine/src/program/generate.cpp block-input tap support
+_MARK_Q4LITE_DF2 = b"dflash2=1"                    # strata-q4-lite --features CUDA capability marker
 # The same pack with the selector's two codebooks as Q4_0 rows (174 MiB less in graphics memory, ~88 expert slots; draft ms, acceptance and the committed text equal: RESULTS-DF2MEM.md
 # section 15). The idea and the bytes are nazeshinjite's: the community GGUF https://huggingface.co/nazeshinjite/Qwen3.8-Flash-Next-DFlash2-GGUF (Apache-2.0) stores the codebooks
 # as Q4_0, and tools/dflash2_pack.py --q4_0-selector / --convert-selector writes exactly those bytes (selector_predecessor sha256 55f70049...ffd28, selector_successor
@@ -439,6 +440,12 @@ SET_DEFAULTS = {
     ("metal", "iq3_s"): SetDefault("mtp"),
     ("cuda", "iq3_s"): SetDefault("dflash2", True, None, "resident", big_blackwell_conf=0.55),
     ("cuda", "unsloth-ud-iq4_xs-v31"): SetDefault("dflash2", True, None, "resident"),
+    # memory-core (the owner, 2026-11-09): this box's set — the Heretic v2 Swift 1.5 build (IQ4_NL) on a 4090 that
+    # streams its experts.  No upstream cell covers it, so the pack is UNMEASURED here: `where` "" (every CUDA card,
+    # not just the resident class) is the switch, and the conf stays the box's own (0.7) because tuned_conf is None.
+    # Measured on other cells: CUDA IQ3_S l620 x1.021, DGX Spark x1.032/x1.048, UD-IQ4_XS-v31 Spark x1.050, Metal
+    # +4.5%/+3.4% (tuned@0.7 vs stock@0.5), CUDA ids identical.  One line to remove if the A/B says otherwise.
+    ("cuda", "swift-1.5-flash-next-heretic-iq4_nl"): SetDefault("dflash2", True, None, ""),
     ("hip", "iq3_s"): SetDefault("dflash2", True, None, "gfx1151"),
     ("hip", "unsloth-ud-q4_k_xl"): SetDefault("dflash2", True, None, "gfx1151"),
     ("hip", "unsloth-ud-iq4_xs"): SetDefault("dflash2", True, None, "gfx1151"),
@@ -582,13 +589,16 @@ SLOT_RESERVE_MIB = 700       # the engine's default --vram-reserve-mib
 DEFAULT_CONTEXT = 131072     # --max-context when the arguments name none (the 128K default)
 
 #: model families (strata launch --family) the drafter was trained for and measured on: Qwen3.8-Flash-Next, its Gyro build and Unsloth's quantizations of the same weights
-#: (UD-IQ4_XS, UD-Q4_K_XL...; DFlash2 numbers measured on UD-Q4_K_XL on Strix, R9700 and M5 Max). Not Swift (UkisAI's fine-tune), Coder (ISTA-DASLab's coding version) or NVFP4:
-#: no DFlash2 acceptance numbers for them, they start the MTP.
-SUPPORTED_FAMILIES = ("qwen", "gyro", "unsloth")
+#: (UD-IQ4_XS, UD-Q4_K_XL...; DFlash2 numbers measured on UD-Q4_K_XL on Strix, R9700 and M5 Max). Not Coder (ISTA-DASLab's coding version) or NVFP4:
+#: no DFlash2 acceptance numbers for them, they start the MTP. memory-core adds heretic: Swift 1.5 shares Qwen3.8-Flash-Next's
+#: vocab and architecture (the MTP layer of the same family runs on it at 78.2% acceptance, measured 2026-10-30), and the owner
+#: wants the drafter A/B (2026-11-06); its acceptance numbers are what that experiment is for.
+SUPPORTED_FAMILIES = ("qwen", "gyro", "unsloth", "heretic")
 #: The model_name setup.py (and metal/setup_mac.py) write: f"{family name}-{model.lower()}": qwen3.8-flash-next-iq3_s, qwen3.8-flash-next-gyro-gyro-s,
 #: qwen3.8-flash-next-unsloth-ud-q4_k_xl. (Coder is qwen3.8-flash-next-coder-iq1_m, NVFP4 qwen3.8-flash-next-nvfp4-nvfp4: neither matches.) Mirrored in
 #: app/host/server/native-settings.mjs; tests/drafting.test.mjs keeps the two the same.
-_SUPPORTED_NAME = re.compile(r"^qwen3\.8-flash-next(-gyro-[a-z0-9._-]+|-unsloth-[a-z0-9._-]+|-(q|iq|tq)\d[a-z0-9_.]*)?$", re.IGNORECASE)
+_SUPPORTED_NAME = re.compile(r"^qwen3\.8-flash-next(-gyro-[a-z0-9._-]+|-unsloth-[a-z0-9._-]+|-(q|iq|tq)\d[a-z0-9_.]*)?$"
+                             r"|^swift-1\.5-flash-next-heretic(-[a-z0-9._-]+)?$", re.IGNORECASE)
 
 
 #: #5240: models DFlash2 runs on only when the person chooses it by name (Auto keeps the MTP): the Coder (ISTA-DASLab's coding version of the same weights,
@@ -855,6 +865,9 @@ def engine_reads_selector_q4(exe: str | os.PathLike[str] | None) -> bool:
     if not exe:
         return False
     try:
+        from strata_control import engine_component as ec
+        if ec.is_reference(str(exe)):        # a run config names the component, not a path (this box's `exe`: "component:strata-q4-lite")
+            exe = ec.resolve_reference(str(exe)) or exe
         path = Path(exe)
         stat = path.stat()
     except (OSError, ValueError):
@@ -939,7 +952,7 @@ def pack_ready(data_dir: str | Path | None, pack: str | Path | None = None) -> b
 
 
 _QWEN4_MODEL_RE = re.compile(r"(?:^|/)qwen4-35b-a3b(?:$|[-_.])", re.IGNORECASE)
-_qwen4_df2_caps: dict[tuple[str, int, int], bool] = {}
+_qwen4_df2_caps: dict[tuple[str, int, int, bool], bool] = {}
 
 
 def is_qwen4_model(model_name: str | None = None, family: str | None = None, *,
@@ -971,6 +984,26 @@ def is_qwen4_model(model_name: str | None = None, family: str | None = None, *,
             if facts and facts.get("arch") == TARGET_ARCH and facts.get("hidden") == 2048 and facts.get("layers") in (40, 41):
                 return True
     return False
+
+
+def is_qwen4_strata_tier(model_name: str | None = None, *, args: list[Any] | None = None,
+                         cfg: dict[str, Any] | None = None, backend: str | None = None) -> bool:
+    """Does this Qwen4 start run on the standalone `strata-q4-lite` engine (.strata Compact/Balanced/Ultra on AMD, or a saved NVIDIA / Intel config that still names it and is not moved yet)?"""
+    try:
+        from strata_control import qwen4_family
+        be = str(backend or (cfg or {}).get("backend") or "cuda").strip().lower()
+        if be == "metal":
+            return False
+        if isinstance(cfg, dict):
+            exe_ref = str(cfg.get("exe") or "").replace("\\", "/").lower()
+            if exe_ref.startswith("component:strata-q4-lite/") or exe_ref.rsplit("/", 1)[-1].startswith("strata-q4-lite"):
+                return True
+        build = qwen4_family.build_of_model_name(model_name or (cfg or {}).get("model_name"))
+        if not build and args:
+            build = qwen4_family.build_of_file(_flag_value(args, "--model") or _flag_value(args, "--native"))
+        return bool(build in qwen4_family.BUILDS and qwen4_family.uses_standalone_host(build, be, **({"env": qwen4_family.saved_route_env(cfg, args)} if isinstance(cfg, dict) and qwen4_family.saved_route_env(cfg, args) else {})))
+    except Exception:                                    # noqa: BLE001
+        return False
 
 
 def qwen4_sm_number(archs: Any) -> int | None:
@@ -1052,9 +1085,11 @@ def qwen4_arch_ok(backend: str | None, archs: Any = None) -> bool:
     return qwen4_cuda_arch_ok(be, archs)
 
 
-def engine_reads_qwen4_dflash2(exe: str | os.PathLike[str] | None) -> bool:
+def engine_reads_qwen4_dflash2(exe: str | os.PathLike[str] | None, *, strata_tier: bool = False,
+                               cfg: dict[str, Any] | None = None) -> bool:
     """Does the installed engine binary at `exe` report Qwen4 DFlash2 capability?
-    - `strata` (every build; 0.2.34: the .strata tiers run on it too, no package holds `strata-q4-lite`): binary carries both `--draft-tap` and the 512-wide Qwen4 DF2P geometry loader (`512-wide GEMM tiles`).
+    - `strata-q4-lite` (.strata tiers): `--features` reports `dflash2=1` (or mmap fallback for non-executable test stubs).
+    - `strata` (every build; 0.2.34: the .strata tiers run on it too, no package holds `strata-q4-lite`): the binary carries both `--draft-tap` and the 512-wide Qwen4 DF2P geometry loader (`512-wide GEMM tiles`).
     - `exe is None`: True (no binary to reject; hardware gate `qwen4_cuda_arch_ok` decides)."""
     if not exe:
         return True
@@ -1071,14 +1106,28 @@ def engine_reads_qwen4_dflash2(exe: str | os.PathLike[str] | None) -> bool:
         stat = path.stat()
     except (OSError, ValueError):
         return True
-    key = (str(path), stat.st_size, stat.st_mtime_ns)
+    is_q4lite = strata_tier or path.name.lower().startswith("strata-q4-lite")
+    key = (str(path), stat.st_size, stat.st_mtime_ns, is_q4lite)
     if key in _qwen4_df2_caps:
         return _qwen4_df2_caps[key]
-    try:
-        with open(path, "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            ok = data.find(_MARK_QWEN4_GEOM) >= 0 and data.find(_MARK_DRAFT_TAP) >= 0
-    except (OSError, ValueError):
-        ok = False
+    ok = False
+    if is_q4lite:
+        try:
+            from serve import qwen4_kind
+            feats = qwen4_kind.features(str(path), cfg)
+            if feats is not None:
+                ok = str(feats.get("dflash2")) == "1"
+            else:
+                with open(path, "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                    ok = data.find(_MARK_Q4LITE_DF2) >= 0 and data.find(b"features ") >= 0
+        except (OSError, ValueError, ImportError):
+            ok = False
+    else:
+        try:
+            with open(path, "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                ok = data.find(_MARK_QWEN4_GEOM) >= 0 and data.find(_MARK_DRAFT_TAP) >= 0
+        except (OSError, ValueError):
+            ok = False
     _qwen4_df2_caps[key] = ok
     return ok
 
@@ -1116,12 +1165,13 @@ QWEN4_METAL_CONF = 0.35
 
 
 def qwen4_hardware_support(backend: str | None, archs: Any = None, model_name: str | None = None, *,
-                           engine: str | os.PathLike[str] | None = None) -> Support:
+                           engine: str | os.PathLike[str] | None = None, strata_tier: bool | None = None) -> Support:
     """Can this computer run Qwen4 DFlash2, and what was measured on this card? NVIDIA CUDA sm_75+ or Intel Arc SYCL with a capable engine."""
     if not qwen4_arch_ok(backend, archs):
         return Support(False, "none", "")
+    tier = is_qwen4_strata_tier(model_name, backend=backend) if strata_tier is None else strata_tier
     exe = installed_qwen4_engine_exe(model_name, backend) if engine is None else engine
-    if exe is not None and not engine_reads_qwen4_dflash2(exe):
+    if exe is not None and not engine_reads_qwen4_dflash2(exe, strata_tier=tier):
         return Support(False, "none", "")
     if str(backend or "").strip().lower() == "metal":
         return Support(True, "tested", LINE_TESTED)               # MAC-DF2, M5 Max, both Mac routes: about as fast as the MTP, faster on some text and slower on others
@@ -2719,4 +2769,11 @@ def engine_info(args: list[Any], log_text: str = "", note: str = "") -> dict[str
     elif asked_dspark and "Skipping DSpark drafter" not in str(log_text or ""):
         drafter = "dspark"
     text = fell_back or (line(drafter, note) if note else "")
-    return {"drafting": drafter, "drafting_note": text}
+    out = {"drafting": drafter, "drafting_note": text}
+    # The bar the start was given (a POST /v1/conf overwrites this key in the engine's info with the live one).
+    # Only when the args carry it: the keys above are the whole dict for a start that set no bar.
+    if "--draft-conf" in items:
+        i = items.index("--draft-conf")
+        if i + 1 < len(items):
+            out["draft_conf"] = items[i + 1]
+    return out

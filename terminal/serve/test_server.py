@@ -74,7 +74,7 @@ class VisionDecode(unittest.TestCase):
 
 
 class RecordingEngine(MockEngine):
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
         self.last_max_new = max_new
         yield from super().generate(ids, max_new, sampling, cancel, embeddings)
 
@@ -1026,12 +1026,16 @@ class ConfigApiKey(unittest.TestCase):
     """#569 (and #213): the key in the config, through main(): empty is a warning, a blank one is refused."""
 
     def run_main(self, cfg):
-        """-> (return code, the API key the service got or None when main() stopped before serving, stderr)."""
+        """-> (return code, the API key the service got or None when main() stopped before serving, stderr).
+        The store rides too (memory is ON by default in this fork, f05d29b1): point it at the temp
+        dir so main() never mints a stray cluster in the repo root, and CLOSE it when the patched
+        serve() raises - an unclosed store leaks its Postgres cluster past the test."""
         import serve.server as S
         seen = {}
 
         def fake_serve(svc, host=None, port=None):
             seen["key"] = svc.api_key
+            seen["svc"] = svc
             raise _Reached
 
         err = io.StringIO()
@@ -1039,12 +1043,19 @@ class ConfigApiKey(unittest.TestCase):
                 mock.patch.object(S, "serve", fake_serve), mock.patch.object(sys, "stderr", new=err):
             os.environ.pop("STRATA_API_KEY", None)
             p = Path(d) / "cfg.json"
+            cfg = dict(cfg)
+            cfg.setdefault("memory", {"dir": str(Path(d) / "memstore")})
             p.write_text(json.dumps(cfg), encoding="utf-8")
             with mock.patch.object(sys, "argv", ["server.py", "--engine", "mock", "--port", "0", "--config", str(p)]):
                 try:
-                    code = S.main()
-                except _Reached:
-                    code = 0
+                    try:
+                        code = S.main()
+                    except _Reached:
+                        code = 0
+                finally:
+                    svc = seen.get("svc")
+                    if svc is not None and getattr(svc, "memory", None) is not None:
+                        svc.memory.close()       # the cluster dies with the test, not at interpreter exit
         return code, seen.get("key"), err.getvalue()
 
     def test_an_empty_key_is_a_warning(self):
@@ -1843,6 +1854,22 @@ class SharedPrefix(unittest.TestCase):
         head = self.svc.encode_prompt(self.MSGS[:2], None, {"add_generation_prompt": False})
         self.assertEqual(ids[:n], head[:n])
 
+    def test_the_clients_own_generation_prompt_wins_without_being_doubled(self):
+        # chat_template_kwargs is the TEMPLATE's namespace, so a llama.cpp or HF client puts
+        # add_generation_prompt in it and means "append the assistant header or don't". render_prompt used
+        # to pass that name twice - its own open_turn plus the client's inside the spread - and
+        # ChatTemplate.render raised TypeError, which reached the client as a 400. The repair has to
+        # honour the opinion, not merely survive it: a request that says False must lose exactly the
+        # trailing generation prompt, and a request that says nothing must keep every old byte.
+        absent = list(self.svc.encode_prompt(self.MSGS[:2], None, {}))
+        on = list(self.svc.encode_prompt(self.MSGS[:2], None, {"add_generation_prompt": True}))
+        off = list(self.svc.encode_prompt(self.MSGS[:2], None, {"add_generation_prompt": False}))
+        self.assertEqual(absent, on, "no opinion from the client is the same ids as True")
+        self.assertGreater(len(on), len(off), "the opinion changed the render instead of crashing it")
+        self.assertEqual(on[:len(off)], off, "False is True minus the generation prompt, nothing else")
+        self.assertEqual(list(self.svc.encode_prompt(self.MSGS[:2], None, {"add_generation_prompt": 0})), off,
+                         "and a falsy value spelled as a number reads falsy, the way every other switch here does")
+
     def test_tokens_and_unusable_prefixes(self):
         ids, _, _ = self.svc.prepare(self.MSGS, None, {}, 16)
         req = {"strata_prefix": {"tokens": 100}}
@@ -2312,7 +2339,7 @@ class StreamUsageChunk(unittest.TestCase):
 
 
 class RecordingPrompt(MockEngine):
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
         self.last_ids = list(ids)
         yield from super().generate(ids, max_new, sampling, cancel, embeddings)
 
@@ -2469,7 +2496,7 @@ class DyingEngine(MockEngine):
         self.dead, self.die_after = False, None
         self.restarts += 1
 
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
         for i, t in enumerate(super().generate(ids, max_new, sampling, cancel, embeddings)):
             if self.die_after is not None and i == self.die_after:
                 self.dead = True
@@ -2480,7 +2507,7 @@ class DyingEngine(MockEngine):
 class SlowPromptEngine(MockEngine):
     """Reads a "long prompt" for up to 20 s without a token (the engine sends nothing then), stopping on cancel."""
 
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
         self.cancelled_after = None
         t0 = time.monotonic()
         while time.monotonic() - t0 < 20:
@@ -2568,7 +2595,7 @@ class EngineDeath(unittest.TestCase):
         """The engine's ERR line after the stream started reaches the client as an error event (it used to be a
         400 written into the open stream, which clients read as an empty answer)."""
         class ErrEngine(MockEngine):
-            def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
                 yield None                                  # a prompt-progress heartbeat: the stream has started
                 raise ValueError("verify: layer 31 never rang (an illegal memory access was encountered)")
 
@@ -2600,7 +2627,7 @@ class DoneLineEngine(MockEngine):
         super().__init__(*a, **kw)
         self.done_lines = list(done_lines)
 
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
         try:
             yield from super().generate(ids, max_new, sampling, cancel, embeddings)
         finally:
@@ -3026,7 +3053,7 @@ class NonFiniteEngine(MockEngine):
         self.plan, self.calls = list(plan), []
         self.last, self.flushed = None, False
 
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
         self.calls.append(list(ids))
         cut = self.plan.pop(0) if self.plan else None
         # (set before the tokens: the service closes a pass at its end-of-turn token, before the code after the loop)
@@ -3545,7 +3572,7 @@ class HeldBackArgKeepalive(unittest.TestCase):
         clock = [0.0]
 
         class HeldEngine(MockEngine):   # ~1 s to generate each token, none of it leaving the stream
-            def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
                 for t in super().generate(ids, max_new, sampling, cancel):
                     clock[0] += 1.0
                     yield t
@@ -3702,7 +3729,7 @@ class LiveRate(unittest.TestCase):
         class HalfDead(MockEngine):
             last = {"generated": 99, "prompt_tokens": 9, "prompt_ms": 10.0, "decode_ms": 100.0, "finish": "stop"}
 
-            def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
                 for i, t in enumerate(super().generate(ids, max_new, sampling, cancel, embeddings)):
                     if i == 3:
                         raise EngineDied("the engine stopped unexpectedly (exit code -9)")
@@ -3744,7 +3771,7 @@ class PromptProgress(unittest.TestCase):
             super().__init__(*args, **kwargs)
             self.progress, self.progress_ms, self.reused, self.total = None, 0.0, 0, 0
 
-        def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+        def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
             for read, ms in ((8192, 2200.0), (16384, 4400.0), (24576, 6600.0)):
                 self.progress, self.progress_ms = (read, self.total), ms
                 yield None
@@ -3975,7 +4002,7 @@ class SharedSettings(unittest.TestCase):
         import tempfile
 
         class Sampled(RecordingEngine):
-            def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
                 self.last_sampling = dict(sampling or {})
                 yield from super().generate(ids, max_new, sampling, cancel, embeddings)
 
@@ -4373,7 +4400,7 @@ class ClockedEngine(MockEngine):
     holding the first REUSED tokens of every prompt."""
     REUSED = 5
 
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
         n = 0
         try:
             for t in super().generate(ids, max_new, sampling, cancel, embeddings):
@@ -4903,7 +4930,7 @@ class ThinkingEngine(MockEngine):
         super().__init__(tok, "x", max_context=CTX)
         self.prompts = []
 
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
         self.prompts.append(list(ids))
         done = self.tok.decode(ids).endswith("</think>\n\n")
         text = self.ANSWER if done else self.THOUGHT + "</think>\n\n" + self.ANSWER
@@ -4918,7 +4945,7 @@ class EndsInsideThinkingEngine(ThinkingEngine):
     thinking (the retry) gets the answer."""
     THOUGHT = "Let me think: two plus two is four."
 
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
         self.prompts.append(list(ids))
         done = self.tok.decode(ids).endswith("</think>" + chr(10) + chr(10))
         text = self.ANSWER if done else self.THOUGHT
@@ -5264,7 +5291,7 @@ class CallingEngine(MockEngine):
         super().__init__(tok, "x", max_context=CTX)
         self.prompts = []
 
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
         self.prompts.append(list(ids))
         prompt = self.tok.decode(ids)
         if prompt.endswith("<tool_call>\n"):
@@ -5336,7 +5363,7 @@ class ForcedToolChoice(unittest.TestCase):
 
     def says(self, answer):
         """The engine answers `answer` after an empty thought."""
-        def generate(ids, max_new, sampling, cancel, embeddings=None):
+        def generate(ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
             self.engine.prompts.append(list(ids))
             yield from self.tok.encode("</think>\n\n" + answer) + self.tok.encode("<|im_end|>", parse_special=True)
         self.engine.generate = generate
@@ -5538,7 +5565,7 @@ class ForcedToolChoice(unittest.TestCase):
         # #537: that </think> waits for the character after it; the end of the turn makes it the end of the thinking
         thought, calling = 'I will search for "2+2"', self.engine.generate
 
-        def generate(ids, max_new, sampling, cancel, embeddings=None):
+        def generate(ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
             if self.tok.decode(ids).endswith(("<tool_call>\n", "<function=search>\n")):
                 yield from calling(ids, max_new, sampling, cancel)
                 return
@@ -5650,7 +5677,7 @@ class StatusHandover(unittest.TestCase):
         class Engine(MockEngine):
             calls = 0
 
-            def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
                 Engine.calls += 1
                 me = Engine.calls
                 for i, t in enumerate(super().generate(ids, max_new, sampling, cancel, embeddings)):
@@ -6814,7 +6841,7 @@ class ImageSources(unittest.TestCase):
 
 class CountingEngine(MockEngine):
     """Counts the tokens the engine was asked for, so a test can see it stopped early."""
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
         self.yielded = 0
         for t in super().generate(ids, max_new, sampling, cancel, embeddings):
             self.yielded += 1

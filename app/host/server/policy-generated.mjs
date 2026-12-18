@@ -8,9 +8,9 @@ export const SPEED_SWITCH_TABLE = [
  {"id": "route_tail_skip", "label": "Skip rarely used parts of the model", "hint": "Faster answers: parts of the model that matter least for a word are skipped when they are not on the graphics card yet. Answers can change slightly. Off by default.", "default": "off", "env": {"STRATA_ROUTE_TAIL_SKIP": "7"}, "words": {"on": "On", "off": "Off (default)"}, "choices": [["7", "On"], ["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"], ["5", "5"], ["6", "6"], ["8", "8"], ["9", "9"]], "choiceNote": "Lower numbers skip more parts and are faster; answers can change more. Only 7 has been measured."},
 ];
 /** The families that have a Drafting choice (strata_control/drafting.py SUPPORTED_FAMILIES). */
-export const DRAFTING_FAMILIES = ["qwen", "gyro", "unsloth"];
+export const DRAFTING_FAMILIES = ["qwen", "gyro", "unsloth", "heretic"];
 /** The model names the DFlash2 drafter was made for (strata_control/drafting.py _SUPPORTED_NAME), a case-insensitive pattern. */
-export const DFLASH2_MODEL_PATTERN = "^qwen3\\.8-flash-next(-gyro-[a-z0-9._-]+|-unsloth-[a-z0-9._-]+|-(q|iq|tq)\\d[a-z0-9_.]*)?$";
+export const DFLASH2_MODEL_PATTERN = "^qwen3\\.8-flash-next(-gyro-[a-z0-9._-]+|-unsloth-[a-z0-9._-]+|-(q|iq|tq)\\d[a-z0-9_.]*)?$|^swift-1\\.5-flash-next-heretic(-[a-z0-9._-]+)?$";
 /** #5240: the families and model names DFlash2 runs on only when the person chooses it by name (strata_control/drafting.py NAMED_ONLY_FAMILIES, _NAMED_ONLY_NAME). */
 export const DFLASH2_NAMED_FAMILIES = ["coder"];
 export const DFLASH2_NAMED_PATTERN = "^qwen3\\.8-flash-next-coder-[a-z0-9._-]+$";

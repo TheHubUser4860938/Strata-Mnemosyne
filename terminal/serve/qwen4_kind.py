@@ -20,7 +20,7 @@ from pathlib import Path
 ARCH = "qwen4exp_q4_lite"
 REFERENCE = "component:strata-q4-lite"
 #: run config keys this module turns into flags: removed from the config the generic start sees
-CONFIG_KEYS = ("qwen4_mtp", "qwen4_mtp_mode", "qwen4_loop")
+CONFIG_KEYS = ("qwen4_mtp", "qwen4_mtp_mode", "qwen4_loop", "qwen4_loop_mtp")
 SPLIT_MARK = "_qwen4_split"           # set on the copy the generic path gets, so it is not unpacked twice
 _PROBES: dict = {}
 
@@ -34,7 +34,7 @@ STALE_MAX_CTX_FLAG = "--max-ctx"                            # strata-q4-lite's s
 STALE_VRAM_RESERVE_FLAG = "--vram-reserve"                  # strata-q4-lite's spelling; the main `strata` takes `--vram-reserve-mib` only
 STALE_VRAM_RESERVE_NOTE = ("--vram-reserve (the earlier engine's video-memory reserve) is left out: this engine does not take it. "
                            "To keep video memory free for other programs, set vram-reserve-mib (strata launch --set vram-reserve-mib=2048).")
-LOOP_OFF_NOTE = ("Loop (2 steps) is off for this run config: its model is none of the Qwen4-35B-A3B builds (its model_name and its model file name no build), so the Loop flags are left out. "
+LOOP_OFF_NOTE = ("Loop (3 steps) is off for this run config: its model is none of the Qwen4-35B-A3B builds (its model_name and its model file name no build), so the Loop flags are left out. "
                  "Keep the model_name as qwen4-35b-a3b-<build>, or the model file name setup made")
 NO_MTP_NOTE = "Qwen4-35B-A3B: this engine does not take the MTP sidecar (mtp=0 in its --info --kv line), so it starts without it"
 
@@ -54,6 +54,50 @@ def parse_info(text: str) -> dict:
         if line.startswith("arch="):
             return dict(p.split("=", 1) for p in line.split() if "=" in p)
     return {}
+
+
+_FEATURES: dict = {}
+
+
+def parse_features(text: str) -> dict:
+    """The `key=value` words of the engine's `--features` line (`features vision=1 mtp=1 ...`); {} when there is none."""
+    for line in str(text or "").splitlines():
+        if line.startswith("features "):
+            return dict(p.split("=", 1) for p in line.split()[1:] if "=" in p)
+    return {}
+
+
+def features(exe: str | None, cfg: dict | None = None, timeout: float = 15.0) -> dict | None:
+    """What the standalone engine says it can do: `exe --features` (no model, no card).  None when it cannot be asked: an engine older than the question exits 2 (unknown option) and a failure
+    of any kind is the same answer, so the caller starts without the feature and never refuses a load.  Asked once per program file."""
+    import subprocess
+    if not exe or not Path(str(exe)).is_file():
+        return None
+    try:
+        st = Path(str(exe)).stat()
+        key = (str(exe), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+    if key in _FEATURES:
+        return _FEATURES[key]
+    from strata_control.childenv import quiet_crash_env
+    env = quiet_crash_env(dict(os.environ))
+    dirs = [d for d in ((cfg or {}).get("lib_dirs") or []) if Path(d).is_dir()]
+    if dirs:
+        var = "PATH" if os.name == "nt" else ("DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH")
+        env[var] = os.pathsep.join(dirs + ([env[var]] if env.get(var) else []))
+    try:
+        done = subprocess.run([str(exe), "--features"], capture_output=True, text=True, errors="replace", timeout=timeout, env=env, cwd=str(Path(str(exe)).parent))
+        found = parse_features(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        found = None
+    _FEATURES[key] = found or None
+    return _FEATURES[key]
+
+
+def engine_reads_pictures(exe: str | None, cfg: dict | None = None) -> bool:
+    """The standalone engine says it reads pictures (`--features`: vision=1).  An older engine (no such flag) and an engine that cannot be asked: False."""
+    return str((features(_resolve_exe_path(exe, cfg), cfg) or {}).get("vision")) == "1"       # #8834: a "component:..." engine (or none given: the config's) is resolved to its file first
 
 
 def _resolve_exe_path(exe: str | None, cfg: dict | None = None) -> str | None:
@@ -135,6 +179,16 @@ def draft_layer_off(cfg: dict) -> bool:
     """The run config says the draft layer is off: the app's own switch (`"mtp": false`, strata_control/draft_layer.py) or the sidecar's mode word `off`."""
     from strata_control import draft_layer, qwen4_family
     return draft_layer.is_off(cfg) or str((cfg or {}).get(qwen4_family.MTP_MODE_KEY) or "").lower() == "off"
+
+
+def keep_mtp_with_loop(cfg: dict) -> bool:
+    """Opt-in (the owner's call, 2026-12-05): run the draft layer ALONGSIDE the Loop.  The default drop stays
+    byte-identical — Q4-LOOP has not run the MTP drafter together with --loop-adapter on this engine — so
+    `"qwen4_loop_mtp": true` is the test harness for that unqualified pair.  Unmeasured: acceptance under the
+    Loop is unknown; the verify window still decides every emitted token, so a bad combination costs speed,
+    never correctness."""
+    v = (cfg or {}).get("qwen4_loop_mtp")
+    return v is True or str(v).lower() in ("1", "on", "true", "yes")
 
 
 def mmproj_gone(cfg: dict) -> bool:
@@ -395,9 +449,11 @@ def extra_args(cfg: dict, base_args: list, exe: str | None = None, *, announce: 
         mtp = None
     loop_file = cfg.get(qwen4_family.LOOP_CONFIG_KEY)
     main_env_override = {qwen4_family.QWEN4_ON_MAIN_ENV: "1"} if main_conv else renv
-    if qwen4_family.loop_drops_mtp(build, be, loop_file and Path(str(loop_file)).is_file() and loop_file, env=main_env_override):       # the GGUF build's / main-route Loop is on: no --mtp
+    if qwen4_family.loop_drops_mtp(build, be, loop_file and Path(str(loop_file)).is_file() and loop_file, env=main_env_override) \
+            and not keep_mtp_with_loop(cfg):       # the GGUF build's / main-route Loop is on: no --mtp — except the "qwen4_loop_mtp" opt-in, which runs the unqualified pair on purpose
+
         had = "--mtp" in args or bool(mtp) or df2_active
-        if df2_active:
+        if df2_active:                              # DFlash2 is a drafter too: the Loop's plain start drops it with the rest
             from strata_control import drafting
             args = drafting.strip_draft_flags(args)
             df2_active = False
@@ -449,7 +505,11 @@ def extra_args(cfg: dict, base_args: list, exe: str | None = None, *, announce: 
             if pair[0] not in args:
                 args += pair
         if announce:
-            print(f"[strata] Qwen4-35B-A3B: {qwen4_family.LOOP_WORDS}", flush=True)
+            try:
+                _n = int(args[args.index(qwen4_family.ENGINE_LOOP_STEPS_FLAG) + 1])
+            except (ValueError, IndexError):
+                _n = qwen4_family.LOOP_STEPS
+            print(f"[strata] Qwen4-35B-A3B: {qwen4_family.loop_words(_n)}", flush=True)
     from serve import kqp_default
     args = args + kqp_default.lookup_args(cfg, args, announce=announce)       # a single chat on a wide-window (W>8) CUDA package gets the 8-row build's --lookup-max-t 12 (serve/kqp_default.py)
     return with_windows_vram_rule(cfg, args, announce=announce)

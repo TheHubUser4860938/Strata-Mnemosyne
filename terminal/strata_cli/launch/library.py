@@ -9,7 +9,7 @@ import os
 import sys
 from pathlib import Path
 
-DATA_ITEMS = ("models", "packs", "mtp")
+DATA_ITEMS = ("models", "packs", "mtp", "memory", "embeddings", "decisions")
 
 
 def library_gb(folder: Path) -> float:

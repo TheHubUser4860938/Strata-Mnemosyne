@@ -1,0 +1,19 @@
+{
+ "tag": "G1-pre",
+ "utc": "2026-10-11T12:26:35Z",
+ "memory": {
+  "version": 113,
+  "memories": 100,
+  "by_scope": {
+   "user": 100
+  },
+  "turns": 4,
+  "turns_pending": 4,
+  "inject": true,
+  "recall_limit": 8,
+  "max_block_chars": 6000,
+  "pinned_blocks": 1,
+  "db": "$HOME/Projects/Strata-MAM-cartrige-mod/Strata-data/memory-eval/memory.db"
+ },
+ "prefix_counters": {}
+}

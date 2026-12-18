@@ -32,6 +32,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -39,8 +70,35 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_s.log",
+   "memory": {
+    "auto_shelve": true,
+    "cartridges": {
+     "class_prefixes": [
+      "USR",
+      "DEC"
+     ],
+     "enabled": true,
+     "max_chars": 12000
+    },
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_s",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -84,6 +142,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -91,8 +180,35 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_xxs.log",
+   "memory": {
+    "auto_shelve": true,
+    "cartridges": {
+     "class_prefixes": [
+      "USR",
+      "DEC"
+     ],
+     "enabled": true,
+     "max_chars": 12000
+    },
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_xxs",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_xxs/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -136,6 +252,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -143,8 +290,35 @@
     "<cuda>"
    ],
    "log": "<T>/strata-q2_0.log",
+   "memory": {
+    "auto_shelve": true,
+    "cartridges": {
+     "class_prefixes": [
+      "USR",
+      "DEC"
+     ],
+     "enabled": true,
+     "max_chars": 12000
+    },
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-q2_0",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/q2_0/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -188,6 +362,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -195,8 +400,35 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_s.log",
+   "memory": {
+    "auto_shelve": true,
+    "cartridges": {
+     "class_prefixes": [
+      "USR",
+      "DEC"
+     ],
+     "enabled": true,
+     "max_chars": 12000
+    },
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_s",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -238,6 +470,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "env": {
     "STRATA_ROUTE_TAIL_SKIP": "0"
    },
@@ -248,8 +511,35 @@
     "<cuda>"
    ],
    "log": "<T>/strata-unsloth-ud-q4_k_xl.log",
+   "memory": {
+    "auto_shelve": true,
+    "cartridges": {
+     "class_prefixes": [
+      "USR",
+      "DEC"
+     ],
+     "enabled": true,
+     "max_chars": 12000
+    },
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/unsloth-ud-q4_k_xl/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -292,6 +582,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -308,8 +629,27 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_s.log",
+   "memory": {
+    "auto_shelve": true,
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_s",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -352,6 +692,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -368,8 +739,27 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_xxs.log",
+   "memory": {
+    "auto_shelve": true,
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_xxs",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_xxs/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -412,6 +802,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -428,8 +849,27 @@
     "<cuda>"
    ],
    "log": "<T>/strata-q2_0.log",
+   "memory": {
+    "auto_shelve": true,
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-q2_0",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/q2_0/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -472,6 +912,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -488,8 +959,27 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_xxs.log",
+   "memory": {
+    "auto_shelve": true,
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_xxs",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_xxs/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -533,6 +1023,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "env": {
     "STRATA_ROUTE_TAIL_SKIP": "0"
    },
@@ -547,8 +1068,27 @@
     "<cuda>"
    ],
    "log": "<T>/strata-unsloth-ud-q4_k_xl.log",
+   "memory": {
+    "auto_shelve": true,
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/unsloth-ud-q4_k_xl/tokenizer",
    "ui_budget_work_gib": 8,
    "vision": {
@@ -590,6 +1130,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -606,8 +1177,27 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_s.log",
+   "memory": {
+    "auto_shelve": true,
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_s",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -649,6 +1239,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -665,8 +1286,27 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_xxs.log",
+   "memory": {
+    "auto_shelve": true,
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_xxs",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_xxs/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -709,6 +1349,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -725,8 +1396,27 @@
     "<cuda>"
    ],
    "log": "<T>/strata-q2_0.log",
+   "memory": {
+    "auto_shelve": true,
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-q2_0",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/q2_0/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -768,6 +1458,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": [
     0,
@@ -784,8 +1505,27 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_xxs.log",
+   "memory": {
+    "auto_shelve": true,
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_xxs",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_xxs/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -828,6 +1568,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "env": {
     "STRATA_ROUTE_TAIL_SKIP": "0"
    },
@@ -842,8 +1613,27 @@
     "<cuda>"
    ],
    "log": "<T>/strata-unsloth-ud-q4_k_xl.log",
+   "memory": {
+    "auto_shelve": true,
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/unsloth-ud-q4_k_xl/tokenizer",
    "ui_budget_work_gib": 22,
    "vision": {
@@ -889,6 +1679,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -896,8 +1717,27 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_s.log",
+   "memory": {
+    "auto_shelve": true,
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_s",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -941,6 +1781,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -948,8 +1819,27 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_xxs.log",
+   "memory": {
+    "auto_shelve": true,
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_xxs",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_xxs/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -993,6 +1883,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1000,8 +1921,35 @@
     "<cuda>"
    ],
    "log": "<T>/strata-q2_0.log",
+   "memory": {
+    "auto_shelve": true,
+    "cartridges": {
+     "class_prefixes": [
+      "USR",
+      "DEC"
+     ],
+     "enabled": true,
+     "max_chars": 12000
+    },
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-q2_0",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/q2_0/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -1045,6 +1993,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1052,8 +2031,27 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_s.log",
+   "memory": {
+    "auto_shelve": true,
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_s",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -1097,6 +2095,37 @@
     "700"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "env": {
     "STRATA_ROUTE_TAIL_SKIP": "0"
    },
@@ -1107,8 +2136,35 @@
     "<cuda>"
    ],
    "log": "<T>/strata-unsloth-ud-q4_k_xl.log",
+   "memory": {
+    "auto_shelve": true,
+    "cartridges": {
+     "class_prefixes": [
+      "USR",
+      "DEC"
+     ],
+     "enabled": true,
+     "max_chars": 12000
+    },
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/unsloth-ud-q4_k_xl/tokenizer",
    "ui_budget_work_gib": 38,
    "vision": {
@@ -1151,6 +2207,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1158,8 +2245,35 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_s.log",
+   "memory": {
+    "auto_shelve": true,
+    "cartridges": {
+     "class_prefixes": [
+      "USR",
+      "DEC"
+     ],
+     "enabled": true,
+     "max_chars": 12000
+    },
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_s",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -1202,6 +2316,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1209,8 +2354,35 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_xxs.log",
+   "memory": {
+    "auto_shelve": true,
+    "cartridges": {
+     "class_prefixes": [
+      "USR",
+      "DEC"
+     ],
+     "enabled": true,
+     "max_chars": 12000
+    },
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_xxs",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_xxs/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -1253,6 +2425,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1260,8 +2463,35 @@
     "<cuda>"
    ],
    "log": "<T>/strata-q2_0.log",
+   "memory": {
+    "auto_shelve": true,
+    "cartridges": {
+     "class_prefixes": [
+      "USR",
+      "DEC"
+     ],
+     "enabled": true,
+     "max_chars": 12000
+    },
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-q2_0",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/q2_0/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -1304,6 +2534,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "exe": "<T>/engine/<EXE>",
    "gpu": 0,
    "gpus_asked": true,
@@ -1311,8 +2572,35 @@
     "<cuda>"
    ],
    "log": "<T>/strata-iq3_s.log",
+   "memory": {
+    "auto_shelve": true,
+    "cartridges": {
+     "class_prefixes": [
+      "USR",
+      "DEC"
+     ],
+     "enabled": true,
+     "max_chars": 12000
+    },
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-iq3_s",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/iq3_s/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",
@@ -1353,6 +2641,37 @@
     "--vision"
    ],
    "cwd": "<T>",
+   "decision_model": {
+    "background_idle_only": true,
+    "claim_grounding": true,
+    "dedup_prefilter": true,
+    "dir": "<T>/data/decisions/arc-decide-0.4b-v0.3",
+    "enabled": false,
+    "injection_threshold": 0.9,
+    "inter_op_num_threads": 1,
+    "inter_turn_loop_detector": true,
+    "intra_op_num_threads": 4,
+    "low_memory": true,
+    "max_foreground_tokens": 512,
+    "model_id": "Arc53/arc-decide-0.4b-v0.3",
+    "ome_noise_filter": true,
+    "onnx_file": "onnx/model.onnx",
+    "pre_recall_gate": true,
+    "pre_recall_threshold": 0.3,
+    "questions_file": "questions.json",
+    "scan_tool_outputs": false,
+    "systemone_endpoint": true
+   },
+   "embedder": {
+    "dir": "<T>/data/embeddings/embeddinggemma-2",
+    "inter_op_num_threads": 1,
+    "intra_op_num_threads": 4,
+    "max_seq": 8192,
+    "model_id": "embeddinggemma-2",
+    "mrl_dim": 768,
+    "name": "embeddinggemma-2",
+    "quantization": "int8"
+   },
    "env": {
     "STRATA_ROUTE_TAIL_SKIP": "0"
    },
@@ -1363,8 +2682,35 @@
     "<cuda>"
    ],
    "log": "<T>/strata-unsloth-ud-q4_k_xl.log",
+   "memory": {
+    "auto_shelve": true,
+    "cartridges": {
+     "class_prefixes": [
+      "USR",
+      "DEC"
+     ],
+     "enabled": true,
+     "max_chars": 12000
+    },
+    "dir": "<T>/data/memory",
+    "embedder": {
+     "dir": "<T>/data/embeddings/embeddinggemma-2",
+     "threads": 4
+    },
+    "encrypt": 1,
+    "max_block_chars": 48000,
+    "per_turn": true,
+    "recall_limit": 96,
+    "soul": "soul.md",
+    "tool": true,
+    "tool_rounds": 0,
+    "turn_block_chars": 24000,
+    "turn_recall_limit": 12
+   },
    "model_name": "qwen3.8-flash-next-unsloth-ud-q4_k_xl",
    "port": 8080,
+   "slot_retain": 6,
+   "slot_save_path": "<T>/data/sessions",
    "tokenizer": "<T>/data/packs/unsloth-ud-q4_k_xl/tokenizer",
    "vision": {
     "exe": "<T>/engine/<VEXE>",

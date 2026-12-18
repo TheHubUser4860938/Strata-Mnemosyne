@@ -86,7 +86,7 @@ class OfferedBuilds(unittest.TestCase):
 
     def test_the_tiers_run_on_strata_wherever_the_package_has_no_q4_lite(self):
         # one engine (owner 2026-12-14; AMD 2026-12-16): every backend lists the tiers because `strata` is in every package; an old engine folder that still holds strata-q4-lite changes nothing
-        expected = tuple(F.BUILDS) + tuple(g for g in OFFERED_GGUF if g not in ("GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-Q2_K_XL"))
+        expected = tuple(F.BUILDS) + tuple(g for g in OFFERED_GGUF if g not in ("GSQ-RCO-Q2_K_XL", "GSQ-RCO-Q2_K_XL-tb", "UkisAI-GSQ-RCO-Q2_K_XL", "HereticGSQ-RCO-Q2_K_XL"))
         with mock.patch.object(F, "installed_engine_version", lambda components=None: None):
             for backend in ("cuda", "hip"):
                 self.assertEqual(tuple(b for b in F.offered_builds(backend) if b in F.BUILDS), tuple(F.BUILDS), backend)
@@ -128,7 +128,7 @@ class OfferedBuilds(unittest.TestCase):
                 if name == "intel":
                     self.assertEqual(models, list(OFFERED_GGUF) + list(F.BUILDS), "the GGUF builds, UD-Q4_K_XL first, then the tiers (they run on `strata` here too: one engine, owner 2026-12-14)")
                 elif rows:
-                    want = list(F.BUILDS) + [g for g in OFFERED_GGUF if g not in ("GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-Q2_K_XL") and (name != "mac" or g not in F.GSQ_BUILDS or g in F.KQ_BUILDS)]          # (a Mac lists none of ISTA-DASLab's GSQ-RCO builds but the kquants: the 0.1.81 Metal engine reads them)
+                    want = list(F.BUILDS) + [g for g in OFFERED_GGUF if g not in ("GSQ-RCO-Q2_K_XL", "GSQ-RCO-Q2_K_XL-tb", "UkisAI-GSQ-RCO-Q2_K_XL", "HereticGSQ-RCO-Q2_K_XL") and (name != "mac" or g not in F.GSQ_BUILDS or g in F.KQ_BUILDS)]          # (a Mac lists none of ISTA-DASLab's GSQ-RCO builds but the kquants: the 0.1.81 Metal engine reads them)
                     self.assertEqual(models, want, name)
 
     def test_the_0_2_28_app_gets_no_gsq_rco_rows_and_the_next_app_does(self):
@@ -142,7 +142,7 @@ class OfferedBuilds(unittest.TestCase):
                     rows = [f for f in s.model_table(h) if f["family"] == F.FAMILY]
                 models = [size["model"] for f in rows for size in f["sizes"]]
                 self.assertTrue(models, app)
-                self.assertEqual(models, list(F.BUILDS) + [g for g in OFFERED_GGUF if g not in ("GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-Q2_K_XL") and (gsq or g not in F.GSQ_BUILDS) and (q4km or g not in ("UD-Q4_K_M", *F.ABL_BUILDS, *F.UKIS_BUILDS)) and (kq or g not in F.KQ_BUILDS)], app)
+                self.assertEqual(models, list(F.BUILDS) + [g for g in OFFERED_GGUF if g not in ("GSQ-RCO-Q2_K_XL", "GSQ-RCO-Q2_K_XL-tb", "UkisAI-GSQ-RCO-Q2_K_XL", "HereticGSQ-RCO-Q2_K_XL") and (gsq or g not in F.GSQ_BUILDS) and (q4km or g not in ("UD-Q4_K_M", *F.ABL_BUILDS, *F.UKIS_BUILDS, *(b for b in F.HER_BUILDS if "GSQ-RCO" in b))) and (kq or g not in F.KQ_BUILDS)], app)
 
 
 if __name__ == "__main__":

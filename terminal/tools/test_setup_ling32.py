@@ -50,6 +50,16 @@ def ling32_switch(released: bool):
             yield
 
 
+def not_released():
+    """THE no-source state, as the one switch it is: data/ling32-sources.json with "released": false.
+    Two readers consult that file's own word - `released()` for the model lists, and `sources()` for the
+    shipped download list - so pinning the file pins both. Patching `released()` alone is not enough: the
+    shipped sources stay, and a fetch walks into ling32_fetch_parts. 0.2.25 flipped the switch to true
+    (28c83e754, "Ling is released") and the four tests that use this were red on upstream's own tag;
+    0.2.26 generalizes the pin into `ling32_switch(released)`, and this is that switch's no-source arm."""
+    return ling32_switch(False)
+
+
 class Table(unittest.TestCase):
     def test_the_family_matches_the_data(self):
         fam = setup.LING32_FAMILIES["ling-3.2-air"]
@@ -86,7 +96,10 @@ class Table(unittest.TestCase):
 
 class Offered(unittest.TestCase):
     def test_nothing_is_offered_without_a_source_or_a_file(self):
-        # the UNRELEASED behaviour (switch false): a build that does not publish the model offers it only for a source set by hand or files on the disk
+        # the UNRELEASED behaviour (switch false): a build that does not publish the model offers it only for a source set by hand or files on the disk.
+        # "no source" is two switches since 0.2.25: no STRATA_LING32_SOURCE, and the shipped list not yet released
+        # (ling32-sources.json "released": true, flipped for the release in 28c83e754); the released state is
+        # test_the_catalog_lists_the_family_when_shown's twin.
         with ling32_switch(False), tempfile.TemporaryDirectory() as d, mock.patch.object(M.Strata, "data_dir", return_value=Path(d) / "no-such-strata-dir"):
             self.assertFalse(setup.ling32_offered(ns(models_dir=d)))
             self.assertFalse(M.Strata(HERE.parent).ling32_visible())
@@ -116,7 +129,8 @@ class Fetch(unittest.TestCase):
         return mock.patch.dict(ling32_family.FILES, {ling32_family.MODEL_FILE: (len(blob), hashlib.sha256(blob).hexdigest())})
 
     def test_no_source_is_a_plain_failure_naming_the_variable(self):
-        # unreleased (switch false) and nothing set by hand: no source at all
+        # unreleased (switch false) and nothing set by hand: no source at all.  Without the pin this fetch walks
+        # into ling32_fetch_parts and fails on disk space, not on the variable (the 0.2.25 finding, see Offered)
         with ling32_switch(False), tempfile.TemporaryDirectory() as d, self.assertRaises(SystemExit):
             with mock.patch.object(setup, "fail", side_effect=SystemExit(1)) as fail:
                 try:
@@ -185,7 +199,7 @@ class Fetch(unittest.TestCase):
                 srv.shutdown()
 
     def test_a_missing_sidecar_that_cannot_be_fetched_is_a_warning_and_mtp_off(self):
-        with ling32_switch(False), tempfile.TemporaryDirectory() as d:                 # unreleased and nothing set: no source to fetch it from
+        with ling32_switch(False), tempfile.TemporaryDirectory() as d:                 # unreleased and nothing set: no source to fetch it from (a released list is a source, and a source is fetchable)
             with mock.patch.object(setup, "fail", side_effect=SystemExit(1)), mock.patch.object(setup, "warn") as warn:
                 self.assertIsNone(setup.ling32_fetch_mtp(ns(), Path(d), False, Path(d) / ling32_family.MODEL_FILE))
             self.assertIn("MTP is off", warn.call_args[0][0])

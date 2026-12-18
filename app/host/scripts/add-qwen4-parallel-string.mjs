@@ -1,4 +1,4 @@
-// q437: the one line the Settings screen says next to "Concurrent requests" of a Qwen4 .strata build while Loop (2 steps) is on (qwen4_family.py LOOP_ONE_REQUEST_NOTE).
+// q437: the one line the Settings screen says next to "Concurrent requests" of a Qwen4 .strata build while Loop (3 steps) is on (qwen4_family.py LOOP_ONE_REQUEST_NOTE).
 // PARKED for 0.2.27 (parallel requests): when it is un-parked the id is renumbered (0.2.26 uses q438 and q439 for the RAM-reserve text).
 // Adds it to the ten gtui catalogs; a catalog that already has q437 is left alone.
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 const dir = join(import.meta.dirname, '..', 'src', 'locales');
 const words = {
-  en: 'Loop (2 steps) runs one request at a time.',
+  en: 'Loop (3 steps) runs one request at a time.',
   de: 'Loop (2 Schritte) bearbeitet eine Anfrage nach der anderen.',
   es: 'Loop (2 pasos) atiende una solicitud a la vez.',
   fr: 'Loop (2 étapes) traite une demande à la fois.',

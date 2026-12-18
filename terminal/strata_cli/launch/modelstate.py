@@ -257,9 +257,9 @@ def assess(catalog, family: str | None, model: str | None, *, vision: str = "off
         if family in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "qwen4-35b-a3b"):
             from strata_control import hy4_family, inkling_family, ling32_family, qwen4_family
             fam_mod = inkling_family if family == "inkling-2-mini" else ling32_family if family == "ling-3.2-air" else qwen4_family if family == "qwen4-35b-a3b" else hy4_family
-            if family == "qwen4-35b-a3b" and fam_mod.is_gguf_build(model):      # a GGUF build (UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS): Unsloth's file, in two shards (shard 2 holds the PLE table), the MTP gguf, the picture reader
+            if family == "qwen4-35b-a3b" and fam_mod.is_gguf_build(model):      # a GGUF build (Unsloth's three quants, SC117's five abliterated ones): the experts shard, the n-gram table (the quant's own file, or the engram file a swap chose), the picture reader; the drafter is built
                 from strata_control import qwen4_fit
-                gfiles = fam_mod.gguf_files(model)
+                gfiles = fam_mod.gguf_files(model, str(ple).upper() if ple else None)
                 disk_ple = next((r for r in ("shard2", fam_mod.gguf_ple_role(model, "bf16")) if (folder / gfiles[r][0]).is_file()), "shard2")
                 st.on_disk_gb = sum(p.stat().st_size for p in (folder / gfiles[r][0] for r in ("shard1", disk_ple)) if p.is_file()) / 1e9
                 # The shared table's size belongs to that file alone. Setup fetches shard 1 and the selected table.

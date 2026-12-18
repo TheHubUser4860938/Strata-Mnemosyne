@@ -415,7 +415,9 @@ class Flags(unittest.TestCase):
 
     def test_the_setting_words_match_the_family_module(self):
         self.assertEqual(S.EFFORT_MODES, F.EFFORTS)
-        self.assertEqual(S.PLE_MODES, tuple(k.lower() for k in F.PLE_KINDS) + tuple(F.PLE_CHOICES))
+        _want = {k.lower() for k in (*F.PLE_KINDS, *F.GGUF_PLE_KINDS, *F.PLE_CHOICES)}
+        self.assertEqual(set(S.PLE_MODES), _want)   # two vocabularies, one flag: Q4/Q8_0 for the .strata tiers, the engram rungs for the GGUF quants (choices now name the same rungs)
+        self.assertEqual(len(S.PLE_MODES), len(set(S.PLE_MODES)), "no duplicate words")   # menu order is settings.py's; the vocabulary must match exactly
         self.assertEqual(S.QWEN4_FAMILY, F.FAMILY)
         self.assertEqual(S.MTP_MODES, ("on", "off", "auto"))
 
@@ -497,7 +499,10 @@ class GgufBuild(unittest.TestCase):
         out = S.check_qwen4(S.LaunchSettings(family=FAM, model="UD-Q4_K_XL", ple="q8", loop="on"), vram_gb=24, ram_gb=64, vendor="nvidia", cards=cards)
         texts = [n.text for n in out]
         self.assertFalse(any("community-supported" in t for t in texts))                    # 0.2.26.1: no paragraph about the build
-        self.assertTrue(any("--ple is not used" in t for t in texts))
+        self.assertTrue(any("--ple q8 is not a table of UD-Q4_K_XL" in t and "iq4_nl, q5_1, q8_0, bf16" in t for t in texts), texts)   # q8 is a .strata word; the GGUF quants take an engram rung
+        swap = [n.text for n in S.check_qwen4(S.LaunchSettings(family=FAM, model="UD-Q4_K_XL", ple="q8_0"), vram_gb=24, ram_gb=64, vendor="nvidia", cards=cards)]
+        self.assertTrue(any("Q8_0 n-gram table is Unsloth's engram file" in t and "own IQ4_NL file is not downloaded" in t for t in swap), swap)
+
         self.assertIn(F.LOOP_HELP, texts)
         short = S.check_qwen4(S.LaunchSettings(family=FAM, model="UD-Q4_K_XL"), vram_gb=12, ram_gb=16, vendor="nvidia", cards=[{"vendor": "nvidia", "arch": 89, "vram_gb": 12}])
         self.assertFalse(any("needs about" in n.text for n in short))                       # no fit paragraph
@@ -607,7 +612,7 @@ class GgufBuild(unittest.TestCase):
 
 
 class Quants(unittest.TestCase):
-    """The three Unsloth GGUF quants (UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS) in `strata launch`: one flow, and the TUI offers the same Loop (2 steps) and 512K / 1M context as the app's table for the
+    """The three Unsloth GGUF quants (UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS) in `strata launch`: one flow, and the TUI offers the same Loop (3 steps) and 512K / 1M context as the app's table for the
     .strata builds AND the GGUF builds (the app's side is app/host/tests/qwen4-family.test.mjs)."""
     ALL = ("Compact", "Balanced", "Ultra") + F.GGUF_BUILDS
     CARD = [{"vendor": "nvidia", "arch": 89, "vram_gb": 24}]
@@ -632,7 +637,7 @@ class Quants(unittest.TestCase):
                 out = S.check_qwen4(S.LaunchSettings(family=FAM, model=b, loop="on", context=1048576), vram_gb=48, ram_gb=128, vendor=backend_vendor, unified=backend_vendor == "apple",
                                     cards=[{"vendor": backend_vendor, "arch": 89, "vram_gb": 48}])
                 texts = [n.text for n in out]
-                self.assertIn(F.LOOP_HELP, texts, (b, backend_vendor))                       # Loop (2 steps) is offered, not "coming soon"
+                self.assertIn(F.LOOP_HELP, texts, (b, backend_vendor))                       # Loop (3 steps) is offered, not "coming soon"
                 self.assertFalse(any("coming" in t.lower() and "Loop" in t for t in texts), (b, backend_vendor, texts))
                 self.assertTrue(F.loop_ready(b, "metal" if backend_vendor == "apple" else "cuda"), b)
             self.assertFalse(any(n.level == "error" for n in out), b)
@@ -658,8 +663,8 @@ class Quants(unittest.TestCase):
                     self.assertEqual(value(args, "--kv"), "int8", b)
                     self.assertNotIn("--max-ctx", args)
                     cfg = R.derive_config(base, chosen, bool_flags=tune_knobs.BOOL_FLAGS, log="x.log")
-                    self.assertEqual(cfg[F.LOOP_CONFIG_KEY], str(td / F.LOOP_FILE), b)         # Loop on: the key (serve writes --loop-adapter F --loop-passes 2 --loop-coda universal)
-                self.assertEqual(F.loop_engine_args(td / F.LOOP_FILE, b), ["--loop-adapter", str(td / F.LOOP_FILE), "--loop-passes", "2", "--loop-coda", "universal"])
+                    self.assertEqual(cfg[F.LOOP_CONFIG_KEY], str(td / F.LOOP_FILE), b)         # Loop on: the key (serve writes --loop-adapter F --loop-passes N --loop-coda universal, N the fork's LOOP_STEPS)
+                self.assertEqual(F.loop_engine_args(td / F.LOOP_FILE, b), ["--loop-adapter", str(td / F.LOOP_FILE), "--loop-passes", str(F.LOOP_STEPS), "--loop-coda", "universal"])
                 off = R.derive_config(base, S.LaunchSettings(family=FAM, model=b, port=8123, context=1048576, loop="off"), bool_flags=tune_knobs.BOOL_FLAGS, log="x.log")
                 self.assertNotIn(F.LOOP_CONFIG_KEY, off)                                    # off by default, off when asked
 
@@ -678,13 +683,13 @@ class Quants(unittest.TestCase):
                     cfg = R.derive_config(base, chosen, bool_flags=tune_knobs.BOOL_FLAGS, log="x.log")
                     self.assertEqual(cfg[F.LOOP_CONFIG_KEY], str(td / F.LOOP_FILE), b)
 
-    def test_adopt_finds_each_quant_by_its_own_trunk_view_and_the_shared_shard_2(self):
+    def test_adopt_finds_each_quant_by_its_own_trunk_view_and_the_table_on_disk(self):
         for b in F.GGUF_BUILDS:
             with self.subTest(build=b), tempfile.TemporaryDirectory() as td:
                 td = Path(td)
                 folder = td / "models" / FAM
                 folder.mkdir(parents=True)
-                for name in (F.gguf_trunk_view(b), F.gguf_files(b)["shard2"][0], F.GGUF_FILES["mmproj"][0]):
+                for name in (F.gguf_trunk_view(b), F.gguf_files(b)["shard2"][0], F.GGUF_FILES["mmproj"][0]):    # the table is the quant's own: the shared IQ4_NL file for six of them, the abliterated Q5_1 / Q8_0 file for the two that carry one
                     (folder / name).write_bytes(b"x")
                 (folder / F.GGUF_MTP_RT).mkdir()
                 tag = F.model_key(b)
@@ -711,7 +716,7 @@ class Quants(unittest.TestCase):
             out = S.check_qwen4(S.LaunchSettings(family=FAM, model=b, ple="q8"), vram_gb=24, ram_gb=64, vendor="nvidia", cards=self.CARD)
             texts = [n.text for n in out]
             self.assertFalse(any("community-supported" in t for t in texts), (b, texts))
-            self.assertTrue(any("--ple is not used" in t and (b in t or F.gguf_title(b) in t) for t in texts), b)          # the notice names the build by its title (SC117's abliterated builds are titled "... uncensored (SC117 GGUF)")
+            self.assertTrue(any(("--ple q8 is not a table" in t or "--ple is not used" in t) and (b in t or F.gguf_title(b) in t) for t in texts), b)   # q8 is a .strata word; a GGUF quant takes an engram rung, and the notice names the quant (SC117's abliterated pair is titled "... uncensored (SC117 GGUF)")
             short = S.check_qwen4(S.LaunchSettings(family=FAM, model=b), vram_gb=8, ram_gb=16, vendor="nvidia", cards=[{"vendor": "nvidia", "arch": 89, "vram_gb": 8}])
             self.assertFalse(any("needs about" in n.text for n in short), b)                              # no fit paragraph; never an error
             self.assertTrue(all(n.level == "warn" for n in short), b)
@@ -730,9 +735,10 @@ class Quants(unittest.TestCase):
                 cat.installed_config.return_value = None
                 st = modelstate.assess(cat, FAM, b, vision="on", data_dir=td, rows=[], mtp="auto", use_installed=False)
                 self.assertEqual([p.kind for p in st.parts], ["weights", "mmproj"] if F.gguf_mtp_in_file(b) else ["weights", "mtp", "mmproj"], b)      # a draft layer in the file: nothing to download
-                (folder / F.gguf_files(b)["shard2"][0]).write_bytes(b"x")                              # a shard 2 alone does not complete this quant
+                (folder / F.gguf_files(b)["shard2"][0]).write_bytes(b"x")                              # the quant's own table file alone does not complete it (the shared IQ4_NL file for six of them, UD-Q5_K_XL and UD-Q8_K_XL carry a Q5_1 / Q8_0 table of their own)
                 (folder / F.GGUF_FILES["mmproj"][0]).write_bytes(b"x")
-                self.assertIn("weights", [p.kind for p in modelstate.assess(cat, FAM, b, vision="on", data_dir=td, rows=[], mtp="off", use_installed=False).parts], b)
+                if F.gguf_files(b)["shard1"][0] != F.gguf_files(b)["shard2"][0]:   # single-file builds (Deckard): the table write IS the weights write
+                    self.assertIn("weights", [p.kind for p in modelstate.assess(cat, FAM, b, vision="on", data_dir=td, rows=[], mtp="off", use_installed=False).parts], b)
                 (folder / F.gguf_files(b)["shard1"][0]).write_bytes(b"x")
                 self.assertNotIn("weights", [p.kind for p in modelstate.assess(cat, FAM, b, vision="on", data_dir=td, rows=[], mtp="off", use_installed=False).parts], b)
 
@@ -830,7 +836,7 @@ class Unchanged(unittest.TestCase):
 
 
 class LoopComing(unittest.TestCase):
-    """Loop (2 steps) is shown as coming until qwen4_family.LOOP_READY says the engine supports it for the model's source (strata | gguf) and the backend (cuda | hip | metal)."""
+    """Loop (3 steps) is shown as coming until qwen4_family.LOOP_READY says the engine supports it for the model's source (strata | gguf) and the backend (cuda | hip | metal)."""
 
     GGUF_CUDA = {(s, b): (s, b) == ("gguf", "cuda") for s in ("strata", "gguf") for b in ("cuda", "hip", "metal")}   # the whole table, only gguf/cuda ready
 

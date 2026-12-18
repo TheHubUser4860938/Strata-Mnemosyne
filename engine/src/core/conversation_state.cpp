@@ -654,15 +654,18 @@ bool conversation_snapshot_save(SavedConversation& image, const ConversationView
     // Under streamed KV (kv_mode != 0), parts 0..3 live in st.host.* and are never staged in VRAM;
     // only part 4 (idx_pooled, or 0 for the draft layer) is device-resident, avoiding ~9x VRAM over-reservation.
     size_t kv_need = 0;
-    auto stage_bytes = [&](const QsaState& q, bool idx) -> size_t {
-        if (q.kv_mode == 0) return conversation_kv_bytes(q, g, upto, idx);
+    const int64_t dupto = draft ? std::min<int64_t>(upto, std::max<int64_t>(draft->max_cells, 0)) : 0;
+        // #5153: the draft layer's K/V rides its own window (the same clamp sources and read limits apply):
+        // a DFlash2-only boot carries an unloaded state (max_cells 0), so the snapshot keeps a zero-row draft
+    auto stage_bytes = [&](const QsaState& q, bool idx, int64_t n) -> size_t {
+        if (q.kv_mode == 0) return conversation_kv_bytes(q, g, n, idx);
         std::array<uint64_t, 5> parts{};
         std::string ignore;
-        if (conversation_kv_part_sizes(q, g, upto, idx, parts, ignore)) return (size_t) parts[4];
-        return conversation_kv_bytes(q, g, upto, idx);
+        if (conversation_kv_part_sizes(q, g, n, idx, parts, ignore)) return (size_t) parts[4];
+        return conversation_kv_bytes(q, g, n, idx);
     };
-    for (size_t j = 0; j < layers; ++j) kv_need += stage_bytes(owned(ss, j), true);
-    if (draft) kv_need += stage_bytes(*draft, false);
+    for (size_t j = 0; j < layers; ++j) kv_need += stage_bytes(owned(ss, j), true, upto);
+    if (draft) kv_need += stage_bytes(*draft, false, dupto);
     const bool staged = conversation_park_async_begin(kv_need);
     const auto p4 = now();
     struct Abandon { bool on; ~Abandon() { if (on) conversation_park_async_abandon(); } } abandon{staged};
@@ -706,7 +709,7 @@ bool conversation_snapshot_save(SavedConversation& image, const ConversationView
     }
     // The draft's final cell may not have been computed when the output cap was
     // reached. Refresh that page even when the main prefix continued unchanged.
-    if (draft && !conversation_kv_save(captured.kv.back(), *draft, g, upto, false, error,
+    if (draft && !conversation_kv_save(captured.kv.back(), *draft, g, dupto, false, error,
                                        std::max<int64_t>(0, unchanged - 1), reused_bytes)) return false;
     abandon.on = false;
     if (staged && !conversation_park_async_launch(error)) return false;
@@ -752,7 +755,8 @@ bool conversation_snapshot_sources(SavedConversation& meta, std::vector<SessionK
     std::vector<SessionKvSource> out(layers + (draft ? 1 : 0));
     for (size_t j = 0; j < layers; ++j)
         if (!conversation_kv_source(out[j], owned(ss, j), g, upto, true, error)) return false;
-    if (draft && !conversation_kv_source(out.back(), *draft, g, upto, false, error)) return false;
+    if (draft && !conversation_kv_source(out.back(), *draft, g,
+            std::min<int64_t>(upto, std::max<int64_t>(draft->max_cells, 0)), false, error)) return false;   // #5153
     meta = std::move(captured);
     sources = std::move(out);
     return true;
@@ -810,7 +814,8 @@ bool conversation_snapshot_validate(const SavedConversation& image, const Sessio
     const int64_t upto = (int64_t) image.live.ids.size();
     for (size_t j = 0; j < layers; ++j)
         if (!conversation_kv_validate(image.kv[j], owned(ss, j), g, upto, true, error)) return false;
-    return !draft || conversation_kv_validate(image.kv.back(), *draft, g, upto, false, error);
+    return !draft || conversation_kv_validate(image.kv.back(), *draft, g,
+        std::min<int64_t>(upto, std::max<int64_t>(draft->max_cells, 0)), false, error);   // #5153
 }
 
 bool conversation_copy_stream_ready(int device) { return conversation_detail::copy_stream_ready(device); }
@@ -950,7 +955,8 @@ ConversationRestore conversation_snapshot_restore(const SavedConversation& image
     for (size_t j = 0; j < owned_qsa(ss); ++j)
         if (!conversation_kv_restore(image.kv[j], owned(ss, j), g, upto, true, error))
             return ConversationRestore::transfer_failed;
-    if ((draft && !conversation_kv_restore(image.kv.back(), *draft, g, upto, false, error)) ||
+    if ((draft && !conversation_kv_restore(image.kv.back(), *draft, g,
+             std::min<int64_t>(upto, std::max<int64_t>(draft->max_cells, 0)), false, error)) ||   // #5153
         !conversation_checkpoint_restore(image.live, ss, g, error)) return ConversationRestore::transfer_failed;
     return ConversationRestore::restored;
 }
@@ -1023,7 +1029,9 @@ ConversationRestore conversation_snapshot_restore_prefix(const SavedConversation
     for (size_t j = 0; j < owned_qsa(ss); ++j)
         if (!conversation_kv_restore_prefix(image.kv[j], owned(ss, j), g, captured, upto, true, error))
             return ConversationRestore::transfer_failed;
-    if (draft && !conversation_kv_restore_prefix(image.kv.back(), *draft, g, captured, upto, false, error))
+    if (draft && !conversation_kv_restore_prefix(image.kv.back(), *draft, g,
+            std::min<int64_t>(captured, std::max<int64_t>(draft->max_cells, 0)),   // #5153: the draft rides its own window
+            upto, false, error))
         return ConversationRestore::transfer_failed;
     return ConversationRestore::restored;
 }

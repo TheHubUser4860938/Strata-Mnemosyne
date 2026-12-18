@@ -44,10 +44,30 @@ class Pins(unittest.TestCase):
             self.assertRegex(sha, r"^[0-9a-f]{64}$")
         self.assertEqual(fam["hf"].format(q=M),
                          f"https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/{REV}/UD-Q4_K_XL/")
-        self.assertEqual(setup.MODELS[M]["families"], ("unsloth",))   # no other family lists it
+        self.assertEqual(setup.MODELS[M]["families"], ("unsloth", "huihui"))   # huihui-ai re-quant the same
+        # sizes from their own abliterated base (the "huihui" family); no other family lists them
         self.assertFalse(setup.MODELS[M].get("experimental"))         # MODEL-UPDATE Phase 2: official
         self.assertFalse(fam.get("experimental"))
         self.assertEqual(list(setup.FAMILIES)[0], "qwen")             # not the default choice
+
+    def test_huihui_q4_ships_from_the_v2_folder(self):
+        # The 2026-10-26 re-quant: huihui's UD-Q4_K_XL is OFFERED from unsloth-UD-Q4_K_XL-V2/
+        # (their imatrix_micro3/calibration3 pass: same shard names, same sizes, lower PPL);
+        # the family's other sizes keep flowing through the {q} template. The three expert
+        # sums are this box's own measured bytes (sha256sum, bench/p1/v2_sha256.txt,
+        # 2026-10-27), the head shard unchanged - the two-folders-same-base story.
+        fam = setup.FAMILIES["huihui"]
+        base = ("https://huggingface.co/huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF"
+                "/resolve/cbc7fba13f1939ac3fa42b18d77ccf43847d74ef/")
+        self.assertEqual(setup.hf_shard(fam, "UD-Q4_K_XL"), base + "unsloth-UD-Q4_K_XL-V2/")
+        self.assertEqual(setup.hf_shard(fam, "UD-Q5_K_XL"), base + "unsloth-UD-Q5_K_XL/")
+        self.assertEqual(setup.hf_shard(setup.FAMILIES["unsloth"], "UD-Q4_K_XL"),
+                         f"https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/{REV}/UD-Q4_K_XL/")
+        sha = {i: fam["sha256"][fam["file"].format(q=M, i=i)][1] for i in (1, 2, 3, 4)}
+        self.assertEqual(sha[1], "4448186216b3af4cc558bbce2c3213f01608f8f8b2e5267a9767971dd3ec8082")
+        self.assertEqual(sha[2], "ab283aba22daee321944dad65b09180810140fc75502c0791200cf01b85f9c75")
+        self.assertNotEqual(sha[2],  # the unsloth repository's own shard 2 is different bytes
+                            setup.UNSLOTH_SHARDS["Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf"][1])
 
     def test_not_in_the_other_families(self):
         for f in ("qwen", "swift", "coder"):
@@ -192,9 +212,10 @@ class Base(unittest.TestCase):
                  for i in range(n_gpus)]
 
         def fake_download(url, dst, what=None):
-            self.downloads.append(url)
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(b"")
+            if "bge-small" not in url:          # memory-core fork: setup also fetches the memory
+                self.downloads.append(url)      # embedder (ON by default 2026-10-16); these tests
+            dst.parent.mkdir(parents=True, exist_ok=True)   # pin the MODEL download list, so the
+            dst.write_bytes(b"")                            # embedder rides without polluting it
             setup.mark(dst)
 
         def fake_run(cmd, *a, **k):
@@ -510,7 +531,7 @@ class IQ4XS(Base):
         for n in setup.UNSLOTH_SHARDS:                                         # UD-Q4_K_XL's are still there
             self.assertEqual(fam["sha256"][n], setup.UNSLOTH_SHARDS[n])
         self.assertAlmostEqual(setup.MODELS[X]["download_gb"], 93682584224 / 1e9, places=1)
-        self.assertEqual(setup.MODELS[X]["families"], ("unsloth",))
+        self.assertEqual(setup.MODELS[X]["families"], ("unsloth", "huihui"))
         self.assertEqual([m for m in setup.MODELS if "unsloth" in setup.MODELS[m].get("families", ())],
                          [X, M, "UD-Q5_K_XL", "UD-Q6_K_XL", "Q8_0", "UD-IQ1_M", "UD-Q2_0", "UD-IQ2_XS", "UD-Q2_K_XL",
                           "UD-IQ3_XXS", "UD-Q3_K_XL", "UD-IQ4_XS-v31"])
@@ -560,11 +581,22 @@ class IQ4XS(Base):
         """The first menu lists the Unsloth family without [experimental]; its size menu lists the five files by size,
         UD-IQ4_XS first (the default on 64 GB, Enter), none marked EXPERIMENTAL; --model names are unchanged."""
         code, out, cfg = self.main(["--context", "8192", "--vision", "no"], version="0.1.38", model=False,
-                                   family=False, answers={"Which model": "4"}, m=M)
+                                   family=False, answers={"Which model": "6"}, m=M)
         self.assertEqual(code, 0, out)
-        fam_line = next(ln for ln in out.splitlines() if ln.startswith("  4) "))
+        # the "dau" family (added 2026-10-17) sits right after the coder, and the regular
+        # Turbo-Brilliance ("daureg", the owner's evening addition the same day) right after it:
+        # same-size variants of the original first, then the bigger re-quants - so Unsloth
+        # answered "6" from here on
+        # the owner's late-evening menu law (2026-10-17): the family menu shows the model's NAME
+        # only - the by/about prose is gone, so the lines assert names and the absence of prose
+        self.assertIn("Turbo-Brilliance (abliterated)",     # shortened 2026-10-28: see FamilyTitleWidth
+                      next(ln for ln in out.splitlines() if ln.startswith("  4) ")))
+        self.assertIn("Turbo-Brilliance (regular)",
+                      next(ln for ln in out.splitlines() if ln.startswith("  5) ")))
+        fam_line = next(ln for ln in out.splitlines() if ln.startswith("  6) "))
         self.assertIn("Qwen3.8-Flash-Next (Unsloth)", fam_line)
-        self.assertIn("UD-IQ1_M, UD-Q2_0, UD-IQ2_XS, UD-Q2_K_XL, UD-IQ3_XXS, UD-Q3_K_XL, UD-IQ4_XS, UD-IQ4_XS-v31, UD-Q4_K_XL, UD-Q5_K_XL, UD-Q6_K_XL or Q8_0 (68 to 188 GB downloads)", fam_line)
+        self.assertNotIn("UD-IQ4_XS, UD-Q4_K_XL, UD-Q5_K_XL", fam_line,
+                         "the about prose left the menu with the owner's edit")
         self.assertNotIn("[experimental]", out)
         size_lines = [ln for ln in out.splitlines()
                       if any(ln.startswith(f"  {i}) {m} ") for i in range(1, 6) for m in setup.MODELS)]
@@ -998,6 +1030,46 @@ class BigFiles(Base):
             self.assertEqual(code, 1)
             self.assertIn(f"{m} needs engine 0.1.44 or newer; this one is 0.1.43", out)
             self.assertEqual(self.downloads, [])
+
+
+class FamilyTitleWidth(unittest.TestCase):
+    """The launch wizard's model list gives the Model column 42 cells (strata_cli/launch/screens.py,
+    `widths()`: ("Model", 42) - 41 in the 80-column layout), and a row is "family title" + " " +
+    "pack label".  The fork's own families were 40, 43 and 56 cells - "Qwen3.8-Flash-Next
+    (Turbo-Brilliance, abliterated)", "(Turbo-Brilliance)" and "(Huihui, abliterated)" - so the pack
+    label ran into the Download column and printed as "…IQ3_S84 GB", and the crowded list pushed the
+    "too big (can still try)" rows out of the visible window (upstream's
+    tests/terminal/test_launch_tui.py::ModelStep saw exactly that).  The owner shortened the three
+    titles on 2026-10-28; this is the law that keeps them short, checked against BOTH tables the
+    fork keeps (setup.py's FAMILIES and tools/strata_mcp.py's FALLBACK_FAMILIES), because the TUI
+    reads one and the installer menu the other."""
+
+    MODEL_COLUMN = 42                     # screens.py widths(): the Model column in the wide layout
+
+    def _pack_labels(self, setup):
+        import re
+        out = set()
+        for name in ("UNSLOTH_SHARDS", "HUIHUI_SHARDS"):
+            for fname in getattr(setup, name, {}):
+                m = re.match(r"Qwen3\.8-Flash-Next-(.+)-\d{5}-of-\d{5}\.gguf$", fname)
+                if m:
+                    out.add(m.group(1))
+        return out or {"UD-Q4_K_XL"}
+
+    def test_no_family_title_can_overflow_the_model_column(self):
+        import importlib.util
+        import setup
+        budget = self.MODEL_COLUMN - 1 - max(len(p) for p in self._pack_labels(setup))   # 31 today (UD-Q4_K_XL)
+        spec = importlib.util.spec_from_file_location("sm_for_width", str(ROOT / "tools" / "strata_mcp.py"))
+        sm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sm)
+        for where, table in (("setup.py FAMILIES", setup.FAMILIES),
+                             ("tools/strata_mcp.py FALLBACK_FAMILIES", sm.FALLBACK_FAMILIES)):
+            for fam, info in table.items():
+                title = info.get("title") or ""
+                self.assertLessEqual(len(title), budget,
+                                     f"{where}: the {fam!r} title is {len(title)} cells, over the {budget}-cell "
+                                     f"budget - the pack label would run into the next column: {title!r}")
 
 
 if __name__ == "__main__":

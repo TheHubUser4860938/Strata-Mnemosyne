@@ -39,7 +39,8 @@ def tearDownModule():
 
 def ggufs_for(version):
     kq = F.KQ_BUILDS if version in ("0.2.0", None) else ()                     # the kquants (public): from engine 0.1.81, or no engine yet (the install brings it)
-    return ALL_GGUFS + kq if version in ("0.1.76", "0.2.0", None) else UD
+    rows = set(ALL_GGUFS + kq) if version in ("0.1.76", "0.2.0", None) else set(UD)
+    return tuple(g for g in F.GGUF_BUILDS if g in rows)                         # the family table's order (the fork's table has the Deckard rows after the kquants)
 
 
 def engine(declares=True, holds_program=True, windows=True, version="0.1.75"):

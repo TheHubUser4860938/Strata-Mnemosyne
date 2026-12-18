@@ -1,0 +1,13 @@
+# Weekly memory-store janitor: seal an encrypted backup, THEN collapse paraphrase clusters
+# through the live server (invalidate-with-chain). Guarded: if the server is down the whole
+# unit exits 0 - the timer ticks on and next week tries again. Installed 2026-10-17 by Clio
+# under the owner's "refine the memory system" order; remove: systemctl --user disable --now
+# strata-consolidate.timer && rm ~/.config/systemd/user/strata-consolidate.*
+[Unit]
+Description=Strata memory: weekly encrypted backup + paraphrase consolidation
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/eugene/Projects/Strata-Mnemosyne/terminal
+ExecStart=/usr/bin/bash -c 'curl -sf --max-time 10 http://127.0.0.1:8006/memory >/dev/null || { echo "server down: skipping this week"; exit 0; }; /home/eugene/Projects/Strata-Mnemosyne/terminal/.venv/bin/python tools/m6_backup.py --dir /tank/store/memory-eval && /home/eugene/Projects/Strata-Mnemosyne/terminal/.venv/bin/python tools/m7_consolidate.py --dir /tank/store/memory-eval --threshold 0.85 --go && /home/eugene/Projects/Strata-Mnemosyne/terminal/.venv/bin/python tools/m4_fold.py --dir /tank/store/memory-eval --url http://127.0.0.1:8006 --session-days 30 --limit 500 && { [ -f tools/m15_prune_turns.py ] && /home/eugene/Projects/Strata-Mnemosyne/terminal/.venv/bin/python tools/m15_prune_turns.py --dir /tank/store/memory-eval --days 30 || true; } && { [ -f tools/m12_reflect.py ] && /home/eugene/Projects/Strata-Mnemosyne/terminal/.venv/bin/python tools/m12_reflect.py --apply || true; } && { [ -f tools/m18_cases.py ] && /home/eugene/Projects/Strata-Mnemosyne/terminal/.venv/bin/python tools/m18_cases.py --apply || true; }'

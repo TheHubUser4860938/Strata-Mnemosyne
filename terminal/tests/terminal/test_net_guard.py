@@ -35,6 +35,13 @@ assert socket.socket.connect.__name__ == "_guarded_connect", "the network guard 
 guard = _Live(socket.socket.connect.__globals__)
 
 
+class SocketTimeout(unittest.TestCase):
+    def test_a_socket_that_passes_no_timeout_of_its_own_is_bounded(self):
+        """conftest.py's second net: a blocking read must fail, not hold the run (the 2026-12-04 11-minute wait)."""
+        self.assertIsNotNone(socket.getdefaulttimeout(), "conftest.py must set a default socket timeout")
+        self.assertLessEqual(socket.getdefaulttimeout(), 300)
+
+
 def tcp() -> socket.socket:
     return socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 

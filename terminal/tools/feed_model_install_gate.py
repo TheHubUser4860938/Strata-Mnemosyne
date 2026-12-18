@@ -302,7 +302,9 @@ def check(work: Path, tokenizer_from: str | None, shape: dict, log) -> dict:
             problems.append("setup fetched llama.cpp (the preparation tools have their own GGUF code: tools/strata_gguf.py)")
         if (install / "third_party" / "llama.cpp").exists():
             problems.append("setup wrote third_party/llama.cpp into the install folder")
-        wrong = sorted({p for p in asked if FILE_NAME not in p})
+        _helpers = ("embeddinggemma-2-ONNX", "arc-decide-0.4b-v0.3")   # Phase 7 helper models: asked-for on purpose
+        wrong = sorted({p for p in asked if FILE_NAME not in p
+                        and not any(h in p for h in _helpers)})
         if wrong:                                       # F3: the Flash-Next draft layer (or anything else of another repository) was asked for
             problems.append("setup asked the model host for more than the model's file: " + ", ".join(wrong[:4]))
         if NO_DRAFT_LINE not in out:

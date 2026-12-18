@@ -49,14 +49,21 @@ def dead_feed(kind: str):
     """Yield a feed address that is unreachable in the way `kind` says."""
     assert kind in KINDS, kind
     real_open = netpolicy.open_url
+    real_urlopen = netpolicy.urlopen
 
     def scaled(open_fn, request, **kw):
         kw["limits"] = WINDOW
         kw["gap"] = 0.05
         return real_open(open_fn, request, **kw)
 
+    def bounded_urlopen(request, timeout=None):
+        # A caller that passes no timeout of its own would otherwise wait forever on "never answers" (urllib's None means no limit). The rule's
+        # first window is what such a call gets here, so every caller under this fixture ends in a second or two.
+        return real_urlopen(request, timeout=WINDOW[0] if timeout is None else timeout)
+
     with contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.object(netpolicy, "open_url", scaled))
+        stack.enter_context(mock.patch.object(netpolicy, "urlopen", bounded_urlopen))
         stack.enter_context(mock.patch.object(netpolicy, "CONNECT_LIMITS", WINDOW))
         netpolicy.HOSTS.forget()
         if kind == "offline":

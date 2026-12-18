@@ -32,13 +32,16 @@ class Tables(unittest.TestCase):
     def test_the_other_cards_are_unchanged(self):
         self.assertEqual(model_card_sampling("qwen4exp", True), {"temperature": 1.0, "top_p": 0.95, "top_k": 20})
         self.assertEqual(model_card_sampling("hy4flash", True), {"temperature": 0.9, "top_p": 1.0})
-        self.assertEqual(sorted(MODEL_CARD_SAMPLING), ["hy4flash", "inkling2", "inkling2_loop", "inkling2_loop_text", "ling32", "qwen35moe", "qwen4exp", "qwen4exp_q4_lite"])
+        self.assertEqual(sorted(MODEL_CARD_SAMPLING), ["hy4flash", "inkling2", "inkling2_loop", "inkling2_loop_text", "ling32", "mistral5nano", "qwen35moe", "qwen4exp", "qwen4exp_q4_lite"])
+        # Mistral 5 Nano card (arc-controller 2.1): explicit 1.0/1.0/0.005 both states
+        self.assertEqual(model_card_sampling("mistral5nano", True), {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005})
+        self.assertEqual(model_card_sampling("mistral5nano", False), {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005})
 
 
 class Recording(MockEngine):
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):   # memory-core: the fork's prefill lane, on every mock that stands in for the engine
         self.sampling = dict(sampling or {})
-        yield from super().generate(ids, max_new, sampling, cancel, embeddings)
+        yield from super().generate(ids, max_new, sampling, cancel, embeddings, prefill_only=prefill_only)
 
 
 class OverHttp(unittest.TestCase):
@@ -109,9 +112,9 @@ class OnTheInklingPath(unittest.TestCase):
         seen = []
         real = engine.generate
 
-        def generate(ids, max_new, sampling, cancel, embeddings=None):
+        def generate(ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
             seen.append(dict(sampling or {}))
-            return real(ids, max_new, sampling, cancel, embeddings)
+            return real(ids, max_new, sampling, cancel, embeddings, prefill_only=prefill_only)
 
         engine.generate = generate
         svc = Service(engine, tok, ChatTemplate(TEMPLATE))

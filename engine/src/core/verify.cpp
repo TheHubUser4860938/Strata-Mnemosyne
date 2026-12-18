@@ -22,6 +22,7 @@
 #include "strata/core/window_evict.hpp"
 #include "strata/core/expert_nibble.hpp"
 #include "strata/core/pin_budget.hpp"
+#include "strata/core/router_runtime.hpp"
 #include "strata/core/tap_plan.hpp"
 #if defined(STRATA_VERIFY_HGL)
 #include "strata/core/host_graph_launch.hpp"
@@ -710,6 +711,21 @@ bool native_of(const WeightRef* w, const std::string& name, std::string& err) {
     return true;
 }
 
+/// A row this window can project: bound from the GGUF's blocks, OR held by the pack as an unquantized 16-bit
+/// matrix that the BF16 GEMVs read (`WeightRef::proj_form`).  `native_of` accepts only the first, so a quant
+/// that keeps one dense tensor uncompressed dies with "is not served natively (run with --native)" on a run
+/// that had `--native` on - the same misleading message the prompt path gave.  A caller that reaches for
+/// `native_data` by hand must branch on `proj_form`; `mm` and `gate_proj` in the window below are that branch.
+bool projectable_of(const WeightRef* w, const std::string& name, std::string& err) {
+    if (w == nullptr) return false;
+    switch (w->proj_form()) {
+    case WeightRef::ProjForm::Native: case WeightRef::ProjForm::Bf16: return true;
+    case WeightRef::ProjForm::None: break;
+    }
+    err = "verify: " + name + " is neither served natively nor held as a BF16 pack row";
+    return false;
+}
+
 }  // namespace
 
 namespace {
@@ -1264,8 +1280,17 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         err = "verify: " + why + " (the verify window reproduces the default native decode path)";
         return false;
     }
-    if (!strata::kernels::fused_gr_supported(g.n_embd, g.hc, g.hc_lr) || ss.k != (int) strata::core::kCompiledGeometry.n_expert_used || g.ssm_state_size != 128 ||
-        g.ssm_d_conv != 4) {
+    // --active-experts (feat/q4lite-k16-eq4): the artifact-fingerprint guard stays - a GGUF whose expert_used_count
+    // differs from the compiled geometry still fails here - but an explicit runtime top-k passes: generate.cpp's
+    // resolve sets strata::core::router_topk_runtime() to the K this run's sessions were sized with, and every
+    // KU-baked kernel in the verify window is either gated to k == the compiled KU (route_and_plan_256x8, the vec4
+    // combine, the native 256x8 router) or takes k at runtime (router_top10/moe_route_window, resident_plan, the
+    // scalar combine, the doorbell pools).  verify_kernels.cu's only compiled-KU use is the resident-plan capacity,
+    // which holds for k <= 16 (kVerifyMaxT * 16 <= kResidentPlanMax on every STRATA_VERIFY_MAX_T).
+    const bool override_ok = ss.k >= 4 && ss.k <= 16 && ss.k == strata::core::router_topk_runtime();
+    if (!strata::kernels::fused_gr_supported(g.n_embd, g.hc, g.hc_lr)
+        || (ss.k != (int) strata::core::kCompiledGeometry.n_expert_used && !override_ok)
+        || g.ssm_state_size != 128 || g.ssm_d_conv != 4) {
         err = "verify: geometry differs from the artifact's";
         return false;
     }
@@ -2470,7 +2495,18 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             native_quantize_q8_1(x, xq_, n_in, n, cs);
             il_ready = false;
         };
-        auto mm = [&](const WeightRef* w, float* out, int n_in, int n_out) {
+        auto mm = [&](const WeightRef* w, float* out, int n_in, int n_out, const float* x_f32 = nullptr) {
+            if (w->proj_form() == WeightRef::ProjForm::Bf16) {
+                // An unquantized 16-bit row has no blocks, so it has no share of the Q8_1 image the block reads
+                // all use: it takes its own row's bytes against the FP32 activation, which is exactly what the
+                // verify-window entry below is built for (1..STRATA_VERIFY_MAX_T rows, each output bit-identical
+                // to its own single-row call).  A caller that has no FP32 image cannot take the row, and this
+                // window's own catch reports it instead of reading the 16-bit matrix as blocks.
+                if (x_f32 == nullptr)
+                    throw std::invalid_argument("verify: a BF16 pack row was projected with no FP32 activation");
+                bf16_gemv_fp32_mmvf_multi(x_f32, n_in, (const uint16_t*) w->data, out, n_out, n_in, n_out, n, cs);
+                return;
+            }
             if (g_mmvq_il() && strata::kernels::native_mmvq_il_supported(w->native_type, n, n_out)) {
                 if (!il_ready && n >= 2) {   // one column reads the plain q8_1 blocks
                     strata::kernels::native_q8_1_interleave(xq_, xil_, n_in, n, cs);
@@ -2490,9 +2526,21 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                 *wnm = need(v, "ssm_norm.weight", err), *wdt = need(v, "ssm_dt.bias", err),
                                 *wsa = need(v, "ssm_a", err);
                 if (!wqkv || !wg || !wout || !wa || !wb || !wc || !wnm || !wdt || !wsa) return false;
-                if (!native_of(wqkv, v.name("attn_qkv.weight"), err) || !native_of(wg, v.name("attn_gate.weight"), err) ||
+                if (!native_of(wqkv, v.name("attn_qkv.weight"), err) ||
+                    !projectable_of(wg, v.name("attn_gate.weight"), err) ||
                     !native_of(wout, v.name("ssm_out.weight"), err))
                     return false;
+                // The attention gate is the dense projection a shipped quant keeps UNQUANTIZED on purpose
+                // (trubisky's Swift 1.5 Heretic v2 holds layer 0's as BF16 where its siblings are Q8_0: "a giant
+                // outlier, the most sensitive tensor family in the model - kept uncompressed").  Such a row has
+                // no blocks, so NativeDense never bound it and it has no share of the window's Q8_1 image either:
+                // it reads its own 16-bit bytes against the FP32 window.  Each site below keeps its own stream, so
+                // the side branches stay exactly the launches they were.
+                const bool g_bf16 = wg->proj_form() == WeightRef::ProjForm::Bf16;
+                auto gate_proj = [&](void* stream) {
+                    bf16_gemv_fp32_mmvf_multi(xm, (int) N, (const uint16_t*) wg->data, z_ + (size_t) tb * ZV,
+                                              (int) ZV, (int) N, (int) ZV, n, stream);
+                };
 #ifdef STRATA_WITH_LOOP
                 const int64_t gi = stp.gdn_slot;
 #else
@@ -2585,15 +2633,16 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     // the branch reads F4's interleaved copy too (written on cs before the fork; bitwise native_mmvq's
                     // output), and qkv is recorded before the branch's launch, so its grid is dispatched first and the
                     // conv / recurrence that wait for it start sooner (z is read only after the recurrence)
-                    const bool g_il = g_mmvq_il() && strata::kernels::native_mmvq_il_supported(wg->native_type, n, (int) ZV);
+                    const bool g_il = !g_bf16 && g_mmvq_il() && strata::kernels::native_mmvq_il_supported(wg->native_type, n, (int) ZV);
                     if (g_il && !il_ready && n >= 2) {
                         strata::kernels::native_q8_1_interleave(xq_, xil_, (int) N, n, cs);
                         il_ready = true;
                     }
                     if (!branch(pfork_, cs, side2_, "fork")) return false;
-                    mm(wqkv, qkv + (size_t) tb * C, (int) N, (int) C);
+                    mm(wqkv, qkv + (size_t) tb * C, (int) N, (int) C, xm);
                     if (g_il) strata::kernels::native_mmvq_il(wg->native_type, wg->native_data, xq_, xil_, z_ + (size_t) tb * ZV,
                                                               (int) N, (int) ZV, n, side2_);
+                    else if (g_bf16) gate_proj(side2_);
                     else native_mmvq(wg->native_type, wg->native_data, xq_, z_ + (size_t) tb * ZV, (int) N, (int) ZV, n, side2_);
                     if (cudaEventRecord(pjoin_, side2_) != cudaSuccess) { err = "verify: the gate projection's branch could not join"; return false; }
                 }
@@ -2608,6 +2657,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                  (int) HV, n, df_side_[0]);
                     if (!gdn_qkvz_fused && !gdn_can_fuse_qkvz) {
                         fork(1);
+                        if (g_bf16) gate_proj(df_side_[1]); else
                         native_mmvq(wg->native_type, wg->native_data, xq_, z_ + (size_t) tb * ZV, (int) N, (int) ZV, n,
                                     df_side_[1]);
                     }
@@ -2646,7 +2696,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         gdn_z_fused = dense_i8_tc_mmvq_multi_r97(segs, 2, xq_, (int) N, n, cs);
                     }
 #endif
-                    if (!gdn_z_fused) mm(wqkv, qkv + (size_t) tb * C, (int) N, (int) C);
+                    if (!gdn_z_fused) mm(wqkv, qkv + (size_t) tb * C, (int) N, (int) C, xm);
                 }
                 if (has_gdn_l) loop_lora_add(xm, (int) N, qkv + (size_t) tb * C, (int) C, pass, l, LoopTarget::kGdnQkv, n, cs);
 #else
@@ -2660,7 +2710,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         gdn_z_fused = dense_i8_tc_mmvq_multi_r97(segs, 2, xq_, (int) N, n, cs);
                     }
 #endif
-                    if (!gdn_z_fused) mm(wqkv, qkv + (size_t) tb * C, (int) N, (int) C);
+                    if (!gdn_z_fused) mm(wqkv, qkv + (size_t) tb * C, (int) N, (int) C, xm);
                 }
 #endif
                 stamp(l, 2, grp);
@@ -2772,10 +2822,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                              n, cs);
                 stamp(l, 4, grp);
 #ifdef STRATA_WITH_LOOP
-                if (!gdn_side_proj && !gdn_qkvz_fused && !gdn_z_fused) mm(wg, z_ + (size_t) tb * ZV, (int) N, (int) ZV);
+                if (!gdn_side_proj && !gdn_qkvz_fused && !gdn_z_fused) mm(wg, z_ + (size_t) tb * ZV, (int) N, (int) ZV, xm);
                 if (has_gdn_l) loop_lora_add(xm, (int) N, z_ + (size_t) tb * ZV, (int) ZV, pass, l, LoopTarget::kGdnZ, n, cs);
 #else
-                if (!side_proj && !gdn_qkvz_fused && !gdn_z_fused) mm(wg, z_ + (size_t) tb * ZV, (int) N, (int) ZV);
+                if (!side_proj && !gdn_qkvz_fused && !gdn_z_fused) mm(wg, z_ + (size_t) tb * ZV, (int) N, (int) ZV, xm);
 #endif
                 stamp(l, 5, grp);
 #ifdef STRATA_WITH_LOOP
@@ -3349,7 +3399,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                   strata::kernels::native_mmvq_il_supported(wq->native_type, n, (int) (NH * 2 * HD));
                 auto q_chain = [&](cudaStream_t ns) -> bool {
                     if (!qsa_qkv_fused) {
-                        if (ns == cs) mm(wq, qfull_ + tb * NH * 2 * HD, (int) N, (int) (NH * 2 * HD));
+                        if (ns == cs) mm(wq, qfull_ + tb * NH * 2 * HD, (int) N, (int) (NH * 2 * HD), xm);
                         else if (q_il) strata::kernels::native_mmvq_il(wq->native_type, wq->native_data, xq_, xil_,
                                                                        qfull_ + tb * NH * 2 * HD, (int) N, (int) (NH * 2 * HD), n, ns);
                         else native_mmvq(wq->native_type, wq->native_data, xq_, qfull_ + tb * NH * 2 * HD, (int) N,
@@ -3426,8 +3476,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 if (!sidem && !qsa_idx_fused) idx_key(cs);
                 stamp(l, 7, grp);
                 if (!qsa_qkv_fused) {
-                    mm(wk, kcur_ + tb * NKV * HD, (int) N, (int) (NKV * HD));
-                    mm(wv, vcur_ + tb * NKV * HD, (int) N, (int) (NKV * HD));
+                    mm(wk, kcur_ + tb * NKV * HD, (int) N, (int) (NKV * HD), xm);
+                    mm(wv, vcur_ + tb * NKV * HD, (int) N, (int) (NKV * HD), xm);
                 }
 #ifdef STRATA_WITH_LOOP
                 if (has_qsa_l) {

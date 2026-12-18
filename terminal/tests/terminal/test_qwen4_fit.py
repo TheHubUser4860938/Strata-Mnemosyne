@@ -253,7 +253,7 @@ class EngineFlags(unittest.TestCase):
         S = F.STRATA_BUILD_FLAGS
         self.assertEqual(args, [S["model"], "/m/Q.strata", S["ple"], "/m/P.gguf", S["ctx"], "65536", "--kv", "int8", S["vision"], "/m/V.strata"])
         self.assertEqual(F.engine_args("/m/Q.strata", ctx=8192, device=1), ["--model", "/m/Q.strata", "--max-ctx", "8192", "--device", "1", "--kv", "int8"])
-        self.assertEqual(F.engine_args("/m/Q.strata", loop="/m/L.safetensors")[4:], ["--loop-adapter", "/m/L.safetensors", "--loop-passes", "2"])      # a .strata build: the SAME names as the GGUF engine, no coda (auto), no direct-t1 (after --kv int8)
+        self.assertEqual(F.engine_args("/m/Q.strata", loop="/m/L.safetensors")[4:], ["--loop-adapter", "/m/L.safetensors", "--loop-passes", str(F.LOOP_STEPS)])      # a .strata build: the SAME names as the GGUF engine, no coda (auto), no direct-t1 (after --kv int8)
         self.assertEqual(F.engine_args("/m/Q.strata"), [S["model"], "/m/Q.strata", "--kv", "int8"])        # Loop off: nothing but the K/V format
         self.assertEqual(F.model_arg(F.engine_args("/m/Q.strata", ple="/m/P.gguf")), "/m/Q.strata")
         self.assertEqual(F.model_arg(["--native", "/t/trunk40.gguf"]), "/t/trunk40.gguf")
@@ -263,10 +263,10 @@ class EngineFlags(unittest.TestCase):
         self.assertEqual([F.loop_coda(b) for b in ("Compact", "Balanced", "Ultra", "UD-Q4_K_XL", None)], ["compact", "universal", "universal", "universal", "universal"])
         self.assertEqual(F.loop_engine_args(None), [])
         with q4lite_legacy():
-            self.assertEqual(F.loop_engine_args("/m/L", "Ultra", "hip"), ["--loop-adapter", "/m/L", "--loop-passes", "2"])             # the standalone strata-q4-lite engine: no coda (it picks compact for the Compact tier itself)
-            self.assertEqual(F.loop_engine_args("/m/L", "Compact", "hip"), ["--loop-adapter", "/m/L", "--loop-passes", "2"])
-        self.assertEqual(F.loop_engine_args("/m/L", "Compact", "hip"), ["--loop-adapter", "/m/L", "--loop-passes", "2", "--loop-coda", "compact"])          # 0.2.34: an AMD tier runs on main `strata`: the GGUF spelling with the tier's coda
-        self.assertEqual(F.loop_engine_args("/m/L", "UD-Q4_K_XL"), ["--loop-adapter", "/m/L", "--loop-passes", "2", "--loop-coda", "universal"])     # the qwen4exp engine; never --loop-direct-t1: no engine takes it (the server's own option)
+            self.assertEqual(F.loop_engine_args("/m/L", "Ultra", "hip"), ["--loop-adapter", "/m/L", "--loop-passes", str(F.LOOP_STEPS)])             # the standalone strata-q4-lite engine: no coda (it picks compact for the Compact tier itself)
+            self.assertEqual(F.loop_engine_args("/m/L", "Compact", "hip"), ["--loop-adapter", "/m/L", "--loop-passes", str(F.LOOP_STEPS)])
+        self.assertEqual(F.loop_engine_args("/m/L", "Compact", "hip"), ["--loop-adapter", "/m/L", "--loop-passes", str(F.LOOP_STEPS), "--loop-coda", "compact"])          # 0.2.34: an AMD tier runs on main `strata`: the GGUF spelling with the tier's coda
+        self.assertEqual(F.loop_engine_args("/m/L", "UD-Q4_K_XL"), ["--loop-adapter", "/m/L", "--loop-passes", str(F.LOOP_STEPS), "--loop-coda", "universal"])     # the qwen4exp engine; never --loop-direct-t1: no engine takes it (the server's own option)
         self.assertEqual(F.ENGINE_LOOP_FLAGS, ("--loop-adapter", "--loop-passes", "--loop-coda", "--loop-direct-t1"))
         g = F.gguf_engine_args("/t/trunk", "/t/s2", loop="/m/L")
         self.assertEqual(g[g.index("--loop-coda") + 1], "universal")
@@ -321,7 +321,7 @@ class StrataFlagTable(unittest.TestCase):
         with q4lite_legacy():
             args = F.engine_args("/m/Qwen4-35B-A3B-Compact.strata", ple="/m/P.gguf", mtp="/m/M.strata", vision="/m/V.strata", loop="/m/L.safetensors", ctx=8192, device=0, backend="hip")      # the standalone host (0.2.33 AMD; a saved config that is not moved yet)
         self.assertEqual(args, ["--model", "/m/Qwen4-35B-A3B-Compact.strata", "--ple-gguf", "/m/P.gguf", "--max-ctx", "8192", "--device", "0", "--kv", "int8",
-                                "--loop-adapter", "/m/L.safetensors", "--loop-passes", "2", "--mtp", "/m/M.strata", "--spec", "2"])      # nothing the engine would reject with exit 2; --kv int8 because its own default is fp16; Loop is Q4-LOOP's (the engine picks the coda); the draft layer K = 2
+                                "--loop-adapter", "/m/L.safetensors", "--loop-passes", str(F.LOOP_STEPS), "--mtp", "/m/M.strata", "--spec", "2"])      # nothing the engine would reject with exit 2; --kv int8 because its own default is fp16; Loop is Q4-LOOP's (the engine picks the coda); the draft layer K = 2
         for flag in ("--native", "--ctx", "--vision", "--embed-host"):
             self.assertNotIn(flag, args)
         self.assertEqual(F.mtp_engine_args("/m/M.strata", "auto"), ["--mtp", "/m/M.strata", "--spec", "2"])          # a .strata build: the engine takes the draft layer (Q4-CORE #53/#56)

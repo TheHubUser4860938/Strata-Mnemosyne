@@ -12,6 +12,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,6 +24,18 @@ from tests.terminal import update_fixture as fx
 # each case names the engine family and the folder tag of the machine it runs on (see UpdaterCase.setUp)
 WINDOWS = os.name == "nt"
 PLATFORM = host_platform()          # (the other update test files import it: the platform key of this machine)
+
+
+class FeedServerCleanup(unittest.TestCase):
+    def test_a_server_whose_thread_never_started_closes_instead_of_waiting_forever(self):
+        """FeedServer.__exit__ used to call shutdown() unconditionally; shutdown() waits for serve_forever, so a server that never entered its
+        loop (the thread died, or __enter__ was never called) held the cleanup forever. It now asks only a live thread."""
+        with tempfile.TemporaryDirectory() as d:
+            server = fx.FeedServer(Path(d))
+            done = threading.Thread(target=server.__exit__)
+            done.start()
+            done.join(5)
+            self.assertFalse(done.is_alive(), "the cleanup waited for a serve_forever that was never running")
 
 
 class UpdaterCase(unittest.TestCase):

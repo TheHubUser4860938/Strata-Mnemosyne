@@ -91,7 +91,38 @@ GSQ_MMPROJ_PIN = (641_806_176, "4f8608d079a581c585b502b456630d935066e2382c53aa4b
 #: What the screens show next to a build's line (Apache-2.0 repositories; the licence text is the repository's own).
 BUILD_CREDIT = {
     "GSQ-RCO-IQ3_S": "GSQ + RCO by IST Austria DASLab, Apache-2.0",
-    "UD-Q4_K_XL": "Unsloth Dynamic quantization, Apache-2.0",
+    "UD-Q4_K_XL": "Unsloth Dynamic quantization, Apache-2.0",    "TB-NEO-IQ4_NL": "DavidAU",
+    "TB-NEO-IQ4_XS": "DavidAU",
+    "TB-NEO-Q2_K": "DavidAU",
+    "TB-NEO-Q3_K_M": "DavidAU",
+    "TB-NEO-Q4_0": "DavidAU",
+    "TB-NEO-Q4_K_M": "DavidAU",
+    "TB-NEO-Q5_1": "DavidAU",
+    "TB-NEO-Q5_K_M": "DavidAU",
+    "TB-NEO-Q5_K_S": "DavidAU",
+    "TB-NEO-Q6_K": "DavidAU",
+    "TB-NEO-Q8_0": "DavidAU",
+    "Deckard-i1-IQ1_M": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-IQ1_S": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-IQ2_S": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-IQ2_XS": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-IQ2_XXS": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-IQ3_S": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-IQ3_XXS": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-IQ4_XS": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-Q2_K": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-Q2_K_S": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-Q3_K_L": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-Q3_K_M": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-Q3_K_S": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-Q4_0": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-Q4_1": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-Q4_K_M": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-Q4_K_S": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-Q5_K_M": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-Q5_K_S": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+    "Deckard-i1-Q6_K": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+
 }
 
 #: Unsloth Dynamic GGUF files as 0.2.22 pinned them (commit UNSLOTH_OLD_COMMIT; exact byte sizes & LFS SHA-256 digests). Since 0.2.23 only UD-Q4_K_XL is offered, from the refreshed
@@ -128,6 +159,37 @@ LEGACY_FILES = {
     VISION_FILE_V1: (636_526_592, "6589eff47f9c20bc3a032faa3d449f10bf4f04a84cc6b2ee8a44d51d2b6fc677"),
     **UNSLOTH_GGUF_FILES,
     GSQ_MMPROJ_FILE: GSQ_MMPROJ_PIN,
+    "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-IQ4_NL.gguf": (15_305_203_936, "6683df47a5e93c48063f9d571e0cc1797d859c5690488e2a80212a78037a36bb"),
+    "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-IQ4_XS.gguf": (14_760_934_624, "f0abab87cbeef540b593ec0485098f9ca151453a66f3b7f5c5f611772716cb07"),
+    "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q2_K.gguf": (10_863_981_280, "c5d986b85618783a4d1e18013e0e49874ae517315df0de8f0714cca8975db5a4"),
+    "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q3_K_M.gguf": (13_723_441_504, "b59a730ec0412f75c542309469ea69baf890f8754ec812fa5ec937b5ba6fefb6"),
+    "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q4_0.gguf": (14_922_997_984, "c24445027d7cd89ec3eb7215c719e663a7953f4330d9bfc059ec4c98aa3fcb91"),
+    "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q4_K_M.gguf": (17_478_336_736, "6f4c35609e0095a13688abcd0d93298bab9d930c44686fba730a25b584ffd287"),
+    "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q5_1.gguf": (19_717_437_664, "93e6a33064fdcd374ab730e7023b37b736eedbbd2be28dbb062e909d402da766"),
+    "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q5_K_M.gguf": (19_906_679_008, "1c6fd88579247ff64e70ccb6b9e37680a8f44ed1e21ae84980d9a2b70fb6c068"),
+    "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q5_K_S.gguf": (18_628_899_040, "1c1dfe6b8ed67a8fc16f020b4347fb63ede5d97938ff3e37a5ff71765dd1a016"),
+    "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q6_K.gguf": (23_490_083_680, "179ad23f405b433b8d70770983d563a0576fc32e0b74f19e74e5d5bbd56acf36"),
+    "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q8_0.gguf": (27_820_341_856, "1676ea9e579ee3ce2d07063288c515bc85dadc901451d985c661a3545df98f82"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ1_M.gguf": (8_951_282_016, "15ab83c6bbd21f4882fa7ead715e3bf649a8971aed4a477fce2606ff1354fe99"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ1_S.gguf": (8_559_244_128, "0cea3683a8367554a7250b0c7b3a984950c22c9d14cbf50f5ab9fa7119a11bb8"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ2_S.gguf": (10_203_633_120, "7671fa8a1eaf98910d5ff211fa119b2c71670c84f46f9511455d81eef1a91f68"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ2_XS.gguf": (10_132_705_632, "9dbfccac07d8737358d2862f653eced5b1cf72db07cd1b1aed4f87c511aa22b5"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ2_XXS.gguf": (9_604_679_520, "0b565c1d93d03fda158d7719c373e7dc7f4f672421a1a4bf796641a4652ceac5"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ3_S.gguf": (12_609_855_840, "f4a24ff6eccd845dfc607e8154005b7d31f96a490d9382795533a20a601f8336"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ3_XXS.gguf": (11_747_455_968, "5d99b4588bb6f4283faaeefb18e8656d9b84e56b4c8da96313d9bc796bac3375"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ4_XS.gguf": (14_378_730_720, "359bba8da2d73ef3d9988798e2ce66f22343c1b17ea182a66b9be3da59a9c2c6"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q2_K.gguf": (10_863_983_328, "f5d2d3f7fc73ef5617cb97185a955ba930ba4f3473f2d345af78a3fb5acfc301"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q2_K_S.gguf": (11_095_784_160, "4ecf8d9ac9f32fdda78f7dbe19d398ab1effcb26b44db91899b2d648ea328e27"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q3_K_L.gguf": (14_197_072_224, "0ddb8f1ecb1a908d81d5add90f8de2a3052784fdf124ead05ef7a3f9a6fc685a"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q3_K_M.gguf": (13_723_443_552, "d99580fff490ed52227d648a52af70a091befc44b9a517d2cdca9fc31db7e542"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q3_K_S.gguf": (12_609_855_840, "d388f3739cc17cbd5d19e423d919076bb4f747233aeca7bbdb1fa4991c5c5d23"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q4_0.gguf": (15_050_402_016, "bc07bca4f601bf1d175a09c4f429f1ca9a2277cb6a1365881c3684da69eb27d0"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q4_1.gguf": (16_521_146_592, "8eb7494e7d9a527c51d5f2f45d32ee7566494bd58c84d8e1a1d5a3c7ec513c8a"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q4_K_M.gguf": (17_478_338_784, "24ac946ed28ca5857854d4f7f9ced240d54b0437c979f5e1b1af5b6214b5c801"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q4_K_S.gguf": (16_070_797_536, "50a8e0383727e479a0ae251381cb108a78a81670122d5f5f49983297c2c0a507"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q5_K_M.gguf": (19_906_681_056, "76c5c8d3152c355fdad22cea35de32f6b1711dfef53383003161d9d36666d62b"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q5_K_S.gguf": (18_628_901_088, "62460c35e5af74daadd6a1d8232bcc4cff6c74c5807ec839755a944749308990"),
+    "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q6_K.gguf": (23_490_085_728, "74c8edf61b4c0a7eaaa1f6285f4f563aebcc72f1a7fb578a9779d5c5313c2619"),
 }
 ALL_FILES = {**LEGACY_FILES, **FILES}
 #: DSpark's old drafter file (0.2.22 fetched it beside a GGUF): the ORIGINAL checkpoint file of Thinking Machines (Apache-2.0), pinned to the commit of the upload.
@@ -184,12 +246,71 @@ TOKENIZER_FILES = {
     TOKENIZER_FILE: (26_178_678, None),
     CHAT_TEMPLATE_FILE: (6_868, None),
 }
+#: SC117's abliterated packs (HF `SC117/Inkling-2-Mini-abliterated-Strata`, read 2026-11-22): the same three SQ
+#: quantizations with the thinking channel ablated (`late_24_47_orth`, k=1, layers 4..23 - his verification.json:
+#: five-domain KL 0.013623, 95.63% same top-1, +0.7% perplexity, byte-exact layouts).  Byte sizes are identical to
+#: the stock packs, so inkling_fit's placement numbers carry over, and the Vision shard is the same file.
+ABLITERATED_REPO = "SC117/Inkling-2-Mini-abliterated-Strata"
+ABLITERATED_SUFFIX = "-abliterated"
+ABLITERATED_FILES = {
+    "Inkling-2-Mini-SQ-20-abliterated.strata": (19_346_685_952, "4633e0420168ebf0913b6d834397c297e330885bcd45f1501462ed350c50a0a2"),
+    "Inkling-2-Mini-SQ-15-abliterated.strata": (14_348_316_672, "b52a4827f9fef6a1bb2fc58bf55a2eff376646a6382447020ed54bf0d047925d"),
+    "Inkling-2-Mini-SQ-10-abliterated.strata": (10_471_526_400, "876a4586eeff14a6d0bfbb567109a02abe2207c6e9659ff2592073bfe6790fac"),
+}
+#: The community Unsloth GGUF (HF `unsloth/Inkling-2-Mini-GGUF`).  `strata-inkling` loads these directly -
+#: `engine/src/inkling2/ink_gguf_loader.h:2` names UD-Q4_K_XL and takes Q8_0 losslessly as GGUF_RAW - with no
+#: re-quantization: the engine reads the expert bodies as they are written.  Its DSpark drafter is a separate
+#: `dflash`-architecture GGUF (`DSPARK_GGUF_FILE`); the picture reader is the shared `.strata` Vision shard.
+#: Sizes and SHA-256s are upstream's 0.2.20 table (`UNSLOTH_GGUF_FILES`, read from HF's tree API).
+GGUF_REPO = "unsloth/Inkling-2-Mini-GGUF"
+GGUF_VISION_FILE = MMPROJ_BF16_FILE
+GGUF_DSPARK_FILE = DSPARK_GGUF_FILE
+GGUF_BUILDS = {b: inkling_fit.BUILDS[b]["file"] for b in inkling_fit.GGUF_ORDER}
+#: every model file setup can place in `inkling_folder`, by name: (bytes, sha256)
+#: The abliterated packs join the table upstream built at 128 (the current FILES plus the legacy files an older Strata wrote),
+#: so one name covers every file setup can place: the stock packs, the SQ-20 v1 file, and SC117's three.
+ALL_FILES = {**ALL_FILES, **ABLITERATED_FILES}
+
 BUILD_ABOUT = {
     "SQ-20": "bit-exact lossless native SF4+MX8 build: 100% GPU on 24 GiB cards and 32+ GiB unified memory; DFlash 2 drafter",
     "SQ-15": "flagship quality (beats UD-Q4_K_XL): 100% GPU on 20+ GiB cards / 24 GiB Macs, or fast 3x loop-pinned hybrid on 12–16 GiB cards; DFlash 2 drafter",
     "SQ-10": "compact high-speed build: 100% GPU on 12 GiB cards, 16 GiB Macs, 4–8 GiB hybrid cards, and Radeon 780M / Strix Point 890M iGPUs; DFlash 2 drafter",
+    "SQ-20-abliterated": "SQ-20 with the thinking channel ablated (KL 0.0136, +0.7% perplexity): answers direct, 100% GPU on 24 GiB cards; DFlash 2 drafter",
+    "SQ-15-abliterated": "SQ-15 ablated the same way: 100% GPU on 20+ GiB cards / 24 GiB Macs, hybrid on 12–16 GiB cards; DFlash 2 drafter",
+    "SQ-10-abliterated": "SQ-10 ablated the same way: the fast small build, 100% GPU on 12 GiB cards and 4–8 GiB hybrid cards; DFlash 2 drafter",
     "GSQ-RCO-IQ3_S": "3.5-bit GGUF (11.4 GB), keeps 99.2% of the base model's task average (model card): for 12–16 GiB GPUs or hybrid RAM; DFlash 2 drafter",
     "UD-Q4_K_XL": "Unsloth Dynamic ~4.5-bit GGUF: high-quality GGUF for 16–24 GiB GPUs or hybrid RAM (basic support); DFlash 2 drafter",
+    "TB-NEO-IQ4_NL": "DavidAU Turbo-Brilliance V2.0 GGUF (IQ4_NL, 15.31 GB): the {REASON:} persona system rides its embedded chat template; DFlash 2 drafter",
+    "TB-NEO-IQ4_XS": "DavidAU Turbo-Brilliance V2.0 GGUF (IQ4_XS, 14.76 GB): the {REASON:} persona system rides its embedded chat template; DFlash 2 drafter",
+    "TB-NEO-Q2_K": "DavidAU Turbo-Brilliance V2.0 GGUF (Q2_K, 10.86 GB): the {REASON:} persona system rides its embedded chat template; DFlash 2 drafter",
+    "TB-NEO-Q3_K_M": "DavidAU Turbo-Brilliance V2.0 GGUF (Q3_K_M, 13.72 GB): the {REASON:} persona system rides its embedded chat template; DFlash 2 drafter",
+    "TB-NEO-Q4_0": "DavidAU Turbo-Brilliance V2.0 GGUF (Q4_0, 14.92 GB): the {REASON:} persona system rides its embedded chat template; DFlash 2 drafter",
+    "TB-NEO-Q4_K_M": "DavidAU Turbo-Brilliance V2.0 GGUF (Q4_K_M, 17.48 GB): the {REASON:} persona system rides its embedded chat template; DFlash 2 drafter",
+    "TB-NEO-Q5_1": "DavidAU Turbo-Brilliance V2.0 GGUF (Q5_1, 19.72 GB): the {REASON:} persona system rides its embedded chat template; DFlash 2 drafter",
+    "TB-NEO-Q5_K_M": "DavidAU Turbo-Brilliance V2.0 GGUF (Q5_K_M, 19.91 GB): the {REASON:} persona system rides its embedded chat template; DFlash 2 drafter",
+    "TB-NEO-Q5_K_S": "DavidAU Turbo-Brilliance V2.0 GGUF (Q5_K_S, 18.63 GB): the {REASON:} persona system rides its embedded chat template; DFlash 2 drafter",
+    "TB-NEO-Q6_K": "DavidAU Turbo-Brilliance V2.0 GGUF (Q6_K, 23.49 GB): the {REASON:} persona system rides its embedded chat template; DFlash 2 drafter",
+    "TB-NEO-Q8_0": "DavidAU Turbo-Brilliance V2.0 GGUF (Q8_0, 27.82 GB): the {REASON:} persona system rides its embedded chat template; DFlash 2 drafter",
+    "Deckard-i1-IQ1_M": "mradermacher DECKARD Heretic i1 GGUF (IQ1_M, 8.95 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-IQ1_S": "mradermacher DECKARD Heretic i1 GGUF (IQ1_S, 8.56 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-IQ2_S": "mradermacher DECKARD Heretic i1 GGUF (IQ2_S, 10.2 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-IQ2_XS": "mradermacher DECKARD Heretic i1 GGUF (IQ2_XS, 10.13 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-IQ2_XXS": "mradermacher DECKARD Heretic i1 GGUF (IQ2_XXS, 9.6 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-IQ3_S": "mradermacher DECKARD Heretic i1 GGUF (IQ3_S, 12.61 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-IQ3_XXS": "mradermacher DECKARD Heretic i1 GGUF (IQ3_XXS, 11.75 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-IQ4_XS": "mradermacher DECKARD Heretic i1 GGUF (IQ4_XS, 14.38 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-Q2_K": "mradermacher DECKARD Heretic i1 GGUF (Q2_K, 10.86 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-Q2_K_S": "mradermacher DECKARD Heretic i1 GGUF (Q2_K_S, 11.1 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-Q3_K_L": "mradermacher DECKARD Heretic i1 GGUF (Q3_K_L, 14.2 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-Q3_K_M": "mradermacher DECKARD Heretic i1 GGUF (Q3_K_M, 13.72 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-Q3_K_S": "mradermacher DECKARD Heretic i1 GGUF (Q3_K_S, 12.61 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-Q4_0": "mradermacher DECKARD Heretic i1 GGUF (Q4_0, 15.05 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-Q4_1": "mradermacher DECKARD Heretic i1 GGUF (Q4_1, 16.52 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-Q4_K_M": "mradermacher DECKARD Heretic i1 GGUF (Q4_K_M, 17.48 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-Q4_K_S": "mradermacher DECKARD Heretic i1 GGUF (Q4_K_S, 16.07 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-Q5_K_M": "mradermacher DECKARD Heretic i1 GGUF (Q5_K_M, 19.91 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-Q5_K_S": "mradermacher DECKARD Heretic i1 GGUF (Q5_K_S, 18.63 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
+    "Deckard-i1-Q6_K": "mradermacher DECKARD Heretic i1 GGUF (Q6_K, 23.49 GB) of DavidAU's Turbo-Brilliance V2.0 Inkling: imatrix quant, {REASON:} personas ride its embedded template; DFlash 2 drafter",
 }
 #: The quants Strata 0.2.22 offered that 0.2.23 does not. They are never listed for download; an install that already has one keeps running it and the lists show it
 #: as installed, "no longer offered" (their text below is what such a row says).
@@ -210,8 +331,21 @@ def is_gguf_build(build: str | None) -> bool:
     return inkling_fit.is_gguf_build(build)
 
 
+def build_parts(build: str) -> tuple[str | None, str, str, str | None]:
+    """(Hugging Face repo, or None for the stock `.strata` source; model file; vision file; drafter file, or None when
+    the drafter is inside the pack).  A `.strata` pack carries its DSpark drafter inside; an Unsloth GGUF brings its
+    own `dspark-*.gguf` beside it, so a build says which parts it is made of.  The picture reader is the shared
+    `Inkling-2-Mini-Vision.strata` for every build - the encoder is quantization-independent."""
+    if is_gguf_build(build):
+        return GGUF_REPO, inkling_fit.BUILDS[build]["file"], VISION_FILE, DSPARK_GGUF_FILE
+    if build.endswith(ABLITERATED_SUFFIX):
+        return ABLITERATED_REPO, f"{TITLE}-{build}.strata", VISION_FILE, None
+    return None, inkling_fit.BUILDS[build]["file"], VISION_FILE, None
+
+
 def is_offered(build: str | None) -> bool:
-    """True for the five builds 0.2.23 offers (inkling_fit.ORDER); False for a legacy quant that may only be installed already."""
+    """True for the five builds 0.2.23 offers (inkling_fit.ORDER); False for a legacy quant that may only be installed already.
+    The fork's three abliterated `.strata` packs join the three stock ones in STRATA_ORDER, so they are offered too."""
     return str(build or "") in inkling_fit.ORDER
 
 
@@ -220,7 +354,15 @@ def about_of(build: str) -> str:
 
 
 def build_file(build: str) -> str:
-    return inkling_fit.BUILDS[build]["file"]
+    return build_parts(build)[1]
+
+
+def vision_file(build: str) -> str:
+    return build_parts(build)[2]
+
+
+def dspark_file(build: str) -> str | None:
+    return build_parts(build)[3]
 
 
 def files_of(build: str, vision: bool = DEFAULT_VISION, dspark: bool = False, drafter: bool = False) -> list[str]:
@@ -228,7 +370,7 @@ def files_of(build: str, vision: bool = DEFAULT_VISION, dspark: bool = False, dr
     is fetched any more. The sidecar is optional (a missing one means no drafter), which is why setup fetches it separately and asks for it here only to count the download."""
     out = [build_file(build)]
     if vision:
-        out.append(VISION_FILE)
+        out.append(vision_file(build))
     if drafter:
         out.append(DFLASH2_FILE)
     return out
@@ -253,14 +395,20 @@ ALT_GGUF_FILES = {
 
 
 def _pin_of(name: str) -> tuple[int, str | None] | None:
-    return FILES.get(name) or TOKENIZER_FILES.get(name) or DRAFTER_FILES.get(name) or LEGACY_FILES.get(name)
+    """The one place a file's current pin is read, from the live tables (a test patches one, an install can add to
+    another).  ABLITERATED_FILES is in the chain because SC117's abliterated `.strata` packs are not in the stock
+    FILES table, and a pin table that misses them makes an abliterated build look "not present" to setup,
+    inkling_have and inkling_verify (the same failure the fork hit with the GGUF builds at 626706fb4)."""
+    return (FILES.get(name) or ABLITERATED_FILES.get(name) or TOKENIZER_FILES.get(name)
+            or DRAFTER_FILES.get(name) or LEGACY_FILES.get(name))
 
 
 def pins_for(name: str) -> list[tuple[int, str | None]]:
     """Every (bytes, sha256) a file of this name may have: the current pin first, then the pins an older Strata wrote or Unsloth re-uploaded (a file in
     either layout is accepted, so an install that has the old one keeps it)."""
     out = []
-    for got in (FILES.get(name) or TOKENIZER_FILES.get(name) or DRAFTER_FILES.get(name), LEGACY_FILES.get(name), ALT_GGUF_FILES.get(name)):
+    for got in (FILES.get(name) or ABLITERATED_FILES.get(name) or TOKENIZER_FILES.get(name) or DRAFTER_FILES.get(name),
+                LEGACY_FILES.get(name), ALT_GGUF_FILES.get(name)):
         if got and got not in out:
             out.append(got)
     if name == DFLASH2_FILE and DFLASH2_Q_PIN not in out:
@@ -372,7 +520,11 @@ def sources(env: dict | None = None, cfg: dict | None = None, shipped: Path | No
         out += _normalise(item)
     if env.get(SOURCE_ENV):
         out += _normalise(env[SOURCE_ENV])
-    return out + _shipped("sources", {"kind": "http", "base": pack_base()}, shipped)
+    out += _shipped("sources", {"kind": "http", "base": pack_base()}, shipped)
+    # The two community packs, last: their model file names are their own, and the shared files (the Vision shard,
+    # tokenizer.json) come from the stock source above first, so a box that has them keeps them.
+    out += [{"kind": "http", "base": f"https://huggingface.co/{repo}/resolve/main"} for repo in (ABLITERATED_REPO, GGUF_REPO)]
+    return out
 
 
 def gguf_sources(env: dict | None = None, cfg: dict | None = None, shipped: Path | None = None) -> list[dict]:
@@ -430,6 +582,8 @@ def sources_for(name: str, env: dict | None = None, cfg: dict | None = None, shi
                 for s in gguf_sources(env=env, cfg=cfg, shipped=shipped)]
     if name in UNSLOTH_GGUF_FILES or str(name).lower().endswith(".gguf"):
         return gguf_sources(env=env, cfg=cfg, shipped=shipped)
+    if name in ABLITERATED_FILES:      # SC117's abliterated packs: his repo first, so a fetch does not ask the stock
+        return [{"kind": "http", "base": f"https://huggingface.co/{ABLITERATED_REPO}/resolve/main"}] + sources(env=env, cfg=cfg, shipped=shipped)
     return sources(env=env, cfg=cfg, shipped=shipped)
 
 
@@ -459,7 +613,10 @@ def urls_for(name: str, source: dict) -> list[str]:
 
 
 def local_files(folder: str | os.PathLike, build: str | None = None) -> dict[str, Path]:
-    """Inkling-2-Mini .strata / .gguf files already present in `folder` with a pinned size (the current files and the ones an older Strata wrote)."""
+    """Inkling-2-Mini .strata / .gguf files already present in `folder` with a pinned size (the current files and the ones an older Strata wrote).
+
+    Asking for a build asks for the files that build runs on, so a build's own model file (and the older file an
+    earlier Strata wrote for it) is what a box that has the pack downloaded wants to skip."""
     found: dict[str, Path] = {}
     base = Path(folder)
     wanted = None

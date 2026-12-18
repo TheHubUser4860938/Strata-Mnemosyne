@@ -1,0 +1,8 @@
+{
+  "note": "Download sources for Swift-Qwen4-35B-A3B (ukisai's Swift fine-tune of Qwen4-35B-A3B, the GGUF builds in strata_control/swift_qwen4_family.py: two shards per build, the picture reader). THE RELEASE SWITCH is the word `released`: true (owner ruling 2026-12-12) = the family is in every model list and these sources are used in order; false = the sources below are ignored and the family is offered only for files on the disk, a source set by hand (STRATA_SWIFT_QWEN4_SOURCE, the config key swift_qwen4_source) or STRATA_SWIFT_QWEN4_SHOW=1. Both Hugging Face repos are public, pinned by revision in swift_qwen4_family.py; the bases below carry the revision so a hand-set STRATA_SWIFT_QWEN4_SOURCE of the same shape works.",
+  "released": true,
+  "sources": [
+    {"kind": "http", "base": "https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF/resolve/6624417f9e53f5e33891e4b17a391799e92a0f61"},
+    {"kind": "http", "base": "https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF/resolve/e7d39139c8de44ba535ae9b10c56bfa34870f160"}
+  ]
+}

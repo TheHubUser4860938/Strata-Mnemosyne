@@ -32,6 +32,7 @@ class SetupInputs:
     adopted: Any = None
     chosen: Any = None
     cuda_tk: Any = None
+    data: Any = None
     draft_vocab: Any = None
     eng: Any = None
     engine_ver: Any = None
@@ -111,12 +112,40 @@ def neutral_profile_if_other_shape(shipped, first_shard, pack, GGUFFile, say=pri
         return Path(shipped)
 
 
+# DavidAU fixed chat templates (owner law 2026-12-18): the repo carries the fixed
+# Turbo-Brilliance templates per architecture; setup swaps the matching one into the
+# pack's tokenizer dir at install time, replacing whatever template the GGUF shipped.
+DAU_FIXED_TEMPLATE_KEYS = {
+    "dau": "Qwen3.8-Flash-Next", "daureg": "Qwen3.8-Flash-Next", "dauunsloth": "Qwen3.8-Flash-Next",
+    "dau4": "Qwen4-35B-A3B", "dau4deckard": "Qwen4-35B-A3B",
+}
+
+
+def swap_dau_fixed_template(inp, say=print) -> None:
+    """Copy the repo's fixed DavidAU template for this setup family into the pack.
+    Fail-soft: a missing pack dir or template leaves the shipped template in place."""
+    key = DAU_FIXED_TEMPLATE_KEYS.get(str(getattr(inp, "family", "") or ""))
+    pack = getattr(inp, "pack", None)
+    if not key or pack is None:
+        return
+    src = Path(__file__).resolve().parent.parent / "serve" / "DavidAU-fixed-chattemplate" / key / "chat_template.jinja"
+    dst = Path(pack) / "tokenizer" / "chat_template.jinja"
+    try:
+        if src.is_file() and dst.parent.is_dir():
+            import shutil
+            shutil.copyfile(src, dst)
+            say(f"  DavidAU fixed chat template swapped in ({key})")
+    except OSError as e:
+        say(f"  DavidAU fixed chat template: swap failed ({e}) - the model's own template stands")
+
+
 def config_for(inp: SetupInputs, lib) -> SetupConfig:
     # ---- the names the body uses: what setup decided (inp) and the helpers (lib)
     a = inp.a
     adopted = inp.adopted
     chosen = inp.chosen
     cuda_tk = inp.cuda_tk
+    data = inp.data
     draft_vocab = inp.draft_vocab
     eng = inp.eng
     engine_ver = inp.engine_ver
@@ -153,6 +182,17 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
     resident = inp.resident
     budget = inp.budget
     GGUFFile = inp.GGUFFile
+    # memory-core: the fork's own helpers, reached through `lib` like the rest (setup.py owns them today)
+    apply_config_args = lib.apply_config_args
+    ask = lib.ask
+    data_dir = lib.data_dir
+    fetch_embedder = lib.fetch_embedder
+    fetch_decision_model = getattr(lib, "fetch_decision_model", None)
+    helper_models_cfg = getattr(lib, "helper_models_cfg", None)
+    last_blocks = getattr(lib, "last_blocks", None)
+    fork_memory_cfg = lib.fork_memory_cfg
+    last_memory_block = lib.last_memory_block
+    user_args = lib.user_args
     CONTROL = lib.CONTROL
     DISPLAY_RESERVE_MIB = lib.DISPLAY_RESERVE_MIB
     GFX1103_OPT_IN = lib.GFX1103_OPT_IN
@@ -263,6 +303,7 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
         # decode on English prompts here (16 samples a cell, 90% interval [1.018, 1.049])
         say("  Tip: for English or code only, --draft-vocab en measured +3.1% decode on this part (the default keeps Chinese, Japanese "
             "and Korean drafts).")
+    ple_io_user = None                                 # the person's --ple-io answer (set only in the SSD-and-RAM branch)
     disk = None if is_wsl() else rotational_disk(ple)  # #605 (WSL's virtual disk says rotational)
     if disk:
         tensor = None if ready else next((t for t in GGUFFile(ple).tensors if t.name == "per_layer_token_embd.weight"), None)
@@ -289,7 +330,23 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
         except Exception:
             size = None
         table_gb = size / 1e9 if size else 28.8
-        if ram >= MODELS[model]["ram_gb"] + table_gb + 16:
+        fits = ram >= MODELS[model]["ram_gb"] + table_gb + 16
+        ple_io_user = {"ram": "ram", "ssd": "direct"}.get(getattr(a, "ple_io", None))   # --ple-io: the person's, kept in user_args (a Namespace that predates the flag reads as "nothing chosen", the engine's default)
+        if ple_io_user is None and not a.yes and not CONTROL and fits:
+            # the silent RAM choice (0.1.39) becomes a question (the owner, 2026-10-23: "have it ask whether
+            # you want the PLE table to stream from NVMe or RAM"): the engine's own default leads, RAM is the
+            # opt-in with the measured bonus, and either answer rides in user_args so no later setup run
+            # rewrites it by formula
+            ple_io_user = "ram" if ask(f"Keep the {table_gb:.0f} GB n-gram table locked in RAM? A new 4K prompt is "
+                                       "about 18% sooner on a fast card (measured); the SSD path reads only the rows "
+                                       f"each batch needs (the engine's default) and leaves the {table_gb:.0f} GB for "
+                                       "the experts", ["ssd", "ram"], "ssd", a.yes) == "ram" else "direct"
+        if ple_io_user is not None:
+            ok(f"n-gram table: read from {'RAM, locked (--ple-io ram)' if ple_io_user == 'ram' else 'the SSD (--ple-io direct, the engine default)'}"
+               " - recorded as your option (user_args): setup will not change it on its own")
+            if ple_io_user == "ram" and not fits:
+                warn(f"{ram:.0f} GB of RAM with a {table_gb:.0f} GB table locked in it: the expert cache runs on the less")
+        elif fits:
             args += ["--ple-io", "ram"]
             ok(f"{ram:.0f} GB of RAM: the {table_gb:.0f} GB n-gram table is kept in RAM (--ple-io ram), so a new prompt does "
                "not wait for its rows from the SSD (a 4K prompt about 18% sooner on a fast card); remove --ple-io ram from "
@@ -430,9 +487,46 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
         # the package's profile, with llama.cpp's flags (the engine takes the same ones)
         args += ["--control-vector-scaled", f"{esp}:1.0", "--control-vector-layer-range", "4", "44",
                  "--cvec-mode", "project", "--cvec-dir", "per-layer"]
+    # The family's measured defaults land LAST: the sizing, vision and ple-io branches above each add their own
+    # --ple-io / --prefill / --vram-reserve-mib, so a preference stated before them is one they overwrite.  A
+    # person's own choices are applied to the config after this, so a tuned value in an existing file still wins
+    # and only new installs inherit the family's (see FAMILIES[...]["config_args"]).
+    args = apply_config_args(args, fam.get("config_args"))
     cfg = {"exe": engine_exe(eng), "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            "model_name": f"{fam['name']}-{model.lower()}", "log": str(home() / f"strata-{tag.lower()}.log"),
            "lib_dirs": lib_dirs, "port": port}
+    _memory_off = str(getattr(a, "memory", "on") or "on").strip().lower() == "off"
+    if not _memory_off:
+        cfg["memory"] = fork_memory_cfg(ROOT, ram, model, prev=last_memory_block(), data=data)   # memory-core fork: on by default, --memory off opts out entirely
+    cfg["slot_save_path"] = str((data or data_dir(ROOT)) / "sessions")   # slot save/restore + the cartridges' file dir: the one data folder (2026-10-23)
+    cfg["slot_retain"] = 6                             # prune to the 6 newest saves: the dev box's disk law
+    if ple_io_user is not None:                        # the --ple-io answer: durable against the RAM formula on reruns
+        cfg["user_args"] = user_args.set_flag(cfg.get("user_args") or [], "--ple-io", ple_io_user)
+    if family in ("dau", "daureg", "dauunsloth", "dau4", "dau4deckard"):
+        # the {REASON:} master switch (the one boolean the user asked for): a DavidAU install arrives
+        # with its reason modes ON - the /reason door, the reason_mode tool, the sticky modes; every
+        # other family leaves the key absent, which is off, and the server never consults any of it.
+        # Both DAU families get it (regular and abliterated): the server's flavor check is content-based,
+        # so the switch only ever lights up on a template that actually answers to the modes.
+        cfg["reason_modes"] = True
+        # and its generalist default (the owner, 2026-10-17 evening, once autonomous mode shipped):
+        # "auto" - the construct picked per task from the author's use-case map, no pick without a
+        # confident match. It replaces "ultra" (that morning's pick, the top real mode - the README's
+        # "xultra" is not a template mode and leaks as literal text, measured) now that a per-request
+        # picker exists; a conversation still steers with the tool or /reason, and a client's own tag
+        # outranks it as always. Injects with thinking on and off both (measured), so every harness
+        # dialect gets the framing.
+        cfg["reason_mode"] = "auto"
+    swap_dau_fixed_template(inp, say=say)   # fixed template into the pack (dau families; no-op otherwise)
+    if _memory_off:
+        say("  memory system OFF (--memory off): no memory/embedder/decision blocks, nothing fetched for them")
+    else:
+        fetch_embedder(ROOT, data)
+    _dec_ready = bool(fetch_decision_model(ROOT, data)) if (fetch_decision_model and not _memory_off) else False
+    if helper_models_cfg and not _memory_off:
+        _prev = last_blocks() if last_blocks else {}
+        cfg.update(helper_models_cfg(data or data_dir(ROOT), ram=ram, prev=_prev,
+                                     decision_ready=_dec_ready))
     if cuda_tk == 12:                                  # the experimental CUDA 12 engine (engine-cuda12/)
         cfg["cuda"] = 12
     lib.work_budget_key(cfg, work_budget, work_asked)  # "ui_budget_work_gib": the number "Leave 20% for my work" swaps in for args' budget (none: the app leaves the budget alone)

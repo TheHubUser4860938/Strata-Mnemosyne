@@ -1,8 +1,13 @@
-"""The Inkling-2-Mini lineup of 0.2.23 (owner decision 2026-11-26).
+"""The Inkling-2-Mini lineup of 0.2.23 (owner decision 2026-11-26), as this fork ships it.
 
 Offered, in this order everywhere: the Strata packs SQ-20, SQ-15, SQ-10; GSQ-RCO IQ3_S (ISTA-DASLab); Unsloth UD-Q4_K_XL.
 The other nine Unsloth quants are not offered any more, but an install that has one keeps working and shows it as installed, "no longer offered".
 DFlash 2 is the only drafter of every build: its file is fetched beside every model, no DSpark file is fetched, and without the file there is no drafter.
+
+THE FORK'S DELTA: SC117's three abliterated `.strata` packs (the thinking channel ablated) are offered beside the
+stock three, interleaved by quality - so this fork's OFFERED is eight long, and every list (setup, the launcher,
+the app, the planner) carries them in the order below.  UPSTREAM_OFFERED is the five, kept named so the delta is
+legible rather than implied.
 
     python -I terminal/tests/terminal/test_inkling_lineup.py
 """
@@ -25,7 +30,10 @@ from strata_control import inkling_fit as T  # noqa: E402
 
 import setup  # noqa: E402
 
-OFFERED = ("SQ-20", "SQ-15", "SQ-10", "GSQ-RCO-IQ3_S", "UD-Q4_K_XL")
+UPSTREAM_OFFERED = ("SQ-20", "SQ-15", "SQ-10", "GSQ-RCO-IQ3_S", "UD-Q4_K_XL")       # 0.2.23's own lineup, the five
+ABLITERATED = ("SQ-20-abliterated", "SQ-15-abliterated", "SQ-10-abliterated")        # the fork's three (SC117's ablation of the stock packs)
+OFFERED = ("SQ-20", "SQ-20-abliterated", "SQ-15", "SQ-15-abliterated", "SQ-10", "SQ-10-abliterated",
+           "GSQ-RCO-IQ3_S", "UD-Q4_K_XL")                                             # what this fork offers: the packs best-first, then the two GGUFs
 LEGACY = ("UD-Q8_K_XL", "UD-Q4_K_M", "UD-IQ4_XS", "UD-Q3_K_XL", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-IQ2_XXS", "UD-IQ1_M", "UD-IQ1_S")
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 
@@ -126,7 +134,7 @@ class Pins(unittest.TestCase):
     def test_the_shipped_sources_file_adds_nothing(self):
         data = json.loads(F.SOURCES_FILE.read_text(encoding="utf-8"))
         self.assertEqual((data["sources"], data["gguf_sources"], data["gsq_sources"]), ([], [], []))
-        self.assertEqual(len(F.sources(env={})), 1)
+        self.assertEqual(len(F.sources(env={})), 3)      # the fork: the pinned pack source, then SC117's abliterated repo, then Unsloth's GGUF repo
         self.assertEqual(len(F.gguf_sources(env={})), 1)
         self.assertEqual(len(F.gsq_sources(env={})), 1)
 
@@ -151,8 +159,8 @@ class Order(unittest.TestCase):
 
     def test_the_planner_the_menu_and_the_family_table_agree(self):
         self.assertEqual(T.ORDER, OFFERED)
-        self.assertEqual(T.STRATA_ORDER, OFFERED[:3])
-        self.assertEqual(T.OFFERED_GGUF_ORDER, OFFERED[3:])
+        self.assertEqual(T.STRATA_ORDER, OFFERED[:6])          # the fork: the three stock packs with SC117's three abliterated, interleaved by quality
+        self.assertEqual(T.OFFERED_GGUF_ORDER, OFFERED[6:])    # upstream's two GGUFs, unchanged
         self.assertEqual(tuple(setup.INKLING_FAMILIES[F.FAMILY]["models"]), OFFERED)
         self.assertEqual([r["build"] for r in T.rows(24, 64, False)], list(OFFERED))
         self.assertEqual([b for b, _ in setup.inkling_menu_lines(24.0, 64.0, False)], list(OFFERED))
@@ -173,7 +181,7 @@ class Order(unittest.TestCase):
     def test_nothing_recommends_or_menus_a_legacy_quant(self):
         for vram, ram in ((4, 16), (8, 32), (12, 64), (16, 32), (24, 64), (48, 128)):
             self.assertIn(T.recommend(vram, ram, False)["build"], T.STRATA_ORDER)
-        self.assertEqual(len(setup.inkling_menu_lines(12.0, 32.0, False)), 5)
+        self.assertEqual(len(setup.inkling_menu_lines(12.0, 32.0, False)), len(OFFERED))      # the fork's eight, not upstream's five
 
     def test_download_size_counts_the_model_the_vision_file_and_the_dflash2_file(self):
         for b in OFFERED:
@@ -223,7 +231,7 @@ class Order(unittest.TestCase):
                 sq15 = next(x for x in self._ink_sizes(s) if x["model"] == "SQ-15")
                 self.assertEqual(sq15.get("update_available", False), want, vision)
 
-    def test_the_model_table_lists_the_five_in_order_and_hides_the_rest(self):
+    def test_the_model_table_lists_the_offered_in_order_and_hides_the_rest(self):
         sizes = self._ink_sizes(self._strata())
         self.assertEqual([x["model"] for x in sizes], list(OFFERED))
         self.assertTrue(all(x.get("offered", True) for x in sizes))

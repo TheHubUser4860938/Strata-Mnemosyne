@@ -287,7 +287,7 @@ class CardFigures(unittest.TestCase):
                 self.assertEqual((mac["bf16"]["ram_extra_gb"], mac["bf16"]["note"]), (0.0, None))
             real = F.gguf_files
 
-            def small_table(build=None):                                                          # the table already in the models folder (a small stand-in for the 41 GB file)
+            def small_table(build=None, ple=None):                                                          # the table already in the models folder (a small stand-in for the 41 GB file)
                 out = dict(real(build))
                 out["ple_bf16"] = (out["ple_bf16"][0], 5) + tuple(out["ple_bf16"][2:])
                 return out
@@ -297,7 +297,7 @@ class CardFigures(unittest.TestCase):
                 here = {o["id"]: o for o in self._row(b, 64.0, nv, d)["ple_options"]}
             self.assertEqual(here["bf16"]["download_extra_gb"], -round(q8 / 1e9, 1))                      # the chosen table is here: the build's own is no longer fetched
 
-            def both_small(build=None):                                                                # the build's own table on the disk too, the chosen one not
+            def both_small(build=None, ple=None):                                                                # the build's own table on the disk too, the chosen one not
                 out = dict(real(build))
                 out["shard2"] = (out["shard2"][0], 7) + tuple(out["shard2"][2:])
                 return out
@@ -369,7 +369,7 @@ class SaveScreenWordTable(unittest.TestCase):
             self.assertEqual([p.kind for p in plain.parts], ["weights"])                       # the standard table: as before, inside "the model"
             real = F.gguf_files
 
-            def small_table(build=None):
+            def small_table(build=None, ple=None):
                 out = dict(real(build))
                 out["ple_bf16"] = (out["ple_bf16"][0], 5) + tuple(out["ple_bf16"][2:])
                 return out
@@ -451,7 +451,7 @@ class OwnFolderFullTable(unittest.TestCase):
         a = argparse.Namespace(gguf_dir=str(own), models_dir=str(strata), gguf_file=None)
         quiet = dict(say=lambda *x, **k: None, ok=lambda *x, **k: None, warn=lambda *x, **k: None)
         with mock.patch.multiple(setup, download=download, verify_sha256=lambda *x, **k: None, **quiet), \
-                mock.patch.object(setup, "qwen4_auto_plan", lambda urls, role, build, size: (urls, (), None)):
+                mock.patch.object(setup, "qwen4_auto_plan", lambda urls, role, build, size, ple=None: (urls, (), None)):
             path = setup.qwen4_gguf_fetch(a, role, own, True, build)
         return path, got
 
@@ -629,9 +629,9 @@ class SavedChoice(unittest.TestCase):
 
     def test_setup_and_launch_take_the_new_words(self):
         ap_src = (HERE.parent / "setup.py").read_text(encoding="utf-8")
-        self.assertIn("choices=[k.lower() for k in qwen4_family.PLE_KINDS] + list(qwen4_family.PLE_CHOICES)", ap_src)
+        self.assertIn("choices=[k.lower() for k in (*qwen4_family.PLE_KINDS, *qwen4_family.GGUF_PLE_KINDS, *qwen4_family.PLE_CHOICES)]", ap_src)   # the fork's engram rungs and upstream's choice words in one flag
         from strata_cli.launch import settings as S
-        self.assertEqual(S.PLE_MODES, ("q4", "q8", "default", "bf16"))
+        self.assertEqual(S.PLE_MODES, ("q4", "q8", "iq4_nl", "q5_1", "q8_0", "default", "bf16"))
         self.assertIn("cfg[qwen4_family.PLE_CHOICE_KEY] = ple_choice", ap_src)                 # the run config keeps it
 
 

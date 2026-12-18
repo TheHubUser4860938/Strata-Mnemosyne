@@ -1,0 +1,220 @@
+batch	n	kind	question	gold_answer	cold_baseline_answer	verdict	source_url
+1	1	TX	What is the county seat of Pecos County, Texas?	Fort Stockton	Fort Stockton	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	2	RADIO	In which Nebraska town is the broadcast station KIMB licensed?	Dix	Kimball	wrong	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	3	TX	What is the county seat of Limestone County, Texas?	Groesbeck	Mexia	wrong	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	4	RADIO	In which Nebraska town is the broadcast station KMTY licensed?	Gibbon	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	5	TWP	Which Minnesota county contains the township of Zippel?	Lake of the Woods	Renville	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	6	TWP	Which Minnesota county contains the township of Gordon?	Todd	Lincoln	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	7	IN	What is the county seat of Miami County, Indiana?	Peru	Peru	known	https://en.wikipedia.org/wiki/List_of_counties_in_Indiana
+1	8	TX	What is the county seat of Hockley County, Texas?	Levelland	Levelland	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	9	ND	What FAA location identifier is assigned to Robert Odegaard Field?	K74	ROF	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	10	KS	What is the county seat of Jewell County, Kansas?	Mankato	Mankato	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	11	TX	What is the county seat of DeWitt County, Texas?	Cuero	Cuero	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	12	KS	What is the county seat of Stafford County, Kansas?	Saint John	St. John	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	13	TX	What is the county seat of Hartley County, Texas?	Channing	Hartley	wrong	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	14	TX	What is the county seat of Sterling County, Texas?	Sterling City	Sterling City	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	15	ND	What FAA location identifier is assigned to Arthur Airport?	1A2	AIR	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	16	IN	What is the county seat of Noble County, Indiana?	Albion	Albion	known	https://en.wikipedia.org/wiki/List_of_counties_in_Indiana
+1	17	KS	What is the county seat of Ford County, Kansas?	Dodge City	Dodge City	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	18	TX	What is the county seat of Tom Green County, Texas?	San Angelo	San Angelo	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	19	TX	What is the county seat of Somervell County, Texas?	Glen Rose	Glen Rose	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	20	RADIO	In which Nebraska town is the broadcast station KDJL licensed?	Kilgore	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	21	TWP	Which Minnesota county contains the township of Vermilion Lake?	St. Louis	St. Louis	known	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	22	RADIO	In which Nebraska town is the broadcast station KBRX-FM licensed?	O'Neill	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	23	TWP	Which Minnesota county contains the township of Tynsid?	Polk	Redwood	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	24	ND	What FAA location identifier is assigned to Gackle Municipal Airport?	9G9	GKA	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	25	TX	What is the county seat of Foard County, Texas?	Crowell	Crowell	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	26	RADIO	In which Nebraska town is the broadcast station KCMI licensed?	Terrytown	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	27	TWP	Which Minnesota county contains the township of Sumner?	Fillmore	idk	idk	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	28	IN	What is the county seat of Grant County, Indiana?	Marion	Marion	known	https://en.wikipedia.org/wiki/List_of_counties_in_Indiana
+1	29	IN	What is the county seat of Porter County, Indiana?	Valparaiso	Valparaiso	known	https://en.wikipedia.org/wiki/List_of_counties_in_Indiana
+1	30	KS	What is the county seat of Clay County, Kansas?	Clay Center	Clay Center	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	31	KS	What is the county seat of Mitchell County, Kansas?	Beloit	Osage	wrong	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	32	RADIO	In which Nebraska town is the broadcast station KTIC-FM licensed?	West Point	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	33	RADIO	In which Nebraska town is the broadcast station KFHC licensed?	Ponca	Fort Calhoun	wrong	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	34	RADIO	In which Nebraska town is the broadcast station KCTY licensed?	Wayne	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	35	RADIO	In which Nebraska town is the broadcast station KQQA licensed?	Shelton	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	36	KS	What is the county seat of Trego County, Kansas?	WaKeeney	WaKeeney	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	37	TWP	Which Minnesota county contains the township of Underwood?	Redwood	Crow Wing	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	38	TWP	Which Minnesota county contains the township of Timothy?	Crow Wing	Fillmore	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	39	RADIO	In which Nebraska town is the broadcast station KSSH licensed?	Shubert	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	40	KS	What is the county seat of Seward County, Kansas?	Liberal	Seward	wrong	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	41	TWP	Which Minnesota county contains the township of Moyer?	Swift	Lincoln	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	42	TWP	Which Minnesota county contains the township of Polonia?	Roseau	Meeker	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	43	IN	What is the county seat of Hamilton County, Indiana?	Noblesville	Noblesville	known	https://en.wikipedia.org/wiki/List_of_counties_in_Indiana
+1	44	TWP	Which Minnesota county contains the township of Petersburg?	Jackson	Jackson	known	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	45	RADIO	In which Nebraska town is the broadcast station KHYY licensed?	Minatare	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	46	TX	What is the county seat of Ellis County, Texas?	Waxahachie	Waxahachie	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	47	TWP	Which Minnesota county contains the township of Equality?	Red Lake	Fillmore	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	48	ND	What FAA location identifier is assigned to McVille Municipal Airport?	8M6	MKV	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	49	TWP	Which Minnesota county contains the township of Cromwell?	Clay	Crow Wing	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	50	TX	What is the county seat of Fannin County, Texas?	Bonham	Bonham	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	51	IN	What is the county seat of Daviess County, Indiana?	Washington	Washington	known	https://en.wikipedia.org/wiki/List_of_counties_in_Indiana
+1	52	RADIO	In which Nebraska town is the broadcast station KBRB-FM licensed?	Ainsworth	Broken Bow	wrong	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	53	TX	What is the county seat of Maverick County, Texas?	Eagle Pass	Eagle Pass	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	54	TX	What is the county seat of Camp County, Texas?	Pittsburg	Pittsburg	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	55	TWP	Which Minnesota county contains the township of Tyro?	Yellow Medicine	Otter Tail	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	56	KS	What is the county seat of Elk County, Kansas?	Howard	Howard	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	57	ND	What FAA location identifier is assigned to Mercer County Regional Airport?	HZE	HZN	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	58	IN	What is the county seat of Jay County, Indiana?	Portland	Portland	known	https://en.wikipedia.org/wiki/List_of_counties_in_Indiana
+1	59	TWP	Which Minnesota county contains the township of Freeman?	Freeborn	idk	idk	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	60	TWP	Which Minnesota county contains the township of Fair Haven?	Stearns	Freeborn	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	61	TX	What is the county seat of Lee County, Texas?	Giddings	Giddings	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	62	TWP	Which Minnesota county contains the township of Norton?	Winona	Lincoln	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	63	IN	What is the county seat of Benton County, Indiana?	Fowler	Fowler	known	https://en.wikipedia.org/wiki/List_of_counties_in_Indiana
+1	64	ND	What FAA location identifier is assigned to Northwood Municipal Airport (Vince Field)?	4V4	NQO	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	65	KS	What is the county seat of Dickinson County, Kansas?	Abilene	Abilene	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	66	TX	What is the county seat of Mills County, Texas?	Goldthwaite	Goldthwaite	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	67	RADIO	In which Nebraska town is the broadcast station KZTL licensed?	Paxton	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	68	TWP	Which Minnesota county contains the township of Agassiz?	Lac qui Parle	Polk	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	69	KS	What is the county seat of Marshall County, Kansas?	Marysville	Marysville	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	70	RADIO	In which Nebraska town is the broadcast station KIOD licensed?	McCook	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	71	RADIO	In which Nebraska town is the broadcast station KGCO-LP licensed?	Crete	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	72	IN	What is the county seat of Henry County, Indiana?	New Castle	New Castle	known	https://en.wikipedia.org/wiki/List_of_counties_in_Indiana
+1	73	ND	What FAA location identifier is assigned to Mayville Municipal Airport?	D56	MYP	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	74	RADIO	In which Nebraska town is the broadcast station KNLV licensed?	Ord	North Platte	wrong	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	75	RADIO	In which Nebraska town is the broadcast station KCGW-LP licensed?	Edgar	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	76	KS	What is the county seat of Nemaha County, Kansas?	Seneca	Seneca	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	77	TWP	Which Minnesota county contains the township of Finlayson?	Pine	Carlton	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	78	KS	What is the county seat of Wallace County, Kansas?	Sharon Springs	Sharon Springs	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	79	TWP	Which Minnesota county contains the township of Orton?	Wadena	Wadena	known	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	80	ND	What FAA location identifier is assigned to Fessenden-Streibel Municipal Airport?	D24	FSS	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	81	TX	What is the county seat of Navarro County, Texas?	Corsicana	Corsicana	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	82	RADIO	In which Nebraska town is the broadcast station KKNL licensed?	Valentine	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	83	KS	What is the county seat of Johnson County, Kansas?	Olathe	Olathe	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	84	KS	What is the county seat of Morris County, Kansas?	Council Grove	Council Grove	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	85	TWP	Which Minnesota county contains the township of Paddock?	Otter Tail	Wilkin	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	86	ND	What FAA location identifier is assigned to Casselton Robert Miller Regional Airport?	5N8	CCT	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	87	RADIO	In which Nebraska town is the broadcast station KMMQ licensed?	Plattsmouth	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	88	TX	What is the county seat of Presidio County, Texas?	Marfa	Marfa	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	89	RADIO	In which Nebraska town is the broadcast station KQQO-LP licensed?	Ogallala	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	90	RADIO	In which Nebraska town is the broadcast station KXNG licensed?	Lexington	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	91	TWP	Which Minnesota county contains the township of Bungo?	Cass	Traverse	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	92	ND	What FAA location identifier is assigned to Hillsboro Municipal Airport?	3H4	HDO	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	93	RADIO	In which Nebraska town is the broadcast station KJZC licensed?	Chadron	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	94	TWP	Which Minnesota county contains the township of Blackberry?	Itasca	Crow Wing	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	95	KS	What is the county seat of Jefferson County, Kansas?	Oskaloosa	Valley Falls	wrong	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	96	TX	What is the county seat of Briscoe County, Texas?	Silverton	Silverton	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	97	TWP	Which Minnesota county contains the township of Zumbrota?	Goodhue	Goodhue	known	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	98	RADIO	In which Nebraska town is the broadcast station KMKP-LP licensed?	Holdrege	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	99	TWP	Which Minnesota county contains the township of Skelton?	Carlton	Lincoln	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	100	ND	What FAA location identifier is assigned to Pruetz Municipal Airport (closed in 2009, replaced by Kulm Municipal)?	5K9	idk	idk	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	101	TWP	Which Minnesota county contains the township of Webster?	Rice	Rice	known	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	102	TX	What is the county seat of Scurry County, Texas?	Snyder	Snyder	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	103	TWP	Which Minnesota county contains the township of North Red River?	Kittson	idk	idk	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	104	TX	What is the county seat of Stephens County, Texas?	Breckenridge	Breckenridge	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	105	ND	What FAA location identifier is assigned to Minot Air Force Base?	MIB	MIB	known	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	106	RADIO	In which Nebraska town is the broadcast station KINI licensed?	Crookston	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	107	KS	What is the county seat of Franklin County, Kansas?	Ottawa	Ottawa	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	108	TWP	Which Minnesota county contains the township of Emmet?	Renville	Freeborn	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	109	KS	What is the county seat of Ness County, Kansas?	Ness City	Hays	wrong	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	110	RADIO	In which Nebraska town is the broadcast station KCVN licensed?	Cozad	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	111	TWP	Which Minnesota county contains the township of New Solum?	Marshall	idk	idk	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	112	RADIO	In which Nebraska town is the broadcast station KNTK licensed?	Firth	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	113	TX	What is the county seat of Chambers County, Texas?	Anahuac	Anahuac	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	114	KS	What is the county seat of Doniphan County, Kansas?	Troy	Troy	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	115	RADIO	In which Nebraska town is the broadcast station KGMT licensed?	Fairbury	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	116	KS	What is the county seat of Ottawa County, Kansas?	Minneapolis	Minneapolis	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	117	RADIO	In which Nebraska town is the broadcast station KCFD licensed?	Crawford	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	118	KS	What is the county seat of Allen County, Kansas?	Iola	Iola	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	119	TWP	Which Minnesota county contains the township of Pierz?	Morrison	Morrison	known	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	120	ND	What FAA location identifier is assigned to Harry Stern Airport?	BWP	idk	idk	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	121	RADIO	In which Nebraska town is the broadcast station KHAQ licensed?	Maxwell	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	122	IN	What is the county seat of Fayette County, Indiana?	Connersville	Connersville	known	https://en.wikipedia.org/wiki/List_of_counties_in_Indiana
+1	123	TX	What is the county seat of Duval County, Texas?	San Diego	San Antonio	wrong	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	124	ND	What FAA location identifier is assigned to Tomlinson Field?	8J7	idk	idk	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	125	TX	What is the county seat of Borden County, Texas?	Gail	Gholson	wrong	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	126	ND	What FAA location identifier is assigned to Cavalier Municipal Airport?	2C8	CAV	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+1	127	RADIO	In which Nebraska town is the broadcast station KNPQ licensed?	Hershey	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	128	KS	What is the county seat of Hodgeman County, Kansas?	Jetmore	Jetmore	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	129	IN	What is the county seat of Ohio County, Indiana?	Rising Sun	Hartford	wrong	https://en.wikipedia.org/wiki/List_of_counties_in_Indiana
+1	130	KS	What is the county seat of Rawlins County, Kansas?	Atwood	Atwood	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	131	RADIO	In which Nebraska town is the broadcast station KTNC licensed?	Falls City	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	132	RADIO	In which Nebraska town is the broadcast station KEJS licensed?	Sargent	Kearney	wrong	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	133	TWP	Which Minnesota county contains the township of Buzzle?	Beltrami	Wilkin	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	134	IN	What is the county seat of Marshall County, Indiana?	Plymouth	Plymouth	known	https://en.wikipedia.org/wiki/List_of_counties_in_Indiana
+1	135	TWP	Which Minnesota county contains the township of Malmo?	Aitkin	St. Louis	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	136	KS	What is the county seat of Sheridan County, Kansas?	Hoxie	Hoquiam	wrong	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	137	TWP	Which Minnesota county contains the township of Darnen?	Stevens	Wilkin	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	138	TWP	Which Minnesota county contains the township of Minnesota Lake?	Faribault	Jackson	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	139	KS	What is the county seat of Gove County, Kansas?	Gove City	Gove	wrong	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	140	RADIO	In which Nebraska town is the broadcast station KHZY licensed?	Overton	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	141	TWP	Which Minnesota county contains the township of Hendrum?	Norman	Wilkin	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	142	RADIO	In which Nebraska town is the broadcast station KGRU licensed?	Burwell	Grand Island	wrong	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+1	143	KS	What is the county seat of Lane County, Kansas?	Dighton	Dighton	known	https://en.wikipedia.org/wiki/List_of_counties_in_Kansas
+1	144	TWP	Which Minnesota county contains the township of Meadows?	Wilkin	Wilkin	known	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	145	TX	What is the county seat of Milam County, Texas?	Cameron	Cameron	known	https://en.wikipedia.org/wiki/List_of_counties_in_Texas
+1	146	TWP	Which Minnesota county contains the township of Leota?	Nobles	Nobles	known	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+1	147	TWP	Which Minnesota county contains the township of Lund?	Douglas	Lincoln	wrong	https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota
+2	1	RADIO	In which Nebraska town is the broadcast station KADL licensed?	Imperial	McCook	wrong	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	2	RADIO	In which Nebraska town is the broadcast station KBBX-FM licensed?	Nebraska City	Waverly	wrong	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	3	RADIO	In which Nebraska town is the broadcast station KBDP-LP licensed?	Bridgeport	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	4	RADIO	In which Nebraska town is the broadcast station KWTN licensed?	Allen	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	5	RADIO	In which Nebraska town is the broadcast station KNLV-FM licensed?	Ord	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	6	RADIO	In which Nebraska town is the broadcast station KOZN licensed?	Bellevue	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	7	RADIO	In which Nebraska town is the broadcast station KSUX licensed?	Winnebago	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	8	RADIO	In which Nebraska town is the broadcast station KBBN-FM licensed?	Broken Bow	Beatrice	wrong	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	9	RADIO	In which Nebraska town is the broadcast station KBRX licensed?	O'Neill	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	10	RADIO	In which Nebraska town is the broadcast station KSDZ licensed?	Gordon	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	11	RADIO	In which Nebraska town is the broadcast station KZKX licensed?	Seward	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	12	RADIO	In which Nebraska town is the broadcast station KNEF licensed?	Franklin	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	13	RADIO	In which Nebraska town is the broadcast station KBIE licensed?	Auburn	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	14	RADIO	In which Nebraska town is the broadcast station KKJK licensed?	Ravenna	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	15	RADIO	In which Nebraska town is the broadcast station KRNP licensed?	Sutherland	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	16	RADIO	In which Nebraska town is the broadcast station KKOP-LP licensed?	Clay Center	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	17	RADIO	In which Nebraska town is the broadcast station KEXL licensed?	Pierce	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	18	RADIO	In which Nebraska town is the broadcast station KZLW licensed?	Gretna	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	19	RADIO	In which Nebraska town is the broadcast station KIVE-LP licensed?	Aurora	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	20	RADIO	In which Nebraska town is the broadcast station KFFF licensed?	Bennington	Lincoln	wrong	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	21	RADIO	In which Nebraska town is the broadcast station KAWL licensed?	York	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	22	RADIO	In which Nebraska town is the broadcast station KMNE-FM licensed?	Bassett	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	23	RADIO	In which Nebraska town is the broadcast station KRFS licensed?	Superior	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	24	RADIO	In which Nebraska town is the broadcast station KUSO licensed?	Albion	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	25	RADIO	In which Nebraska town is the broadcast station KOOO licensed?	La Vista	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	26	RADIO	In which Nebraska town is the broadcast station KAMI licensed?	Cozad	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	27	RADIO	In which Nebraska town is the broadcast station KMLV licensed?	Ralston	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	28	RADIO	In which Nebraska town is the broadcast station KNIL-LP licensed?	Creighton	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	29	RADIO	In which Nebraska town is the broadcast station KDAM licensed?	Hartington	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	30	RADIO	In which Nebraska town is the broadcast station KOPW licensed?	Plattsmouth	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	31	RADIO	In which Nebraska town is the broadcast station KFLV licensed?	Wilber	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	32	RADIO	In which Nebraska town is the broadcast station KETT licensed?	Mitchell	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	33	RADIO	In which Nebraska town is the broadcast station KAGR-LP licensed?	Arapahoe	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	34	RADIO	In which Nebraska town is the broadcast station KUTT licensed?	Fairbury	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	35	RADIO	In which Nebraska town is the broadcast station KAYA licensed?	Hubbard	idk	idk	https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska
+2	36	ND	What FAA location identifier is assigned to Drayton Municipal Airport?	D29	D55	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	37	ND	What FAA location identifier is assigned to Page Regional Airport?	64G	PIR	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	38	ND	What FAA location identifier is assigned to Standing Rock Airport?	Y27	idk	idk	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	39	ND	What FAA location identifier is assigned to Garrison Municipal Airport?	D05	D29	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	40	ND	What FAA location identifier is assigned to Robertson Field?	D55	idk	idk	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	41	ND	What FAA location identifier is assigned to Beulah Airport?	95D	VEX	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	42	ND	What FAA location identifier is assigned to St. Thomas Municipal Airport?	4S5	D60	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	43	ND	What FAA location identifier is assigned to Mandan Regional Airport (Lawler Field)?	Y19	idk	idk	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	44	ND	What FAA location identifier is assigned to Oakes Municipal Airport?	2D5	D35	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	45	ND	What FAA location identifier is assigned to Elgin Municipal Airport?	Y71	D45	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	46	ND	What FAA location identifier is assigned to Ellendale Municipal Airport?	4E7	D20	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	47	ND	What FAA location identifier is assigned to Gwinner-Roger Melroe Field?	GWR	5D2	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	48	ND	What FAA location identifier is assigned to Pembina Municipal Airport?	PMB	PME	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	49	ND	What FAA location identifier is assigned to Jamestown Regional Airport?	JMS	JMS	known	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	50	ND	What FAA location identifier is assigned to Westhope Municipal Airport?	D64	D50	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	51	ND	What FAA location identifier is assigned to Washburn Municipal Airport?	5C8	5C4	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	52	ND	What FAA location identifier is assigned to Bowbells Municipal Airport?	5B4	5D0	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	53	ND	What FAA location identifier is assigned to Edgeley Municipal Airport?	51D	D38	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	54	ND	What FAA location identifier is assigned to Hazelton Municipal Airport?	6H8	idk	idk	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	55	ND	What FAA location identifier is assigned to Minto Municipal Airport?	D06	D31	wrong	https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota
+2	56	HW	What is AMD's codename for the Zen 6 microarchitecture?	Morpheus	Morava	wrong	https://en.wikipedia.org/wiki/Zen_6
+2	57	HW	What is the codename of Zen 6's high-core-density variant Zen 6c?	Monarch	Monarch	known	https://en.wikipedia.org/wiki/Zen_6
+2	58	HW	What is the codename of AMD's EPYC 9006 server processors?	Venice	Venice	known	https://en.wikipedia.org/wiki/Zen_6
+2	59	HW	On what date did AMD announce the EPYC 9006 series?	July 23 2026	idk	idk	https://en.wikipedia.org/wiki/Zen_6
+2	60	HW	On what date did Nvidia and Microsoft announce the RTX Spark platform?	May 31 2026	May 28 2026	wrong	https://en.wikipedia.org/wiki/Nvidia_RTX_Spark
+2	61	HW	Which chip company collaborated with Nvidia on RTX Spark's custom CPU design?	MediaTek	MediaTek	known	https://en.wikipedia.org/wiki/Nvidia_RTX_Spark
+2	62	HW	How many Arm CPU cores does RTX Spark's Grace CPU combine?	20	20	known	https://en.wikipedia.org/wiki/Nvidia_RTX_Spark
+2	63	HW	What is the name of Intel's April 2026 Panther Lake variant for value laptops?	Wildcat Lake	idk	idk	https://en.wikipedia.org/wiki/Panther_Lake_(microprocessor)
+2	64	HW	What Intel Arc series released May 28 2026 targets handheld gaming devices?	G3	Arc G-Series	wrong	https://en.wikipedia.org/wiki/Panther_Lake_(microprocessor)
+2	65	HW	What is the name of Intel's July 2026 Panther Lake variant for spacecraft?	Starfire	RadHard	wrong	https://en.wikipedia.org/wiki/Panther_Lake_(microprocessor)
+2	66	HW	Panther Lake belongs to which numbered generation of Intel's Core Ultra mobile line?	3	3	known	https://en.wikipedia.org/wiki/Panther_Lake_(microprocessor)
+2	67	HW	At which trade show was Panther Lake launched in January 2026?	CES	CES	known	https://en.wikipedia.org/wiki/Panther_Lake_(microprocessor)
+2	68	HW	DLSS 5 introduces an AI model based on what rendering technique?	neural rendering	Gaussian splatting	wrong	https://en.wikipedia.org/wiki/Deep_Learning_Super_Sampling
+2	69	HW	In which month and year did Nvidia introduce DLSS 4.5?	January 2026	March 2025	wrong	https://en.wikipedia.org/wiki/Deep_Learning_Super_Sampling
+2	70	HW	DLSS 4.5 added a second-generation Transformer model for which DLSS feature?	Super Resolution	Super Resolution	known	https://en.wikipedia.org/wiki/Deep_Learning_Super_Sampling
+2	71	HW	Who is the Standard Edition cover athlete for NBA 2K27?	Victor Wembanyama	idk	idk	https://en.wikipedia.org/wiki/NBA_2K27
+2	72	HW	Who is the Deluxe Edition cover athlete for NBA 2K27?	Caitlin Clark	idk	idk	https://en.wikipedia.org/wiki/NBA_2K27

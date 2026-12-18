@@ -31,9 +31,10 @@ ACCESS_WORDS = {"local": "This computer only", "lan": "My local network", "addre
 TUNE_MODES = ("quick", "thorough", "skip")
 VISION_MODES = ("off", "on", "gpu", "cpu")
 MTP_MODES = ("on", "off", "auto")             # auto: Ling-3.2-Air and Qwen4-35B-A3B only (the engine decides at start; the default there); the other models take it as nothing said
-#: Qwen4-35B-A3B (strata_control/qwen4_family.py PLE_KINDS + PLE_CHOICES; tests/terminal/test_qwen4_launch.py keeps them the same): the PLE n-gram table, Q4 (the default) or Q8_0 (when the RAM holds it) for
-#: Compact / Balanced / Ultra; default (the build's own) or bf16 (full precision, 41 GB) for the kquants builds and GSQ-RCO-IQ3_S (qwen4_family.gguf_ple_options)
-PLE_MODES = ("q4", "q8", "default", "bf16")
+#: Qwen4-35B-A3B (strata_control/qwen4_family.py PLE_KINDS, GGUF_PLE_KINDS and PLE_CHOICES; tests/terminal/test_qwen4_launch.py keeps them the same): the n-gram table.  The .strata builds take q4 (the default)
+#: or q8 (Q8_0, when the RAM holds it); the GGUF quants take an engram rung - iq4_nl (what they ship with), q5_1, q8_0, bf16 (lossless) - and the chosen table is the only one downloaded;
+#: the kquants builds and GSQ-RCO-IQ3_S take default (their own table) or bf16 (full precision, kept for later runs; qwen4_family.gguf_ple_options)
+PLE_MODES = ("q4", "q8", "iq4_nl", "q5_1", "q8_0", "default", "bf16")
 #: Qwen4-35B-A3B thinking effort (strata_control/qwen4_family.py EFFORTS; the test keeps them the same): `--effort off|low|high|xhigh`; `--thinking on|off` is the alias (on = high)
 EFFORT_MODES = ("off", "low", "high", "xhigh")
 #: Qwen4-35B-A3B Loop adapter (qwen4_family.LOOP_*): `--loop on|off`, off unless asked
@@ -182,6 +183,8 @@ class LaunchSettings:
     parallel: int | None = None                # None = fit to the card
     drafting: str | None = None                # None = Auto (recommended): the table in strata_control/drafting.py; mtp | dflash2 | off choose one. Saved in the launch config
     draft_vocab: str | None = None              # setup's token subset for the MTP/DFlash2 draft head
+    memory: str | None = None                   # built-in memory system: on (default) | off (no memory/embedder/decision blocks, nothing fetched)
+    engram: str | None = None                   # Qwen3.8-Flash-Next: stock | iq4_nl | q5_1 | q8_0 | bf16 n-gram table from Unsloth's engram folder
     split_engine: str | None = None            # None = auto (the all-cards split engine runs by itself where it is supported); on | off. Saved in the preset and the launch config
     thinking: str | None = None                # Ling-3.2-Air: on | off (None = the model's default, off: it answers at once; a request can ask the other way)
     tier: str | None = None                    # Ling-3.2-Air: auto | A | B | C (None = auto: Strata chooses from video memory, RAM and disk)
@@ -190,7 +193,7 @@ class LaunchSettings:
     expert_skip: str | None = None             # Ling-3.2-Air expert skip: None = as installed (off), "off", "medium" (--skip-tau 0.05: faster, slightly less exact; every Ling engine except the Mac's)
     turbo_ssd: bool = False                    # Ling-3.2-Air tier C: skip cold experts once memory covers enough of the routing weight: faster, may change answers (off unless asked)
     effort: str | None = None                  # Qwen4-35B-A3B: off | low | high | xhigh (None = the model's default, off; `--thinking on|off` is read as high | off)
-    loop: str | None = None                    # Qwen4-35B-A3B Loop adapter (2 steps: thinks each word twice, slower, a little closer to the original model): on | off (None = off)
+    loop: str | None = None                    # Qwen4-35B-A3B Loop adapter (3 steps: thinks each word three times, slower, a little closer to the original model): on | off (None = off)
     ple: str | None = None                     # Qwen4-35B-A3B: q4 | q8 (None = the fit rule: Q4, Q8_0 when the RAM holds it; strata_control/qwen4_fit.py)
     mtp: str | None = None                     # None = as installed (draft layer on); "off" starts without it (less graphics memory and RAM, slower); "on" overrides an installed "off"
     tune: str = "skip"                         # quick | thorough | skip
@@ -406,7 +409,7 @@ def qwen4_planned_slots(build: str, backend: str, n: int) -> int | None:
 
 def qwen4_parallel_notices(s: LaunchSettings, *, vram_gb: float | None, ram_gb: float | None, vendor: str | None = None) -> list[Notice]:
     """`--parallel N` for Qwen4-35B-A3B: a .strata build on NVIDIA or AMD runs up to qwen4_family.PARALLEL_MAX requests at once once the engine takes the flag (READY-TO-FILL: STRATA_BUILD_FLAG_READY["parallel"]);
-    the GGUF build, a Mac and an engine without slots answer one at a time; Loop (2 steps) runs one request at a time.  Warn, never block."""
+    the GGUF build, a Mac and an engine without slots answer one at a time; Loop (3 steps) runs one request at a time.  Warn, never block."""
     from strata_control import qwen4_family, qwen4_fit
     out: list[Notice] = []
     n = int(s.parallel or 1)
@@ -553,6 +556,15 @@ def check_ling32(s: LaunchSettings, *, vram_gb: float | None, ram_gb: float | No
     return out
 
 
+def qwen4_family_is_gguf(model) -> bool:
+    """Is this Qwen4 model name one of the GGUF quants (Unsloth's three, SC117's five abliterated ones)?  A lazy import, so the launch CLI's start does not pay for the family module (the file's rule)."""
+    try:
+        from strata_control import qwen4_family
+        return qwen4_family.is_gguf_build(model)
+    except Exception:                                         # noqa: BLE001 - an unknown name is a .strata build: the plan below says so in words
+        return False
+
+
 def check_qwen4(s: LaunchSettings, *, vram_gb: float | None, ram_gb: float | None, disk_free_gb: float | None = None, unified: bool = False, vendor: str | None = None,
                 cards=None) -> list[Notice]:
     """Qwen4-35B-A3B: the build and PLE table this computer gets (strata_control/qwen4_fit.py: the one table), where they live, whether the card has an engine, and a plain line for a
@@ -563,8 +575,7 @@ def check_qwen4(s: LaunchSettings, *, vram_gb: float | None, ram_gb: float | Non
         if chose4 and s.family:
             out.append(Notice("warn", f"{', '.join(chose4)} {'is' if len(chose4) == 1 else 'are'} for Qwen4-35B-A3B only and {'is' if len(chose4) == 1 else 'are'} not used with this model.", ""))
         return out
-    from strata_control import qwen4_family as _q4f                  # the GGUF builds: one list (qwen4_family.GGUF_BUILDS)
-    if s.model in _q4f.GGUF_BUILDS:      # Unsloth's GGUF builds (qwen4_family.GGUF_BUILDS): never recommended, their own memory estimate (qwen4_fit.gguf_plan), no PLE file of their own
+    if qwen4_family_is_gguf(s.model):                              # the GGUF builds (qwen4_family.GGUF_BUILDS: Unsloth's three quants and SC117's five abliterated ones): never recommended, their own memory estimate (qwen4_fit.gguf_plan), and a n-gram table that can be swapped
         return _check_qwen4_gguf(s, vram_gb=vram_gb, ram_gb=ram_gb, disk_free_gb=disk_free_gb, unified=unified, vendor=vendor, cards=cards)
     be = {"amd": "hip", "apple": "metal", "intel": "sycl"}.get(str(vendor or "").lower()) or "cuda"
     try:
@@ -655,17 +666,19 @@ def _qwen4_model_dirs(s: LaunchSettings) -> list:
 
 
 def _check_qwen4_gguf(s: LaunchSettings, *, vram_gb, ram_gb, disk_free_gb=None, unified=False, vendor=None, cards=None) -> list[Notice]:
-    """Qwen4-35B-A3B's GGUF builds (Unsloth's UD-* and ISTA-DASLab's GSQ-RCO-*; community-supported; the same engine, one rule for all three): the card's engine row (no memory paragraph: the owner's rule), the K/V word,
-    the --ple word that does not apply, and the Loop help."""
+    """Qwen4-35B-A3B's GGUF builds (Unsloth's UD-* quants, SC117's abliterated re-quants, and ISTA-DASLab's GSQ-RCO-*; community-supported; the same engine, one rule for all twelve): the card's engine row
+    (no memory paragraph: the owner's rule), the K/V word, the table a `--ple` word chooses (the quant's own file, or a rung from Unsloth's engram folder: iq4_nl, q5_1, q8_0, bf16), and the Loop help.  Numbers are qwen4_fit's GGUF_* table."""
     out: list[Notice] = []
     try:
         from strata_control import qwen4_family, qwen4_fit
         build = s.model if qwen4_family.is_gguf_build(s.model) else qwen4_family.GGUF_BUILD
         title = qwen4_family.gguf_title(build)
+        ple = qwen4_family.gguf_ple_kind(build, s.ple)
         gbe = {"apple": "metal", "amd": "hip", "intel": "sycl"}.get(str(vendor or "").lower(), "cuda")
         kv = qwen4_family.kv_word(s.kv, build, gbe)[0]
         if not s.kv:                                          # nobody named a K/V format: int8, stepped down while the context does not fit (qwen4_fit.kv_step_down); a Mac has int8 only
             kv, _ = qwen4_fit.kv_step_down(build, s.context, vram_gb, ram_gb, kv=kv, unified=bool(unified), mtp=s.mtp != "off", ready=qwen4_family.kv_choices(build, gbe))
+
     except Exception:                                         # noqa: BLE001 - a plan that cannot be worked out stays silent rather than wrong
         return out
     v = str(vendor or "").lower()
@@ -681,6 +694,10 @@ def _check_qwen4_gguf(s: LaunchSettings, *, vram_gb, ram_gb, disk_free_gb=None, 
             row = qwen4_fit.engine_pick("hip" if v == "amd" else "sycl" if v == "intel" else "cuda", c.get("arch") or c.get("gfx") or c.get("cc"))
             if not row.get("supported"):
                 out.append(Notice("warn", f"{row['words']}.", "It may not start on this card."))
+            elif row.get("level") in ("experimental", "unverified"):
+                out.append(Notice("warn", f"{row['words']}.", "It starts without any switch; the memory plan says how much of the model sits on the card."))
+    if (s.mtp in (None, "auto")) and not qwen4_fit.mtp_auto_on(vram_gb, bool(unified), build, ((cards or [{}])[0] or {}).get("name")):          # MTP Auto resolves to off here
+        out.append(Notice("warn", qwen4_fit.mtp_auto_note(vram_gb, ((cards or [{}])[0] or {}).get("name")), ""))
     if s.ple in ("default", "bf16") and qwen4_family.gguf_ple_options(build):          # the word table choice of the kquants builds and GSQ-RCO-IQ3_S: what it costs, and the one line when this PC streams it
         if s.ple == "bf16":
             have = qwen4_family.ple_have_in(build, _qwen4_model_dirs(s))
@@ -690,8 +707,16 @@ def _check_qwen4_gguf(s: LaunchSettings, *, vram_gb, ram_gb, disk_free_gb=None, 
             out.append(Notice("warn", f"{qwen4_family.PLE_CHOICE_LABELS['bf16']}. {qwen4_family.PLE_BF16_LINE} {qwen4_family.ple_extra_words(extra, total)}.", note or ""))
     elif s.ple in ("default", "bf16"):
         out.append(Notice("warn", f"--ple {s.ple} is not offered for {title}: it runs with its own PLE table.", ""))
+    elif s.ple and str(s.ple).upper() not in qwen4_family.GGUF_PLE_KINDS:
+        out.append(Notice("warn", f"--ple {s.ple} is not a table of {title}: it takes {', '.join(k.lower() for k in qwen4_family.GGUF_PLE_KINDS)}, and ships with {qwen4_family.gguf_bundled_ple(build).lower()}.",
+                          "Take --ple away to let Strata choose the table this computer's RAM holds."))
+    elif s.ple and ple != qwen4_family.gguf_bundled_ple(build):
+        out.append(Notice("warn", f"The {ple} n-gram table is Unsloth's engram file ({qwen4_fit.gb(qwen4_fit.gguf_ple_bytes(build, ple)):.1f} GB, {qwen4_fit.GGUF_PLE_RMSE[ple]:.4f} error against the lossless "
+                                  f"table); {title}'s own {qwen4_family.gguf_bundled_ple(build)} file is not downloaded.",
+                          "It lives in RAM, so a bigger table costs RAM, not video memory."))
     elif s.ple:
         out.append(Notice("warn", f"--ple is not used with {title}: its PLE table is in the second file.", ""))
+
     if s.loop == "on":
         gbe = {"amd": "hip", "apple": "metal", "intel": "sycl"}.get(str(vendor or "").lower()) or "cuda"
         if qwen4_family.loop_ready(build, gbe):
@@ -817,6 +842,10 @@ def flags_text(s: LaunchSettings, *, preset: str | None = None) -> str:
             parts.append(f"--drafting {s.drafting}")
         if s.draft_vocab:
             parts.append(f"--draft-vocab {s.draft_vocab}")
+        if getattr(s, "memory", None):
+            parts.append(f"--memory {s.memory}")
+        if getattr(s, "engram", None):
+            parts.append(f"--engram {s.engram}")
         if s.split_engine:
             parts.append(f"--split-engine {s.split_engine}")
         if s.thinking:

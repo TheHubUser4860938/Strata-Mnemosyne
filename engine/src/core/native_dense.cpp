@@ -202,7 +202,14 @@ bool eligible(const strata::TensorInfo& tensor, bool include_ple_key) {
 // #4741: a native-eligible projection a pack keeps unquantized (BF16, GGUF type 30; Heretic v2 IQ4_NL has its layer-0 attn_gate so)
 // has no native kernel.  Its siblings are Q8_0, so it is served as Q8_0 made from the file's BF16 values (ggml's rounding), and
 // the dispatchers that need a native projection find one.  The pack's BF16 copy stays where it is.
+// memory-core: the BF16 form is the fork's default, because the quant author kept THIS gate uncompressed for its outliers
+// (it is the peakiest of the model's 36 gates: per-32-block amax/rms 2.41 against a 1.58 median, bench/p1/q4741_bf16_vs_q8.py)
+// and the engine reads 16-bit rows on every path - `Gemm::bf16` in the prompt, `project_bf16` on decode.  `proj_form()` (see
+// include/strata/core/weights.hpp) routes an unbound 16-bit row to those readers, so declining here is what keeps the weight
+// at BF16.  STRATA_DENSE_Q8=1 takes upstream's Q8_0 copy; the boot line says which, 300 native matrices (BF16) against 301.
 bool bf16_as_q8_0(const strata::TensorInfo& tensor, const WeightRef& ref) {
+    static const bool on = [] { const char* v = std::getenv("STRATA_DENSE_Q8"); return v && v[0] != 0 && v[0] != '0'; }();
+    if (!on) return false;
     return tensor.type == 30 && tensor.name != "blk.1.ple_key.weight" && tensor.shape.size() == 2 &&
            !ref.quantized() && ref.kind == WeightKind::Bf16InF32 &&
            ref.ne0 > 0 && ref.ne0 <= INT_MAX && ref.ne1 > 0 && ref.ne1 <= INT_MAX && ref.ne0 % 32 == 0 &&

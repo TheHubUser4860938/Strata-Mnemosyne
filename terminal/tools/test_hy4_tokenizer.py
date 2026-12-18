@@ -194,10 +194,19 @@ class RealTemplate(unittest.TestCase):
         self.assertIn("reasoning_effort:max", out)
 
     def test_a_bad_effort_is_a_template_error(self):
+        # 0.2.19 settled the disagreement this fork filed against 0.2.18: the raw template raises on an
+        # effort it does not name, and serve's Hy4 wrapper clamps first - ChatTemplate.render routes every
+        # kwarg through hy4_dialect.template_kwargs -> normalize_effort (serve/hy4_dialect.py:170), which
+        # folds anything outside the three into "high". Both halves are the contract now; the loop is this
+        # fork's breadth (upstream only asks about "medium").
         with self.assertRaises(Exception):
             self.tpl.template.render(messages=[{"role": "user", "content": "x"}], reasoning_effort="medium")
         out = self.tpl.render([{"role": "user", "content": "x"}], reasoning_effort="medium")
         self.assertIn("reasoning_effort:high", out)
+        for effort in ("medium", "low", "banana"):
+            with self.subTest(effort=effort):
+                out = self.tpl.render([{"role": "user", "content": "x"}], reasoning_effort=effort)
+                self.assertIn(f"<{HY}reasoning_mode:opensource{HY}>reasoning_effort:high", out)
 
 
 if __name__ == "__main__":

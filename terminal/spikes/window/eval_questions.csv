@@ -1,0 +1,115 @@
+question,expected_answer_contains,scope,source_hint,asked_cold_harness,notes
+# Facts below carry scope "user" (the shared bucket every harness recalls). Replaces the earlier
+# "default" label - the service scope constant is user; ask harnesses never pass a scope.
+# Gate-1 QA set - FINAL 100 rows, all non-personal web facts, every one selected by the
+# marker principle: the COLD model failed it in a baseline run (Strata webapp chat,
+# 2026-10-11, fresh conversation, reasoning off, temp 0). 219 candidates across two batches;
+# 152 cold-failures survived; the 100 below drawn per-kind caps (hardware 10, FAA 25, radio 45,
+# township 20) with shuffle seed 20261013; full audit in eval_candidates.tsv (incl. verdicts,
+# cold answers, source pages, and the 52 unused survivors for reroll headroom).
+# County seats (11 survivors) were deliberately NOT drawn - US gazetteer is dense in training
+# data (11/61 unknown) so those rows are the weakest markers of the set.
+# HW rows are post-training-cutoff events (gold verified against Wikipedia on 2026-10-11);
+# date answers must match month+day+year for the two date rows (2026-only answers count wrong).
+# FAA rows: answers with or without a leading K count. Scoring: strict word-boundary.
+# asked_cold_harness alternates opencode/webapp - facts are taught once, ASKED cross-harness.
+Which Minnesota county contains the township of Zippel?,Lake of the Woods,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,opencode,batch1 cold=wrong
+In which Nebraska town is the broadcast station KTNC licensed?,Falls City,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch1 cold=idk
+What FAA location identifier is assigned to Harry Stern Airport?,BWP,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,opencode,batch1 cold=idk; accept_k_stripped
+In which Nebraska town is the broadcast station KCMI licensed?,Terrytown,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch1 cold=idk
+Which Minnesota county contains the township of Gordon?,Todd,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,opencode,batch1 cold=wrong
+In which Nebraska town is the broadcast station KRNP licensed?,Sutherland,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch2 cold=idk
+In which Nebraska town is the broadcast station KZKX licensed?,Seward,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch2 cold=idk
+What Intel Arc series released May 28 2026 targets handheld gaming devices?,G3,"user",https://en.wikipedia.org/wiki/Panther_Lake_(microprocessor),webapp,batch2 cold=wrong
+In which Nebraska town is the broadcast station KFFF licensed?,Bennington,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch2 cold=wrong
+Which Minnesota county contains the township of Paddock?,Otter Tail,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,webapp,batch1 cold=wrong
+In which Nebraska town is the broadcast station KCFD licensed?,Crawford,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch1 cold=idk
+Which Minnesota county contains the township of New Solum?,Marshall,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,webapp,batch1 cold=idk
+What FAA location identifier is assigned to Cavalier Municipal Airport?,2C8,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,opencode,batch1 cold=wrong; accept_k_stripped
+In which Nebraska town is the broadcast station KNTK licensed?,Firth,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch1 cold=idk
+In which Nebraska town is the broadcast station KBRB-FM licensed?,Ainsworth,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch1 cold=wrong
+What FAA location identifier is assigned to Mayville Municipal Airport?,D56,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,webapp,batch1 cold=wrong; accept_k_stripped
+In which Nebraska town is the broadcast station KMNE-FM licensed?,Bassett,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch2 cold=idk
+In which Nebraska town is the broadcast station KJZC licensed?,Chadron,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch1 cold=idk
+What FAA location identifier is assigned to McVille Municipal Airport?,8M6,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,opencode,batch1 cold=wrong; accept_k_stripped
+Which Minnesota county contains the township of Finlayson?,Pine,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,webapp,batch1 cold=wrong
+What is the name of Intel's July 2026 Panther Lake variant for spacecraft?,Starfire,"user",https://en.wikipedia.org/wiki/Panther_Lake_(microprocessor),opencode,batch2 cold=wrong
+What FAA location identifier is assigned to Tomlinson Field?,8J7,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,webapp,batch1 cold=idk; accept_k_stripped
+In which Nebraska town is the broadcast station KUTT licensed?,Fairbury,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch2 cold=idk
+In which Nebraska town is the broadcast station KGCO-LP licensed?,Crete,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch1 cold=idk
+Which Minnesota county contains the township of North Red River?,Kittson,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,opencode,batch1 cold=idk
+What FAA location identifier is assigned to Page Regional Airport?,64G,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,webapp,batch2 cold=wrong; accept_k_stripped
+What FAA location identifier is assigned to Gwinner-Roger Melroe Field?,GWR,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,opencode,batch2 cold=wrong; accept_k_stripped
+In which Nebraska town is the broadcast station KHYY licensed?,Minatare,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch1 cold=idk
+In which Nebraska town is the broadcast station KNLV licensed?,Ord,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch1 cold=wrong
+In which Nebraska town is the broadcast station KZLW licensed?,Gretna,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch2 cold=idk
+What FAA location identifier is assigned to Casselton Robert Miller Regional Airport?,5N8,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,opencode,batch1 cold=wrong; accept_k_stripped
+In which Nebraska town is the broadcast station KETT licensed?,Mitchell,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch2 cold=idk
+In which Nebraska town is the broadcast station KSSH licensed?,Shubert,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch1 cold=idk
+In which Nebraska town is the broadcast station KNIL-LP licensed?,Creighton,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch2 cold=idk
+In which Nebraska town is the broadcast station KEXL licensed?,Pierce,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch2 cold=idk
+In which Nebraska town is the broadcast station KEJS licensed?,Sargent,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch1 cold=wrong
+In which Nebraska town is the broadcast station KDJL licensed?,Kilgore,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch1 cold=idk
+Which Minnesota county contains the township of Hendrum?,Norman,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,webapp,batch1 cold=wrong
+Which Minnesota county contains the township of Tyro?,Yellow Medicine,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,opencode,batch1 cold=wrong
+"What FAA location identifier is assigned to Pruetz Municipal Airport (closed in 2009, replaced by Kulm Municipal)?",5K9,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,webapp,batch1 cold=idk; accept_k_stripped
+What FAA location identifier is assigned to Oakes Municipal Airport?,2D5,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,opencode,batch2 cold=wrong; accept_k_stripped
+In which month and year did Nvidia introduce DLSS 4.5?,January 2026,"user",https://en.wikipedia.org/wiki/Deep_Learning_Super_Sampling,webapp,batch2 cold=wrong
+In which Nebraska town is the broadcast station KBRX licensed?,O'Neill,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch2 cold=idk
+On what date did AMD announce the EPYC 9006 series?,July 23 2026,"user",https://en.wikipedia.org/wiki/Zen_6,webapp,batch2 cold=idk; date order variants OK
+In which Nebraska town is the broadcast station KCVN licensed?,Cozad,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch1 cold=idk
+Who is the Deluxe Edition cover athlete for NBA 2K27?,Caitlin Clark,"user",https://en.wikipedia.org/wiki/NBA_2K27,webapp,batch2 cold=idk
+What FAA location identifier is assigned to Garrison Municipal Airport?,D05,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,opencode,batch2 cold=wrong; accept_k_stripped
+What FAA location identifier is assigned to Bowbells Municipal Airport?,5B4,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,webapp,batch2 cold=wrong; accept_k_stripped
+Which Minnesota county contains the township of Moyer?,Swift,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,opencode,batch1 cold=wrong
+Which Minnesota county contains the township of Blackberry?,Itasca,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,webapp,batch1 cold=wrong
+What FAA location identifier is assigned to Edgeley Municipal Airport?,51D,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,opencode,batch2 cold=wrong; accept_k_stripped
+In which Nebraska town is the broadcast station KWTN licensed?,Allen,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch2 cold=idk
+In which Nebraska town is the broadcast station KQQA licensed?,Shelton,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch1 cold=idk
+In which Nebraska town is the broadcast station KHAQ licensed?,Maxwell,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch1 cold=idk
+What FAA location identifier is assigned to Arthur Airport?,1A2,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,opencode,batch1 cold=wrong; accept_k_stripped
+In which Nebraska town is the broadcast station KBBX-FM licensed?,Nebraska City,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch2 cold=wrong
+In which Nebraska town is the broadcast station KQQO-LP licensed?,Ogallala,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch1 cold=idk
+Which Minnesota county contains the township of Darnen?,Stevens,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,webapp,batch1 cold=wrong
+In which Nebraska town is the broadcast station KCTY licensed?,Wayne,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch1 cold=idk
+In which Nebraska town is the broadcast station KFHC licensed?,Ponca,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch1 cold=wrong
+What is AMD's codename for the Zen 6 microarchitecture?,Morpheus,"user",https://en.wikipedia.org/wiki/Zen_6,opencode,batch2 cold=wrong
+In which Nebraska town is the broadcast station KRFS licensed?,Superior,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch2 cold=idk
+What FAA location identifier is assigned to Washburn Municipal Airport?,5C8,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,opencode,batch2 cold=wrong; accept_k_stripped
+What FAA location identifier is assigned to Westhope Municipal Airport?,D64,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,webapp,batch2 cold=wrong; accept_k_stripped
+DLSS 5 introduces an AI model based on what rendering technique?,neural rendering,"user",https://en.wikipedia.org/wiki/Deep_Learning_Super_Sampling,opencode,batch2 cold=wrong
+In which Nebraska town is the broadcast station KMLV licensed?,Ralston,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch2 cold=idk
+What is the name of Intel's April 2026 Panther Lake variant for value laptops?,Wildcat Lake,"user",https://en.wikipedia.org/wiki/Panther_Lake_(microprocessor),opencode,batch2 cold=idk
+What FAA location identifier is assigned to Ellendale Municipal Airport?,4E7,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,webapp,batch2 cold=wrong; accept_k_stripped
+Which Minnesota county contains the township of Timothy?,Crow Wing,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,opencode,batch1 cold=wrong
+What FAA location identifier is assigned to Elgin Municipal Airport?,Y71,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,webapp,batch2 cold=wrong; accept_k_stripped
+In which Nebraska town is the broadcast station KXNG licensed?,Lexington,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch1 cold=idk
+In which Nebraska town is the broadcast station KAGR-LP licensed?,Arapahoe,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch2 cold=idk
+What FAA location identifier is assigned to Fessenden-Streibel Municipal Airport?,D24,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,opencode,batch1 cold=wrong; accept_k_stripped
+What FAA location identifier is assigned to Hazelton Municipal Airport?,6H8,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,webapp,batch2 cold=idk; accept_k_stripped
+In which Nebraska town is the broadcast station KAYA licensed?,Hubbard,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch2 cold=idk
+What FAA location identifier is assigned to Mercer County Regional Airport?,HZE,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,webapp,batch1 cold=wrong; accept_k_stripped
+Which Minnesota county contains the township of Minnesota Lake?,Faribault,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,opencode,batch1 cold=wrong
+Which Minnesota county contains the township of Tynsid?,Polk,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,webapp,batch1 cold=wrong
+What FAA location identifier is assigned to Standing Rock Airport?,Y27,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,opencode,batch2 cold=idk; accept_k_stripped
+Which Minnesota county contains the township of Norton?,Winona,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,webapp,batch1 cold=wrong
+In which Nebraska town is the broadcast station KNPQ licensed?,Hershey,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch1 cold=idk
+In which Nebraska town is the broadcast station KINI licensed?,Crookston,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch1 cold=idk
+Which Minnesota county contains the township of Underwood?,Redwood,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,opencode,batch1 cold=wrong
+What FAA location identifier is assigned to Robert Odegaard Field?,K74,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,webapp,batch1 cold=wrong; accept_k_stripped
+In which Nebraska town is the broadcast station KBRX-FM licensed?,O'Neill,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch1 cold=idk
+Which Minnesota county contains the township of Cromwell?,Clay,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,webapp,batch1 cold=wrong
+Which Minnesota county contains the township of Freeman?,Freeborn,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,opencode,batch1 cold=idk
+In which Nebraska town is the broadcast station KSDZ licensed?,Gordon,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch2 cold=idk
+What FAA location identifier is assigned to Minto Municipal Airport?,D06,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,opencode,batch2 cold=wrong; accept_k_stripped
+What FAA location identifier is assigned to Hillsboro Municipal Airport?,3H4,"user",https://en.wikipedia.org/wiki/List_of_airports_in_North_Dakota,webapp,batch1 cold=wrong; accept_k_stripped
+In which Nebraska town is the broadcast station KUSO licensed?,Albion,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch2 cold=idk
+In which Nebraska town is the broadcast station KFLV licensed?,Wilber,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch2 cold=idk
+In which Nebraska town is the broadcast station KKJK licensed?,Ravenna,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch2 cold=idk
+In which Nebraska town is the broadcast station KIOD licensed?,McCook,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch1 cold=idk
+Who is the Standard Edition cover athlete for NBA 2K27?,Victor Wembanyama,"user",https://en.wikipedia.org/wiki/NBA_2K27,opencode,batch2 cold=idk
+Which Minnesota county contains the township of Malmo?,Aitkin,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,webapp,batch1 cold=wrong
+Which Minnesota county contains the township of Bungo?,Cass,"user",https://en.wikipedia.org/wiki/List_of_townships_in_Minnesota,opencode,batch1 cold=wrong
+On what date did Nvidia and Microsoft announce the RTX Spark platform?,May 31 2026,"user",https://en.wikipedia.org/wiki/Nvidia_RTX_Spark,webapp,batch2 cold=wrong; date order variants OK
+In which Nebraska town is the broadcast station KIMB licensed?,Dix,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,opencode,batch1 cold=wrong
+In which Nebraska town is the broadcast station KAWL licensed?,York,"user",https://en.wikipedia.org/wiki/List_of_radio_stations_in_Nebraska,webapp,batch2 cold=idk

@@ -40,7 +40,7 @@ class SetupFirstLoadAndStartAgree(unittest.TestCase):
                     mock.patch.object(drafting_cmd, "_hardware", return_value=("cuda", ["sm_89"])), \
                     mock.patch.object(drafting, "card_vram_mib", return_value=float(vram_mib)), \
                     mock.patch.object(drafting_cmd, "_split_expected", return_value=False), \
-                    mock.patch.object(drafting_cmd, "_installed_dflash2_configs", return_value=[]):
+                    mock.patch.object(drafting_cmd, "_installed_dflash2_configs", return_value=[]):     # sm_89 (the 4090): 0.2.32's AUTO_MTP_FASTER gives a resident sm_86 card the MTP for IQ3_S (its own upstream test covers that); sm_89 keeps the 12 GB streaming / 24 GB resident split this test is about
                 data = Path(tmp) / "data"
                 mtp = data / "mtp" / "rt"
                 mtp.mkdir(parents=True)
@@ -53,7 +53,8 @@ class SetupFirstLoadAndStartAgree(unittest.TestCase):
                 path = Path(tmp) / "strata-iq3_s.json"
                 path.write_text(json.dumps(cfg), encoding="utf-8")
                 self.assertEqual(_plan(config=str(path))["choice"], expected)
-                # 3. the start (serve/server.py runs drafting.apply on the same config): the same choice
+                # 3. the start (serve/server.py runs drafting.apply on the same config): the same choice (sm_89 like steps 1-2: 0.2.32's AUTO_MTP_FASTER
+                #    gives a resident sm_86 card the MTP for IQ3_S, which would make this the same answer as step 1's streaming class and prove nothing)
                 self.assertEqual(drafting.choice_of("auto", model_name=cfg["model_name"], backend="cuda", archs=["sm_89"], args=cfg["args"], vram_mib=float(vram_mib)), expected)
 
 

@@ -32,6 +32,11 @@ class Case(Base):
                 self.assertIsNotNone(self.ensure(), v)
 
     def ctx(self, **kw):
+        # serving defaults to idle. Context's own default is the live probe (`serving_now`), and on a box
+        # with a model up the printed check swaps "To update: strata update" for the serving notice - so a
+        # test that never mentions serving reads the room it happens to run in. Tests that mean a serving
+        # engine say so with serving= (see test_a_model_that_keeps_serving_is_told_to_restart).
+        kw.setdefault("serving", lambda: [])
         return updater.Context(components=self.comp, source=self.url, trusted=signing.load_trusted_keys(), hardware=self.hw, **kw)
 
     def with_old_engine_and_newer_in_feed(self, title_model=True):

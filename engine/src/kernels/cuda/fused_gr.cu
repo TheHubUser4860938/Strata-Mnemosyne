@@ -2214,6 +2214,9 @@ __device__ __forceinline__ uint32_t q8_ld16(const uint8_t* p) { return *(const u
 #else
 __device__ __forceinline__ uint32_t q8_ld16(const uint8_t* p) { return __ldg(reinterpret_cast<const uint16_t*>(p)); }
 #endif
+// A Q8_0 block read from SHARED memory.  __ldg is a global-only hint: CUDA 13.5 on sm_89 turns it into an LDG
+// against the shared offset itself (0xb4, 0x15ec, ...), which compute-sanitizer reports as a wild global read and
+// which faults.  A shared read has to stay a plain load (LDS).
 __device__ __forceinline__ uint32_t q8_smem_ld16(const uint8_t* p) { return *reinterpret_cast<const uint16_t*>(p); }
 __device__ __forceinline__ float q8_half(uint32_t h) { return __half2float(__ushort_as_half((unsigned short) h)); }
 __device__ __forceinline__ float4 q8_four(uint32_t q, float d) {

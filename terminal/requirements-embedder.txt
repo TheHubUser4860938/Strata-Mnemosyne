@@ -1,0 +1,16 @@
+# Optional packages for the memory store's semantic recall (embedder block, PHASE 4) and the
+# Phase 7 decision model (decision_model block): setup now installs these pins when either helper
+# is enabled. serve/embedder.py and serve/decision.py import them lazily, so a checkout without
+# either block keeps the base install exactly its pinned size. The embedder is embeddinggemma-2
+# (Phase 7 deleted bge); run tools/m4_embed.py once to backfill rows written before it.
+# CPU-only ONNX Runtime on purpose - the GPU belongs to the engine. The model files are a separate
+# download (133 MB) pinned by SHA-256 beside them; a swapped file raises at startup, it does not warn.
+# Pinned 2026-10-14 on Python 3.14 / Linux x86-64, the versions the reach probe was measured with.
+onnxruntime==1.31.0
+tokenizers==0.23.3
+
+# their dependencies (numpy is already in requirements.txt)
+flatbuffers==25.12.19
+packaging==26.3
+protobuf==7.36.2
+huggingface-hub==2.2.0

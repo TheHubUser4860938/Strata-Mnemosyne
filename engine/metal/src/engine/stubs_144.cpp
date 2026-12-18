@@ -32,7 +32,7 @@ void native_qsa_indexer_append_steps_layers(const float*, int64_t, const int32_t
 }  // namespace strata::kernels
 
 namespace strata::prefill {
-void moe_combine(const float*, const int32_t*, const float*, const float*, const float*, float*, int64_t, void*, const float*) {
+void moe_combine(const float*, const int32_t*, const float*, const float*, const float*, float*, int64_t, int64_t, void*, const float*) {
     strata::metal_engine::missing("strata::prefill::moe_combine(row_sd)");
 }
 }  // namespace strata::prefill

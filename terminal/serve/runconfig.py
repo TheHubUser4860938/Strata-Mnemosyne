@@ -16,6 +16,39 @@ from pathlib import Path
 from strata_control import user_args
 from strata_control import atomic as _atomic_mod
 
+# The hybrid-mode menu data (2026-10-17, the owner's ask: DavidAU's Turbo-Brilliance system as a
+# Settings switch): the mode list and the recommended pairs live HERE because the Settings view is
+# their other owner, and serve/server.py imports them back - ONE source, the drift lock in
+# serve/test_reason.py still guards the list against DavidAU's template file. The pairs are the
+# fork's grammar (reason+answer, both halves real modes): the author's pairing guide recommends
+# them and the server makes them mechanical, since his shipped template parses only one tag per
+# message (measured on the GGUF-embedded template). "auto" is the autonomous mode (v1.8): the
+# server picks the construct per request from the author's use-case map (serve/server.py
+# REASON_AUTO) - no confident pick, no change. HELP TEXTS: the Settings grid sizes its label
+# column to the longest help (max-content), so a paragraph-length help collapses every control on
+# the page into a circle (measured the same day it shipped) - keep them short, test_runconfig
+# caps the length now.
+REASON_MODES = ("xomni", "xdeeptree", "xhyper", "xsocrates", "xlogic", "xhelp", "xeinstein",
+                "xspoon", "omni", "deeptree", "hyper", "socrates", "logic", "off", "help",
+                "einstein", "spoon", "ultra", "xhigh", "medium", "low", "holodeck", "prompt",
+                "pkd", "musk", "joker", "vader", "quinn", "joe", "neo", "curie", "brainstorm",
+                "comedy", "business", "story", "teacher", "007", "coder", "stark", "matlock",
+                "house")
+REASON_PAIRS = ("007+coder agentic builds", "stark+coder architecture", "ultra+coder code review",
+                "house+logic debugging", "house+teacher medical-explain", "deeptree+spoon research",
+                "hyper+socrates thesis work", "logic+spoon fact-checking", "omni+omni synthesis",
+                "musk+business go-to-market", "curie+teacher explanations", "matlock+logic legal analysis",
+                "joe+comedy humor", "einstein+pkd speculative fiction", "prompt+prompt prompt optimization",
+                # added 2026-10-19 from the author's Mode Pairing Guide (the owner's "add some more
+                # good matches and possible combos"): each is a guide use-case the map did not yet
+                # reach; the picker fires on them only via combo-distinctive words its own halves do
+                # not claim (the 007+coder law), so a plain single-mode task never ties to no-pick.
+                "socrates+teacher exam-prep", "matlock+hyper contract-analysis",
+                "socrates+matlock policy-critique", "joker+comedy stand-up", "pkd+comedy satire",
+                "stark+prompt system-prompt-design", "joker+socrates devils-advocate",
+                "business+hyper market-entry", "musk+logic moat-analysis", "neo+story plot-twists")
+REASON_MODE_CHOICES = ["auto"] + list(REASON_MODES) + [p.split()[0] for p in REASON_PAIRS]
+
 # (key, kind, help).  kind: "bool", "int>=0", "num>=0", ("enum", values), "names", or ("sampling", check) for a key
 # of the "sampling" block, ("arg", flag) for an engine option kept in "args".
 EDITABLE = [
@@ -30,6 +63,12 @@ EDITABLE = [
      "Anthropic requests that do not ask for thinking: think as the model does (model) or not (on_request)"),
     ("effort_position", ("enum", ["start", "end"]),
      "Where a non-default reasoning effort goes: start (the default) or end (keeps the cache when it changes)"),
+    ("reason_modes", "bool",
+     "Turbo-Brilliance models only: the agent switches his thinking constructs itself. "
+     "Applies at once"),
+    ("reason_mode", ("enum", REASON_MODE_CHOICES),
+     "Starting construct in hybrid mode: a name (coder, house...), a reason+answer pair "
+     "(007+coder), auto (the server picks), or empty for none"),
     ("slot_cache_mib", "int>=0", "Inkling-2-Mini: MiB of RAM that keep a conversation the engine would overwrite (a title, a summary) and put it back; 0 or empty: off"),
     ("conversation_cache_gb", "num>=0", "Inkling-2-Mini (CUDA): GB of disk that keep conversations across a slot overwrite or an engine restart (default 8; 0: off)"),
     ("aliases", "names", "Other model names the server lists and answers to (comma-separated)"),
@@ -42,6 +81,32 @@ EDITABLE = [
     ("open_browser", "bool", "Open the chat page in the browser when the model is ready"),
     ("vram_reserve_mib", ("arg", "--vram-reserve-mib"),
      "VRAM in MiB the engine leaves free for other programs (engine default 700)"),
+    ("memory.block_doc_cap", ("section", "memory", "int>=0"),
+     "How much of a corpus chunk rides in the recall block before the ellipsis (0: whole "
+     "rows). Restarts with the model"),
+    ("memory.recall_limit", ("section", "memory", "int>=1"),
+     "Facts the recall block shows at most per conversation (the head block; the tail has its own). "
+     "Takes effect at the next restart"),
+    ("memory.graph_weight", ("section", "memory", "num>=0"),
+     "The graph arm's vote in search: the store's graph lifts its neighbours by this "
+     "weight. 0 turns the arm off. Restarts with the model"),
+    ("memory.graph_seeds", ("section", "memory", "int>=1"),
+     "How many of the top hits seed the graph arm's neighbourhood walk (default 8). "
+     "Takes effect at the next restart"),
+    ("memory.graph_sim_k", ("section", "memory", "int>=0"),
+     "The graph arm's similarity layer: each seed also votes for its k nearest rows by embedding, "
+     "no LLM. 0 turns it off. Restarts with the model"),
+    ("decision_model.enabled", ("section", "decision_model", ("enum", ["auto", "on", "off"])),
+     "Phase 7 decision model (arc-decide, CPU): auto (on where weights/platform/RAM allow), on or off. "
+     "Restarts with the model"),
+    ("decision_model.injection_threshold", ("section", "decision_model", "num>=0"),
+     "Injection score at/above which text is refused (default 0.9)"),
+    ("decision_model.pre_recall_gate", ("section", "decision_model", "bool"),
+     "Skip the recall block when the turn needs no retrieval"),
+    ("decision_model.claim_grounding", ("section", "decision_model", "bool"),
+     "Drop swept facts the decision model says are unsupported"),
+    ("decision_model.scan_tool_outputs", ("section", "decision_model", "bool"),
+     "Warn on tool output that scores as injection (off by default)"),
 ]
 SPEC = {k: kind for k, kind, _ in EDITABLE}
 
@@ -56,8 +121,8 @@ def _arg(cfg: dict, flag: str):
 
 def value_of(cfg: dict, key: str):
     kind = SPEC[key]
-    if isinstance(kind, tuple) and kind[0] == "sampling":
-        s = cfg.get("sampling")
+    if isinstance(kind, tuple) and kind[0] in ("sampling", "section"):
+        s = cfg.get(kind[1] if kind[0] == "section" else "sampling")
         return s.get(key.split(".", 1)[1]) if isinstance(s, dict) else None
     if isinstance(kind, tuple) and kind[0] == "arg":
         return _arg(cfg, kind[1])
@@ -69,9 +134,28 @@ def view(cfg: dict, path: str | Path) -> dict:
     out = []
     for key, kind, help_ in EDITABLE:
         k = kind[0] if isinstance(kind, tuple) else kind
-        out.append({"key": key, "value": value_of(cfg, key), "help": help_,
-                    "kind": "number" if k in ("sampling", "arg", "int>=0", "num>=0") else k,
-                    **({"choices": kind[1]} if k == "enum" else {})})
+        value = value_of(cfg, key)
+        fk = "number" if k in ("sampling", "arg", "int>=0", "num>=0") else k
+        extra = {"choices": kind[1]} if k == "enum" else {}
+        if k == "section" and isinstance(kind[2], tuple) and kind[2][0] == "enum":
+            # e.g. decision_model.enabled: the Settings select is an enum
+            # (auto/on/off) while the file keeps explicit true/false verbatim;
+            # only the displayed value maps onto the choices.
+            fk = "enum"
+            extra = {"choices": list(kind[2][1])}
+            if value is True:
+                value = "on"
+            elif value is False:
+                value = "off"
+            elif isinstance(value, str) and value.strip().lower() in ("true", "on"):
+                value = "on"
+            elif isinstance(value, str) and value.strip().lower() in ("false", "off"):
+                value = "off"
+        elif k == "section" and kind[2] == "bool":
+            fk = "bool"
+        elif k == "section" and kind[2] in ("int>=0", "int>=1", "num>=0"):
+            fk = "number"
+        out.append({"key": key, "value": value, "help": help_, "kind": fk, **extra})
     return {"file": Path(path).name, "keys": out,
             "note": "Saved to the run config; used from the next start of the model."}
 
@@ -114,6 +198,35 @@ def check(key: str, v, cfg: dict):
         return _number(key, v)
     if k == "arg":
         return _number(key, v, whole=True)
+    if k == "section":
+        # ("section", "memory", "int>=0"): a key that lives INSIDE a config block (the memory
+        # system's knobs) checked by the same rules the flat keys use (added 2026-11-07 so
+        # /settings can offer block_doc_cap and recall_limit without a bespoke validator).
+        inner = kind[2]
+        if isinstance(inner, tuple) and inner[0] == "enum":
+            # decision_model.enabled (auto/on/off): the Settings select sends
+            # strings, the file keeps explicit true/false verbatim, and
+            # "auto" is stored as the string "auto".
+            if isinstance(v, bool):
+                return v
+            if isinstance(v, str):
+                s = v.strip().lower()
+                if s == "auto" and "auto" in inner[1]:
+                    return "auto"
+                if s in ("on", "true", "1", "yes"):
+                    return True
+                if s in ("off", "false", "0", "no"):
+                    return False
+            raise ValueError(f"{key}: expected one of auto, on, off, not {v!r}")
+        if inner == "bool":
+            if not isinstance(v, bool):
+                raise ValueError(f"{key}: expected true or false, not {v!r}")
+            return v
+        return {
+            "int>=0": lambda: _number(key, v, whole=True),
+            "int>=1": lambda: _number(key, v, whole=True, lo=1),
+            "num>=0": lambda: _number(key, v),
+        }[inner]()
     rule = kind[1]                                     # a sampling key: the server's own rules
     if rule == "num>=0":
         return float(_number(key, v))
@@ -136,17 +249,18 @@ def apply(cfg: dict, changes: dict) -> tuple[dict, list[str]]:
         if value_of(new, key) == v:
             continue
         kind = SPEC[key]
-        if isinstance(kind, tuple) and kind[0] == "sampling":
-            s = dict(new.get("sampling") or {}) if isinstance(new.get("sampling"), dict) else {}
+        if isinstance(kind, tuple) and kind[0] in ("sampling", "section"):
+            box = kind[1] if kind[0] == "section" else "sampling"
+            s = dict(new.get(box) or {}) if isinstance(new.get(box), dict) else {}
             sub = key.split(".", 1)[1]
             if v is None:
                 s.pop(sub, None)
             else:
                 s[sub] = v
             if s:
-                new["sampling"] = s
+                new[box] = s
             else:
-                new.pop("sampling", None)
+                new.pop(box, None)
         elif isinstance(kind, tuple) and kind[0] == "arg":
             a = list(new.get("args") or [])
             flag = kind[1]

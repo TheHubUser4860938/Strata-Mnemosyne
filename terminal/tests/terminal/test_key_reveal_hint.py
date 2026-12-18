@@ -42,7 +42,7 @@ class ConnectSaysHowToSeeTheKey(unittest.TestCase):
 
 class AccessStepWords(Base):
     def reach_access(self):
-        return ("enter",) * 7 + ("n",)
+        return ("enter",) * 7 + ("n",)          # upstream v0.2.30: the Access step is a fixed walk from the launch screen (the fork's reach(app, "advanced") helper is not in test_launch_tui)
 
     def test_a_local_launch_with_a_key_says_apps_must_send_it(self):
         async def case(app, pilot, ctx):

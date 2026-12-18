@@ -82,6 +82,7 @@ from strata_control import state_epoch
 from strata_control import draft_layer
 from strata_control import engine_component
 from strata_control import sysinfo
+from strata_control.datafolder import data_dir      # the one data folder: remembered --data-dir first, else beside the install (2026-10-23)
 from strata_control.discovery import in_trash
 from strata_control import user_args
 
@@ -130,6 +131,15 @@ HF_REVISIONS = {
     "unsloth/Qwen3.6-35B-A3B-MTP-GGUF": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",                  # 2026-10-12
     "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF": "1ada08422e404aca51ab9df665f089f34c419c6b",           # 2026-10-13
     "ornith-ai/Ornith-1.5-35B-A3B-GGUF": "12393612fd4f730ff5aadc23e9b8f9648aa49ceb",                 # 2026-08-24
+    # memory-core: the fork's four families, re-pinned 2026-11-28 from the Hub API on the day their FAMILIES entries
+    # came back (the 0.2.16 layout move dropped them and the menu has been short of them since).  Each family's shard
+    # table still pins every file by SHA-256, so a moved commit is checked against the bytes the box measured.
+    "DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-V2.0-50x-GSQ-RCO-GGUF": "8dd9976e507dd2071eaeb09a27c0e1febcb5dcb7",   # 2026-12-14 (dau; the repo was renamed from ...-50x-Reasoning-Instruct-... and re-uploaded as Turbo-Brilliance V2.0: the tensors are the old build's, measured from the headers 2026-12-14, the template grew)
+    "DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-2.0-50x-UnslothUD-GSQ-RCO-GGUF": "ced0fbbe00313a1fd8fe23444f96fd09bd3dfab5",                           # 2026-12-18 (daureg, Turbo-Brilliance 2.0)
+    "huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF": "cbc7fba13f1939ac3fa42b18d77ccf43847d74ef",                                                   # 2026-11-09 (huihui)
+    "jackjusko/Swift-1.5-Flash-Next-Heretic-ReverseEngineer": "bd3bca068a544d459cf42902bf21a0fac00ec853",                                                    # 2026-11-04 (heretic; the repo was trubisky/'s, the Hub redirects the old name)
+    "onnx-community/embeddinggemma-2-ONNX": "daa72c51243991dfcaf9f9137d2c573d8f7790c0",   # 2026-12-17 verified vs box SHA256SUMS + LFS oids
+    "Arc53/arc-decide-0.4b-v0.3": "c804955b550f67aee3384da243342ec2f9972683",              # 2026-12-15
 }
 
 
@@ -508,7 +518,7 @@ MODELS = {
     # Images: the vision path has no restriction for this pack (the same base model and image encoder), so setup asks
     "UD-IQ4_XS": {"about": "~4-bit i-quant (Unsloth Dynamic), between IQ3_S and UD-Q4_K_XL in quality; on a PC with "
                            "less than ~80 GB of RAM part of its experts are read from the SSD",
-                  "download_gb": 93.7, "ram_gb": 48, "arena_gb": 59.5, "families": ("unsloth",), "budget": True,
+                  "download_gb": 93.7, "ram_gb": 48, "arena_gb": 59.5, "families": ("unsloth", "huihui", "dauunsloth"), "budget": True,
                   "shards": 3, "file": "Qwen3.8-Flash-Next-{q}-0000{i}-of-00003.gguf", "engine": (0, 1, 38),
                   "vision": True},
     # Unsloth's 4-bit file (docs/UNSLOTH_Q4.md); experimental until MODEL-UPDATE Phase 2.  Its 77 GB of experts stay in
@@ -516,7 +526,7 @@ MODELS = {
     # (--resident-budget-gib, chosen below) and reads the rest from the GGUF on the SSD.  It runs on AMD too (R9700:
     # the quality yardstick and the decode/prompt numbers in docs/QUANTS.md), so it is no longer NVIDIA-only (#429).
     "UD-Q4_K_XL": {"about": "4-bit (Unsloth Dynamic): K-quant experts, between UD-IQ4_XS and UD-Q5_K_XL in quality",
-                   "download_gb": 111.3, "ram_gb": 48, "arena_gb": 77.0, "families": ("unsloth",), "budget": True,
+                   "download_gb": 111.3, "ram_gb": 48, "arena_gb": 77.0, "families": ("unsloth", "huihui", "dauunsloth"), "budget": True,
                    # #967 / MODEL-UPDATE: images run end to end with this file (CUDA: RTX A4000, GPU encoder; HIP:
                    # R9700, CPU encoder; the test picture's text and shapes as the IQ3_XXS pack answers them)
                    "vision": True},
@@ -526,40 +536,40 @@ MODELS = {
     # shards 2 (the head) and 3 (the 54 GB Q8_0 PLE table) are the same bytes in all three files.  UD-Q5_K_XL and
     # UD-Q6_K_XL need the Q6_K expert kernels every engine has from MODEL-UPDATE Phase 1 on (Q5: layer 2's gate/up).
     "UD-Q5_K_XL": {"about": "5-bit (Unsloth Dynamic): Q5_K experts with Q8_0 downs, close to Q8_0 in quality",
-                   "download_gb": 158.3, "ram_gb": 108, "arena_gb": 98.4, "families": ("unsloth",), "budget": True,
+                   "download_gb": 158.3, "ram_gb": 108, "arena_gb": 98.4, "families": ("unsloth", "huihui", "dauunsloth"), "budget": True,
                    "shards": 6, "file": "Qwen3.8-Flash-Next-{q}-0000{i}-of-00006.gguf", "engine": (0, 1, 44),
                    "vision": True},
     "UD-Q6_K_XL": {"about": "6-bit (Unsloth Dynamic): Q6_K experts with Q8_0 downs",
-                   "download_gb": 169.2, "ram_gb": 118, "arena_gb": 109.2, "families": ("unsloth",), "budget": True,
+                   "download_gb": 169.2, "ram_gb": 118, "arena_gb": 109.2, "families": ("unsloth", "huihui", "dauunsloth"), "budget": True,
                    "shards": 6, "file": "Qwen3.8-Flash-Next-{q}-0000{i}-of-00006.gguf", "engine": (0, 1, 44),
                    "vision": True},
     "Q8_0": {"about": "8-bit, the reference quality (every expert Q8_0); for a 192 GB PC",
-             "download_gb": 188.2, "ram_gb": 136, "arena_gb": 128.3, "families": ("unsloth",), "budget": True,
+             "download_gb": 188.2, "ram_gb": 136, "arena_gb": 128.3, "families": ("unsloth", "huihui", "dauunsloth"), "budget": True,
              "shards": 6, "file": "Qwen3.8-Flash-Next-{q}-0000{i}-of-00006.gguf", "engine": (0, 1, 38),
              "vision": True},
     # Round 0214: Unsloth's v3.1 sets (revision UNSLOTH_V31_REVISION, pins UNSLOTH_V31_SHARDS): i-quant / Q2_0 experts, the last shard is the n-gram table
     # (IQ4_NL, 28.8 GB, in a shard of its own); "quant" is the name on the Hub (folder and file names).  The about lines come with the wording commit.
     # download_gb / arena_gb: the pinned shard sizes and the routed experts' bytes (tests/fixtures/unsloth_v31); ram_gb: the RAM-budget floor of UD-Q4_K_XL.
-    "UD-IQ1_M": {"about": "~1-bit (Unsloth Dynamic v3.1), the smallest download", "download_gb": 68.0, "ram_gb": 48, "arena_gb": 34.8, "families": ("unsloth",), "budget": True,
+    "UD-IQ1_M": {"about": "~1-bit (Unsloth Dynamic v3.1), the smallest download", "download_gb": 68.0, "ram_gb": 48, "arena_gb": 34.8, "families": ("unsloth", "dauunsloth"), "budget": True,
                  "shards": 3, "file": "Qwen3.8-Flash-Next-{q}-0000{i}-of-00003.gguf", "quant": "UD-IQ1_M",
                  "revision": UNSLOTH_V31_REVISION, "engine": UNSLOTH_V31_ENGINE, "vision": True, "uma_pool_auto": True},
-    "UD-Q2_0": {"about": "2-bit (Unsloth Dynamic v3.1)", "download_gb": 70.5, "ram_gb": 48, "arena_gb": 37.4, "families": ("unsloth",), "budget": True,
+    "UD-Q2_0": {"about": "2-bit (Unsloth Dynamic v3.1)", "download_gb": 70.5, "ram_gb": 48, "arena_gb": 37.4, "families": ("unsloth", "dauunsloth"), "budget": True,
                 "shards": 3, "file": "Qwen3.8-Flash-Next-{q}-0000{i}-of-00003.gguf", "quant": "UD-Q2_0",
                 "revision": UNSLOTH_V31_REVISION, "engine": UNSLOTH_V31_ENGINE, "vision": True, "uma_pool_auto": True},
-    "UD-IQ2_XS": {"about": "2-bit i-quant (Unsloth Dynamic v3.1)", "download_gb": 75.8, "ram_gb": 48, "arena_gb": 42.3, "families": ("unsloth",), "budget": True,
+    "UD-IQ2_XS": {"about": "2-bit i-quant (Unsloth Dynamic v3.1)", "download_gb": 75.8, "ram_gb": 48, "arena_gb": 42.3, "families": ("unsloth", "dauunsloth"), "budget": True,
                   "shards": 3, "file": "Qwen3.8-Flash-Next-{q}-0000{i}-of-00003.gguf", "quant": "UD-IQ2_XS",
                   "revision": UNSLOTH_V31_REVISION, "engine": UNSLOTH_V31_ENGINE, "vision": True, "uma_pool_auto": True},
-    "UD-Q2_K_XL": {"about": "2-bit (Unsloth Dynamic v3.1) with some 3-bit experts", "download_gb": 79.6, "ram_gb": 48, "arena_gb": 46.0, "families": ("unsloth",), "budget": True,
+    "UD-Q2_K_XL": {"about": "2-bit (Unsloth Dynamic v3.1) with some 3-bit experts", "download_gb": 79.6, "ram_gb": 48, "arena_gb": 46.0, "families": ("unsloth", "dauunsloth"), "budget": True,
                    "shards": 4, "file": "Qwen3.8-Flash-Next-{q}-0000{i}-of-00004.gguf", "quant": "UD-Q2_K_XL",
                    "revision": UNSLOTH_V31_REVISION, "engine": UNSLOTH_V31_ENGINE, "vision": True, "uma_pool_auto": True},
-    "UD-IQ3_XXS": {"about": "3-bit i-quant (Unsloth Dynamic v3.1)", "download_gb": 83.6, "ram_gb": 48, "arena_gb": 50.3, "families": ("unsloth",), "budget": True,
+    "UD-IQ3_XXS": {"about": "3-bit i-quant (Unsloth Dynamic v3.1)", "download_gb": 83.6, "ram_gb": 48, "arena_gb": 50.3, "families": ("unsloth", "dauunsloth"), "budget": True,
                    "shards": 4, "file": "Qwen3.8-Flash-Next-{q}-0000{i}-of-00004.gguf", "quant": "UD-IQ3_XXS",
                    "revision": UNSLOTH_V31_REVISION, "engine": UNSLOTH_V31_ENGINE, "vision": True, "uma_pool_auto": True},
-    "UD-Q3_K_XL": {"about": "3-bit (Unsloth Dynamic v3.1) with some 4-bit experts", "download_gb": 89.5, "ram_gb": 48, "arena_gb": 56.2, "families": ("unsloth",), "budget": True,
+    "UD-Q3_K_XL": {"about": "3-bit (Unsloth Dynamic v3.1) with some 4-bit experts", "download_gb": 89.5, "ram_gb": 48, "arena_gb": 56.2, "families": ("unsloth", "dauunsloth"), "budget": True,
                    "shards": 4, "file": "Qwen3.8-Flash-Next-{q}-0000{i}-of-00004.gguf", "quant": "UD-Q3_K_XL",
                    "revision": UNSLOTH_V31_REVISION, "engine": UNSLOTH_V31_ENGINE, "vision": True, "uma_pool_auto": True},
     # the v3.1 UD-IQ4_XS is another file from the pinned UD-IQ4_XS (345 of 1224 tensors changed type; four shards): its own name
-    UNSLOTH_V31_IQ4_XS: {"about": "~4-bit i-quant (Unsloth Dynamic v3.1), a newer file than UD-IQ4_XS with other tensor types", "download_gb": 93.7, "ram_gb": 48, "arena_gb": 60.4, "families": ("unsloth",), "budget": True,
+    UNSLOTH_V31_IQ4_XS: {"about": "~4-bit i-quant (Unsloth Dynamic v3.1), a newer file than UD-IQ4_XS with other tensor types", "download_gb": 93.7, "ram_gb": 48, "arena_gb": 60.4, "families": ("unsloth", "dauunsloth"), "budget": True,
                          "shards": 4, "file": "Qwen3.8-Flash-Next-{q}-0000{i}-of-00004.gguf", "quant": "UD-IQ4_XS",
                          "revision": UNSLOTH_V31_REVISION, "engine": UNSLOTH_V31_ENGINE, "vision": True, "uma_pool_auto": True},
     # MODEL-UPDATE Phase 4: NVFP4 experts, ready-made packs (NVFP4_REPOS).  63.3 GiB (68.0 GB) of experts in the
@@ -745,6 +755,173 @@ UNSLOTH_MIN_RAM_GB = 48         # the RAM-budget mode below which setup says an 
 # costs ~2.8 GB of 8-bit KV with IQ3_S (vs ~3.6 GB at 256K) - a middle step for PCs that cannot hold 256K.
 CONTEXTS = [8192, 32768, 65536, 131072, 204800, 262144, 393216, 524288]
 # The model families: the same architecture, weights in the same three GSQ-RCO sizes, different files.
+# Every model file Strata downloads has a fixed size and SHA-256: (repository, file name) -> (bytes, sha256).  download()
+# checks the file against it as soon as it is whole (a wrong file is deleted and setup stops), and stops before the
+# download when the server's size is not the pinned one.  The files are fetched from the commits in HF_REVISIONS.
+#: memory-core fork: the shard tables the fork's families pin (DavidAU's Turbo-Brilliance re-quants, the
+#: huihui and heretic arms, and the Q8 PLE tree). Read by hf_shard / get_ple_q8 / the run-config writer.
+# The V2.0 re-upload (2026-12-14, the repo renamed from ...-50x-Reasoning-Instruct-...): shard 1 is +21,376 bytes over the
+# 2026-11-09 build - the Turbo-Brilliance V2.0 template re-bake (the embedded chat template grew from 226,745 to 243,191
+# characters), measured from the GGUF headers: the same 1224 tensors, the same 83,852,561,920 bytes of payload, the same
+# expert bytes per type (the data/gguf_fingerprints.json dau/IQ3_S row, re-read 2026-12-14).  Shard 2 is the family's
+# shared n-gram PLE table again, byte-identical to the old pin (316b46f3...).
+DAU_IQ3_S_SHARDS = {
+    "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00001-of-00002.gguf":
+        (55063686304, "b8a2a0b91d764515239e0c100274e0ddb70d9195a3112d047df3b017a3079c9a"),
+    "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00002-of-00002.gguf":
+        (28800138432, "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113"),
+}
+
+# DavidAU's REGULAR (non-abliterated) Turbo-Brilliance re-quant of the same original IQ3_S (the repo the owner
+# pointed at 2026-10-17 evening): same file series, same reason-mode system per his card (27 reasoning + 27
+# instruct + 9 xhigh modes, the pairing guide, and example generations in the pkd/house/business/neo voices).
+# His shard 2 is the family's shared n-gram PLE table again - 28,800,138,432 bytes, sha 316b46f3... byte-
+# identical to the abliterated family's and the original's - so an owner switching between the two DAU families
+# downloads only the first shard (54,817,741,024 bytes, the regular weights; the abliterated shard 1 is
+# 55,063,686,304 - different bytes, same size class). Sizes and SHA-256 are the Hub's LFS pointers, checked
+# 2026-10-17.  The reason-mode flavor is content-based (the server reads the template the tokenizer export
+# writes from his file: reason_mods + {REASON} present = dau dialect, absent = the feature stays off with a
+# banner that says so) - the regular card documents the modes, and the server decides by bytes, not by trust.
+DAUREG_IQ3_S_SHARDS = {   # 2026-12-18: the Turbo-Brilliance 2.0 UnslothUD repo's shard 1 (metadata grew; shard 2 is byte-identical to the old Reasoning-Instruct repo's)
+    "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf":
+        (54817762400, "7369c96d6e5e8b2a36fe633b546e52d112cfaad60db1266d9310a039d10bfdc2"),
+    "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf":
+        (28800138432, "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113"),
+}
+
+# trubisky's quants of jeffpeng3's heretic v2 of ukisai's Swift 1.5 (the "heretic" family): two sizes in one
+# repository, the IQ4_NL set at the root and the IQ4_XS-plus set under IQ4_XS/.  Sizes and SHA-256 are the Hub's
+# LFS pointers at the pinned revision, read 2026-10-30.  Note the two shard-2 files: they are the SAME
+# 28,800,138,432 B n-gram table (IQ4_NL in both) with DIFFERENT sums, and the table bytes are identical -
+# 1 MiB digests at five offsets spanning the whole tensor match - so what differs is the container metadata
+# around it (the imatrix name the file records, and nothing in the weights).  Which is exactly why every file
+# here is pinned by sum, not by name or size: a sum can move with the values untouched, and a name can stay
+# with the values moved.
+# MEASURED from the GGUF headers the same day (per-tensor sizes read off the tensor-info offsets; the method
+# reproduces this file's own 77.0 GB experts figure for huihui's UD-Q4_K_XL as 77.02): the IQ4_NL set is
+# 108.89 GB with 74.61 GB of experts, the IQ4_XS-plus set is 94.70 GB with 60.54 GB.  Both carry the same
+# 28.80 GB table, the same ~2.9 GB of attention (all Q8_0) and ~1.2 GB of dense side, so the entire quality
+# difference between the two sizes sits in the experts, as their bpw says it should.
+HERETIC_SHARDS = {
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ4_NL-00001-of-00008.gguf":
+        (3208309664, "9344341eab2c2d9d59c8a4a9533c8cfc515547675d7a139d17957968a3019c5b"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ4_NL-00002-of-00008.gguf":
+        (28800138432, "56a185873792b560485ee971ba5c4f9c5558def5e3e70dbf0f8925e9849eb513"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ4_NL-00003-of-00008.gguf":
+        (13700060352, "e6c22d9c0a22e39fb25decc81d8862667d8184907c623b182d9e2771ebfb9e03"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ4_NL-00004-of-00008.gguf":
+        (13766580576, "a8e29ba699751bf05250824b7075aee2383048b39290ab55fb50c677925a1a37"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ4_NL-00005-of-00008.gguf":
+        (13643236928, "afa6f9afdeccef869b8f9ed1b3800246a626a9ff4e34859926800ed17e0cbdec"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ4_NL-00006-of-00008.gguf":
+        (13670914048, "da51b3a9d3f485a54e69f16338f7f1dc21f0032b470116c75c508f1422446848"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ4_NL-00007-of-00008.gguf":
+        (13751645536, "a232c44cfc9fe5555ab5dde1c629120eada854f598a8c26247aac552b68697c2"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ4_NL-00008-of-00008.gguf":
+        (8352778560, "2148d4cf9c7d03c953ec3c95fc28f23cbad13547be4ebfd4ecf4d590d1498cd3"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ4_XS-plus-00001-of-00006.gguf":
+        (539422592, "b963118b880fe3b7413e53b474c1d8d3faefc1ae0d2d6bae7a7c3e9f68217b46"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ4_XS-plus-00002-of-00006.gguf":
+        (28800138432, "0e9027aa7de4817c91b5954039b563484466392e29a6b051b096f9c47a71a1c6"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ4_XS-plus-00003-of-00006.gguf":
+        (16681220224, "95c25e4ada4fa9ce4380683e55fb9f55aa8e411dcca13bec789f3cc106ffd403"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ4_XS-plus-00004-of-00006.gguf":
+        (16984320096, "5458253ef234558243c522c8d5289b923fe28601ec6aca26239de14f03ed1951"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ4_XS-plus-00005-of-00006.gguf":
+        (16662985152, "ae9f3f684493f0107f0aa01dd603844266ee8b9a53bad53475761f2acc31202a"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ4_XS-plus-00006-of-00006.gguf":
+        (15036859296, "bcebb4fecfaaf887c2a763c252ecca17749efe175e6c9c1c45d555c0e68906c0"),
+    # The third size (2026-10-30): IQ3_S-85G, 84.59 GB, 8 shards, in its own folder.  Its file names carry a
+    # stray ".gguf" before the split suffix - "…-IQ3_S-85G.gguf-00001-of-00008.gguf" - which is why the size
+    # entry below spells its own file template.  Its shard 2 is the SAME LFS object as IQ4_NL's
+    # (56a18587…), so the three sizes share one n-gram table file, not merely one tensor - the Q8 sidecar
+    # pairing is the same act on all three.
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ3_S-85G.gguf-00001-of-00008.gguf":
+        (693380992, "8b898216c1b83453ba119dfa5d54523a39d893f17efdc66d46f359fde1d1621c"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ3_S-85G.gguf-00002-of-00008.gguf":
+        (28800138432, "56a185873792b560485ee971ba5c4f9c5558def5e3e70dbf0f8925e9849eb513"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ3_S-85G.gguf-00003-of-00008.gguf":
+        (10800339776, "f48ed21f8ab3ce791f0c4540d18b51916730d1aad24d051dea8214e9ebdb0d63"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ3_S-85G.gguf-00004-of-00008.gguf":
+        (10879505216, "4b480bd8bf838d7cd3eabf45ab7301030da8b26a5ff0f41978ee320cebc80374"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ3_S-85G.gguf-00005-of-00008.gguf":
+        (10949843008, "38ad22083b39712dab15f6e4b6f1e15d70abdf6f82b1ef3ce3ca943703de637e"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ3_S-85G.gguf-00006-of-00008.gguf":
+        (10987969088, "427fddfe7677677d2ed664804c227d6b84404ec5081077828914f6f31db006b2"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ3_S-85G.gguf-00007-of-00008.gguf":
+        (10884261536, "a4e7df6bef6cc65023f7c491a08c1d90b7dd46837a959c47f078f5c4da544559"),
+    "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-IQ3_S-85G.gguf-00008-of-00008.gguf":
+        (595779968, "8506cacd6afdfc1b9efb83c35edf735d2cda0664a8f7da4fe6e86cf6353e43ba"),
+}
+
+# huihui-ai's re-quants of their abliterated v2 of the original model (the "huihui" family): the same Unsloth
+# Dynamic sizes, shard counts and file names as the unsloth family, from a different base - theirs has the
+# refusal shaping removed and is quantized against their own imatrix.  Sizes and SHA-256 are the Hub's LFS
+# pointers at the pinned revision, checked against the repository tree 2026-10-19; the sums match the MODELS
+# download figures (93.7 / 111.3 / 158.3 / 169.2 / 188.2 GB).  Same file names, different bytes where the
+# experts differ - UD-Q5_K_XL shard 4 is 49,990,245,824 B / 9ee6bbe4... at unsloth and the same size /
+# d9c78b3c... here - which is exactly why every repository is pinned per file, not by name.  The head shard
+# and the 54 GB n-gram table (the Q5/Q6/Q8 shards 2 and 3) are the family's shared files again, byte-
+# identical across the two repositories.  Their swift-* folders (the Swift 1.5 base under its own names) are not
+# offered.  UD-Q4_K_XL is OFFERED FROM A DIFFERENT FOLDER now: their unsloth-UD-Q4_K_XL-V2/ re-quant of
+# 2026-10-26 (imatrix_micro3 + calibration3, same shard names and sizes, slightly lower PPL - the owner's daily
+# arm runs it).  The three expert sums were re-pinned 2026-10-27 from the Hub's LFS pointers and cross-checked
+# byte-exact against this box's local files (sha256sum, bench/p1/v2_sha256.txt); the shared head shard is
+# unchanged, which is the two-folders-same-base story told honestly.  The older unsloth-UD-Q4_K_XL/ folder is
+# the one not offered now.  The URL law is hf_shard(): one template, the folder_q map for its one exception.
+HUIHUI_SHARDS = {
+    "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf":
+        (10946624, "5ce89370720f8bf90890f439361282104c1aa1482d4013bb9a50923e758e71a4"),
+    "Qwen3.8-Flash-Next-UD-IQ4_XS-00002-of-00003.gguf":
+        (49835229856, "ede87d3bd3e354d43f0e710b2df6791d3479e396847e53adbe2b48be7ba6d663"),
+    "Qwen3.8-Flash-Next-UD-IQ4_XS-00003-of-00003.gguf":
+        (43836407744, "f8aa8bd7ba134b3b7fe4fc95b9131fc8f6678ace374a0fa6e632225031665995"),
+    "Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf":
+        (10946624, "4448186216b3af4cc558bbce2c3213f01608f8f8b2e5267a9767971dd3ec8082"),
+    "Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf":
+        (49859583136, "ab283aba22daee321944dad65b09180810140fc75502c0791200cf01b85f9c75"),
+    "Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf":
+        (49376141504, "2a8d2e69ba47fef6b42c953c07a24b5d4c59c1c2cdc89b2bc17e13e000a62fa0"),
+    "Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf":
+        (12087983520, "0d626450754c554235f93653b8f7c874c7c2d35380b9efab5b0852d616b84702"),
+    "Qwen3.8-Flash-Next-UD-Q5_K_XL-00001-of-00006.gguf":
+        (10946624, "6c537059d79c060aeb9a942f23a2d21a1b56360c8c27b9ab380539fa4c476eb2"),
+    "Qwen3.8-Flash-Next-UD-Q5_K_XL-00002-of-00006.gguf":
+        (682434912, "494ca4ed3dbf97bc28da88af3890b8877b9032f909812d00c0526a9ca5e91d2e"),
+    "Qwen3.8-Flash-Next-UD-Q5_K_XL-00003-of-00006.gguf":
+        (54400261312, "34efd79a80a1ce540a517a5d56171924b66ce1c38b04c904f17ad6d8ef17cf20"),
+    "Qwen3.8-Flash-Next-UD-Q5_K_XL-00004-of-00006.gguf":
+        (49990245824, "d9c78b3c1d22e434feddb91bcb32f3641fc830285618a0e534e8757521130bcc"),
+    "Qwen3.8-Flash-Next-UD-Q5_K_XL-00005-of-00006.gguf":
+        (49882416192, "ea750364f06cd685634a31619009afb2656f6a62a6d72270e25d4990963e08ad"),
+    "Qwen3.8-Flash-Next-UD-Q5_K_XL-00006-of-00006.gguf":
+        (3320101792, "8cc8aaa3a3b45fdc04d921caeb4039b73b39c6878fe9d7046b5d4276d0fbc96a"),
+    "Qwen3.8-Flash-Next-UD-Q6_K_XL-00001-of-00006.gguf":
+        (10946624, "8bdc6bad55b6699f46f60708829932ff4018d7ac9bd309c388534fa31753bdb7"),
+    "Qwen3.8-Flash-Next-UD-Q6_K_XL-00002-of-00006.gguf":
+        (682434912, "494ca4ed3dbf97bc28da88af3890b8877b9032f909812d00c0526a9ca5e91d2e"),
+    "Qwen3.8-Flash-Next-UD-Q6_K_XL-00003-of-00006.gguf":
+        (54400261312, "34efd79a80a1ce540a517a5d56171924b66ce1c38b04c904f17ad6d8ef17cf20"),
+    "Qwen3.8-Flash-Next-UD-Q6_K_XL-00004-of-00006.gguf":
+        (49814108512, "6f9826d42d8befc7f31321a13031c57b67efcd27a4e5a113a5ebe5a81f0e44cf"),
+    "Qwen3.8-Flash-Next-UD-Q6_K_XL-00005-of-00006.gguf":
+        (49419317344, "5f289eee5f01779d711c06a4028f1820829e9471a5aac866777a959635431895"),
+    "Qwen3.8-Flash-Next-UD-Q6_K_XL-00006-of-00006.gguf":
+        (14838313984, "59a79c43c99f4546912e27f4eb6e23f2c9f09e60401ce59dcfd74e21a28c2db4"),
+    "Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf":
+        (10946624, "2dabcbb53ca537a7947bc7d20414fd464eeaf4d66d43021b5b2556cc87544ad2"),
+    "Qwen3.8-Flash-Next-Q8_0-00002-of-00006.gguf":
+        (682434912, "494ca4ed3dbf97bc28da88af3890b8877b9032f909812d00c0526a9ca5e91d2e"),
+    "Qwen3.8-Flash-Next-Q8_0-00003-of-00006.gguf":
+        (54400261312, "34efd79a80a1ce540a517a5d56171924b66ce1c38b04c904f17ad6d8ef17cf20"),
+    "Qwen3.8-Flash-Next-Q8_0-00004-of-00006.gguf":
+        (49446841216, "2c2ed17193fec793c9daad5840ab944795546bbf28fe60e29cc822cc0a8d8d45"),
+    "Qwen3.8-Flash-Next-Q8_0-00005-of-00006.gguf":
+        (49668930400, "0c96f6ee54c026c2af5859b9c21d829158369693c3a942d1875609a6cae13e32"),
+    "Qwen3.8-Flash-Next-Q8_0-00006-of-00006.gguf":
+        (34015618784, "01782b8bf7094a37ea675538189ecbf7d6d698368a7e2a72b286ae99dd37ee7c"),
+}
+
 FAMILIES = {
     "qwen": {"title": "Qwen3.8-Flash-Next", "by": "Qwen; GSQ-RCO quants by ISTA-DASLab",
              "about": "the original model",
@@ -768,6 +945,43 @@ FAMILIES = {
               "mmproj_hf": hf("ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF"),
               "mmproj": "mmproj-Qwen3.8-Flash-Next-BF16.gguf", "name": "qwen3.8-flash-next-coder",
               "profile": "expert-profile-coder.bin"},
+    # DavidAU's abliterated Turbo-Brilliance build (DAU_IQ3_S_SHARDS above), on SC117's abliterated GSQ-RCO
+    # build (HF SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF: ISTA-DASLab's quant with orcarouter's
+    # abliterated tensors transplanted in) - the owner's credit, 2026-10-17, and the shard-1 sizes agree:
+    # his 55,063,686,304 B and SC117's 55,063,448,064 B are both the original +0.25 GB, that transplant's
+    # 96-Q8_0 signature; the bytes differ, so his file is a derivative of SC117's, not SC117's file itself.
+    # The repo is DavidAU's Turbo-Brilliance V2.0 one (renamed 2026-12-14 from ...-50x-Reasoning-Instruct-...;
+    # the re-upload kept the tensors and the shared shard 2, the V2.0 template is what grew).
+    # The {REASON:} reason-mode model.  His 41 modes answer through the chat template embedded in his file - the tokenizer export
+    # writes it into the pack and the server prefers that over its shipped one - and the server keeps the modes
+    # switchable from its own side too (GET|POST /reason, docs/MEMORY_CORE.md); a stock template REFUSES a mode
+    # name in the render context (measured), which is why that feature follows this template and nothing else.
+    "dau": {"title": "Turbo-Brilliance (abliterated)", "by": "DavidAU's reason-mode build on SC117's abliterated GSQ-RCO quant",
+            "about": "the {REASON:} model: answers to 41 reason modes, switchable by the user in a chat or from the "
+                     "server side; abliterated; same size and speed as IQ3_S",
+            "hf": hf("DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-V2.0-50x-GSQ-RCO-GGUF"),
+            "file": "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-0000{i}-of-00002.gguf", "tag": "dau-",
+            "mmproj_hf": hf("ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF"),
+            "mmproj": "mmproj-Qwen3.8-Flash-Next-BF16.gguf", "name": "qwen3.8-flash-next-tb",
+            "sha256": DAU_IQ3_S_SHARDS,
+            "license": "Apache-2.0 (DavidAU's release) on Qwen3.8-Flash-Next, Qwen Community License 1.0: "
+                       "https://huggingface.co/DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-V2.0-50x-GSQ-RCO-GGUF"},
+    # the regular (non-abliterated) Turbo-Brilliance (DAUREG_IQ3_S_SHARDS above): the same reason-mode model
+    # without the refusal-shaping removal - the owner pointed at this repository 2026-10-17 evening.  The
+    # reason modes ride the chat template embedded in his file (his card documents the 27+27+9 mode system and
+    # the pairing guide; the server's flavor check is content-based, so if the template ever lacked the grammar
+    # the feature would stay off with a banner saying so - the same measured refusal law as every stock file).
+    "daureg": {"title": "Turbo-Brilliance (regular)",
+               "by": "DavidAU's reason-mode re-quant of the original IQ3_S, without the abliteration",
+               "about": "the {REASON:} model in its regular dress: the same reason modes, the same size and "
+                        "speed as IQ3_S; the abliterated family is the one with the refusal shaping removed",
+               "hf": hf("DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-2.0-50x-UnslothUD-GSQ-RCO-GGUF"),
+               "file": "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-0000{i}-of-00002.gguf", "tag": "daureg-",
+               "mmproj_hf": hf("ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF"),
+               "mmproj": "mmproj-Qwen3.8-Flash-Next-BF16.gguf", "name": "qwen3.8-flash-next-tb-regular",
+               "sha256": DAUREG_IQ3_S_SHARDS,
+               "license": "Apache-2.0 (DavidAU's release) on Qwen3.8-Flash-Next, Qwen Community License 1.0: "
+                          "https://huggingface.co/DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-2.0-50x-UnslothUD-GSQ-RCO-GGUF"},
     # Unsloth's UD-IQ4_XS (three shards, #621), UD-Q4_K_XL (four), UD-Q5_K_XL, UD-Q6_K_XL and Q8_0 (six) of the original
     # model (docs/QUANTS.md): regular choices since f-quants; the shard count and "vision" are per model (MODELS)
     "unsloth": {"title": "Qwen3.8-Flash-Next (Unsloth)", "by": "Unsloth's 1- to 8-bit quantizations",
@@ -780,6 +994,106 @@ FAMILIES = {
                 "vision": True, "pack_args": ["--compat-bf16"],
                 "sha256": {**UNSLOTH_V31_SHARDS, **UNSLOTH_SHARDS, **UNSLOTH_IQ4_XS_SHARDS, **UNSLOTH_BIG_SHARDS},
                 "sha256_alt": {n: (pin,) for n, pin in UNSLOTH_Q4_V31_SHARDS.items()}},
+    # DavidAU Turbo-Brilliance 2.0 on the Unsloth quants (2026-12-18): the tensors are Unsloth's own
+    # (same imatrix, same shards - DavidAU's Unsloth-Swap shard-1 files are metadata-only carriers of
+    # the Turbo-Brilliance template, verified 2026-12-18: 0 tensors, the template rides its KV). No
+    # shard surgery needed: setup downloads the full Unsloth model exactly as the unsloth family does,
+    # then swaps the repo's fixed chat template into the pack's tokenizer dir (setup_config
+    # .swap_dau_fixed_template) - the server loads that template, the flavor gate sees dau, and the
+    # auto picker + this family's reason_modes=true turn the personas on. Every UD quant the swap
+    # repo carries is listed in MODELS with this family in its families tuple.
+    "dauunsloth": {"title": "Qwen3.8-Flash-Next (DavidAU Turbo-Brilliance on Unsloth)",
+                   "by": "DavidAU's Turbo-Brilliance 2.0 template over Unsloth's UD quantizations",
+                   "about": "the Unsloth Dynamic quantizations with DavidAU's Turbo-Brilliance V2.0 chat template "
+                            "swapped in at install: {REASON:} persona modes and the auto picker ride it; "
+                            "the tensors are Unsloth's own",
+                   "hf": hf("unsloth/Qwen3.8-Flash-Next-GGUF") + "{q}/",
+                   "file": "Qwen3.8-Flash-Next-{q}-0000{i}-of-00004.gguf", "shards": 4, "tag": "dauunsloth-",
+                   "mmproj_hf": hf("ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF"),
+                   "mmproj": "mmproj-Qwen3.8-Flash-Next-BF16.gguf", "name": "qwen3.8-flash-next-dauunsloth",
+                   "vision": True, "pack_args": ["--compat-bf16"],
+                   "sha256": {**UNSLOTH_V31_SHARDS, **UNSLOTH_SHARDS, **UNSLOTH_IQ4_XS_SHARDS, **UNSLOTH_BIG_SHARDS},
+                   "sha256_alt": {n: (pin,) for n, pin in UNSLOTH_Q4_V31_SHARDS.items()},
+                   "license": "Qwen Community License 1.0 (Qwen3.8-Flash-Next's; Unsloth's quantization, identity) "
+                              "with DavidAU's Turbo-Brilliance template (Apache-2.0, DavidAU's release)"},
+    # huihui-ai's re-quants of their abliterated v2 of the original model (HUIHUI_SHARDS above): the unsloth
+    # family's sizes and file names, their own bytes and base - the refusal shaping removed, so it answers
+    # plainly where the original declines.  A stock chat template: the {REASON:} reason modes do not ride it
+    # (the server's flavor check is content-based, measured 2026-10-17 - it says so with a banner), which is
+    # the honest trade for the higher-fidelity voice; the memory system and the picture reader work as usual.
+    # Their own mmproj is byte-identical to ISTA's (the pinned shared file), so the vision reader comes from
+    # ISTA's repository like the dau, unsloth and gyro families' does.
+    "huihui": {"title": "Qwen3.8-Flash-Next (Huihui)",
+               "by": "huihui-ai's re-quants of their abliterated v2 model",
+               "about": "UD-IQ4_XS, UD-Q4_K_XL, UD-Q5_K_XL, UD-Q6_K_XL or Q8_0 (94 to 188 GB downloads): the "
+                        "Unsloth Dynamic sizes of the abliterated model - it answers plainly where the original "
+                        "declines; the reason modes do not ride it (stock template)",
+               "hf": hf("huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF") + "unsloth-{q}/",
+               "folder_q": {"UD-Q4_K_XL": hf("huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF")
+                            + "unsloth-UD-Q4_K_XL-V2/"},   # the 2026-10-26 re-quant (see the table note)
+               "file": "Qwen3.8-Flash-Next-{q}-0000{i}-of-00004.gguf", "shards": 4, "tag": "huihui-",
+               "mmproj_hf": hf("ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF"),
+               "mmproj": "mmproj-Qwen3.8-Flash-Next-BF16.gguf", "name": "qwen3.8-flash-next-abliterated",
+               "vision": True, "pack_args": ["--compat-bf16"],
+               "sha256": HUIHUI_SHARDS,
+               "license": "Qwen Community License 1.0 (Qwen3.8-Flash-Next's; huihui-ai's quantization of their "
+                          "abliterated release): https://huggingface.co/huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF"},
+    # Swift 1.5 with jeffpeng3's heretic v2 ablation, requantized by trubisky against a fused imatrix (HERETIC_SHARDS
+    # above carries what was measured).  The chain: ukisai's Swift 1.5 post-train (its own card: GPQA 89.80 to 89.60
+    # at xhigh for 55.8% fewer mean thinking tokens, LiveCodeBench +1.99, Terminal-Bench +2.02, IFBench -3.07), then
+    # heretic v2 (his card: 7 tensors changed - eight rank-1 edits on the attention writers of layers 30-37; GPQA
+    # 83.84 against upstream 84.75 at low effort, mean KL 0.0269, 0 refusals in 136 held-out prompts where his v1
+    # lost 9.1 points of GPQA and blew up the thinking length).  Those are HIS numbers on HIS harness, not this
+    # box's; what this box measured is in HERETIC_SHARDS' note: 108.89 GB, 74.61 GB of experts.
+    # PACKED AND RUNNING on this box since 2026-10-30 (pack packs/heretic-iq4_nl, arm run-heretic-iq4_nl.sh).
+    # The expert mix (IQ3_S/IQ4_XS gate-up with IQ4_NL downs through the middle, Q5_K gate-up with Q8_0 downs over
+    # the last twelve layers) did land inside the formats the fused i-quant prompt path and the K-quant MMQ library
+    # cover, and the 24 F16 indexer projections went through --compat-bf16 as expected.  The tensor the release
+    # notes warn about cost real work: blk.0.attn_gate is BF16 (uncompressed, 2 bytes a value where the Unsloth
+    # file uses Q8_0 at ~1.01) and the engine had no kernel for a dense projection the pack keeps unquantized -
+    # filed upstream as Niko1221/Strata#4741 with the patch inline.
+    # MEASURED HERE, same box, same instrument (bench/p1/prefill_ab.py, 267k-token cold reads; the noise floor is
+    # 2.5%): prefill 204.3 us/token against huihui's 226.4 - the heretic is ~10% faster per prompt token, once
+    # its config says --prefill auto:32768, and a bare `--prefill auto` clamps to 8192 and costs 1.81x.  Decode is
+    # level: 85.6 against 85.2 tok/s at 150-260k with IDENTICAL 78.2% MTP acceptance, and +5.2% at 260k+
+    # (87.2 against 82.9, acceptance 80.3 against 77.8).  So the tail-heavy bit map costs nothing at runtime here.
+    # ONE gap, not two: the repository ships no mmproj, so the vision reader comes from the swift family's
+    # pinned Swift mmproj (heretic v2's card says the vision tower is unchanged, and the local file is the same
+    # bytes the swift family verified).  The n-gram table gap is CLOSED and was mine: the table is one trained
+    # tensor across these trees (see PLE_Q8_TREE - identical bytes measured), so the Q8_0 sidecar applies to this
+    # family and the arm runs it.  Its GGUF metadata's chat template does carry the reasoning_effort branches that
+    # huihui's stock template lacks, so the {REASON:} modes ride it; the server's content-based flavor check
+    # decides that at boot and says so in its banner.
+    "heretic": {"title": "Swift 1.5 Heretic v2",
+                "by": "trubisky's quants of jeffpeng3's heretic v2 of UkisAI's Swift 1.5",
+                "about": "IQ4_NL or IQ4_XS-plus: the reasoning-efficient Swift 1.5 base with the refusals ablated "
+                         "(it answers plainly and thinks far shorter than the original), its bits allocated by "
+                         "measured activation energy toward coding, tool use and long system prompts",
+                "hf": hf("jackjusko/Swift-1.5-Flash-Next-Heretic-ReverseEngineer"),
+                "folder_q": {"IQ4_XS-plus": hf("jackjusko/Swift-1.5-Flash-Next-Heretic-ReverseEngineer")
+                             + "IQ4_XS/",
+                             "IQ3_S-85G": hf("jackjusko/Swift-1.5-Flash-Next-Heretic-ReverseEngineer")
+                             + "IQ3_S-85G/"},
+                # A fresh install's engine defaults, measured on this class of box (CUDA desktop, big RAM) - the
+                # shape both of the dev box's arms serve with.  A person's own choices (SETUP_CHOICE_FLAGS, captured
+                # from the config being rewritten) are applied after these, so they win over the family's preference.
+                # The RAM- and CPU-sized knobs stay with setup's own sizing: --conversation-cache-mib 15000,
+                # --pool-workers 7 and --vram-reserve-mib 900 are this box's numbers, not a law for a 64 GB PC.
+                "config_args": ["--prefill", "auto:32768",       # auto's 8,192 chunk measured 1.81x slower (2026-10-30)
+                                "--spec-min-p", "0.70",           # a SETUP_CHOICE_FLAG, so the person's own value wins
+                                "--ple-io", "direct",             # the engine's default: the 54 GB table stays out of RAM
+                                "--pcie-frac", "0.35",            # measured non-monotone, minimum here (0.25 -> 7.4%, 0.45 -> 7.5%)
+                                "--adapt-async", "1", "--adapt-every", "1", "--adapt-swaps", "160",
+                                "--adapt-decay", "0.97"],         # the async tier, self-measuring
+                "file": "Swift-1.5-Qwen3.8-Flash-Next-Heretic-V2-{q}-0000{i}-of-00008.gguf",
+                "shards": 8, "tag": "heretic-",
+                "mmproj_hf": hf("ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF"),
+                "mmproj": "mmproj-Swift-Qwen3.8-Flash-Next-BF16.gguf",
+                "name": "swift-1.5-flash-next-heretic",
+                "vision": True, "pack_args": ["--compat-bf16"], "sha256": HERETIC_SHARDS,
+                "license": "Swift Open License 1.0 (UkisAI's contribution, free under US$1M gross annual revenue) "
+                           "and Qwen Community License 1.0: "
+                           "https://huggingface.co/jackjusko/Swift-1.5-Flash-Next-Heretic-ReverseEngineer"},
     # MODEL-UPDATE Phase 4: the original model with NVFP4 experts, as ready-made packs (NVFP4_REPOS): the files come
     # as the engine reads them (no GGUF to pack), each size has its own repository ("repo" in MODELS)
     # agentionai's Gyro quantizations (see GYRO_FILES): after the regular families, never the default
@@ -871,6 +1185,7 @@ PREVIEW_FAMILIES = OWN_PATH_FAMILIES             # the earlier name (tools and t
 # (one build + the Engram shard every build shares + an optional Vision shard) and its own installer, install_hy4_flash.  Not in OWN_PATH_FAMILIES: that table's installer is
 # the single-GGUF one (mmproj, MTP, GGUF tokenizer) and its membership is pinned by tests.  The files, sizes and rules are strata_control/hy4_family.py and hy4_fit.py.
 from strata_control import custom_models, hy4_family, hy4_fit, hy4_gguf, inkling_family, inkling_fit, ling32_family, ling32_fit, nemochonk_family, nemochonk_fit, qwen4_family, qwen4_fit, qwen4_move, qwen4_update  # noqa: E402
+from strata_control import swift_qwen4_family, swift_qwen4_fit  # noqa: E402  (ukisai's Swift-Qwen4-35B-A3B GGUFs: the same engine, its own family module)
 HF_REVISIONS[hy4_gguf.REPO] = hy4_gguf.REVISION                  # AngelSlim's Hy4-Flash GGUF builds (0.2.25), pinned to the commit hy4_gguf.FILES was read at
 HY4_FAMILIES = {
     hy4_family.FAMILY: {
@@ -942,6 +1257,92 @@ INKLING_COMMUNITY_SOURCES = {
         "sha256": {inkling_family.UNSLOTH_OFFERED_FILE: inkling_family.UNSLOTH_OFFERED_PIN},
         "dflash2": inkling_family.DFLASH2_FILE,
     },
+    "dau-neo": {
+        "title": "Inkling-2-Mini (DavidAU Turbo-Brilliance V2.0 NEO GGUF)",
+        "repo": "DavidAU/Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X-NEO-GGUF",
+        "format": "gguf",
+        "arch": "inkling2_loop",
+        "exe": "component:strata-inkling",
+        "recommended_default": False,
+        "credit": "DavidAU",
+        "models": {
+            "TB-NEO-IQ4_NL": {"file": "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-IQ4_NL.gguf", "ram_gb": int(-(-15.31 // 1)), "about": inkling_family.BUILD_ABOUT["TB-NEO-IQ4_NL"]},
+            "TB-NEO-IQ4_XS": {"file": "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-IQ4_XS.gguf", "ram_gb": int(-(-14.76 // 1)), "about": inkling_family.BUILD_ABOUT["TB-NEO-IQ4_XS"]},
+            "TB-NEO-Q2_K": {"file": "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q2_K.gguf", "ram_gb": int(-(-10.86 // 1)), "about": inkling_family.BUILD_ABOUT["TB-NEO-Q2_K"]},
+            "TB-NEO-Q3_K_M": {"file": "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q3_K_M.gguf", "ram_gb": int(-(-13.72 // 1)), "about": inkling_family.BUILD_ABOUT["TB-NEO-Q3_K_M"]},
+            "TB-NEO-Q4_0": {"file": "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q4_0.gguf", "ram_gb": int(-(-14.92 // 1)), "about": inkling_family.BUILD_ABOUT["TB-NEO-Q4_0"]},
+            "TB-NEO-Q4_K_M": {"file": "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q4_K_M.gguf", "ram_gb": int(-(-17.48 // 1)), "about": inkling_family.BUILD_ABOUT["TB-NEO-Q4_K_M"]},
+            "TB-NEO-Q5_1": {"file": "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q5_1.gguf", "ram_gb": int(-(-19.72 // 1)), "about": inkling_family.BUILD_ABOUT["TB-NEO-Q5_1"]},
+            "TB-NEO-Q5_K_M": {"file": "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q5_K_M.gguf", "ram_gb": int(-(-19.91 // 1)), "about": inkling_family.BUILD_ABOUT["TB-NEO-Q5_K_M"]},
+            "TB-NEO-Q5_K_S": {"file": "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q5_K_S.gguf", "ram_gb": int(-(-18.63 // 1)), "about": inkling_family.BUILD_ABOUT["TB-NEO-Q5_K_S"]},
+            "TB-NEO-Q6_K": {"file": "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q6_K.gguf", "ram_gb": int(-(-23.49 // 1)), "about": inkling_family.BUILD_ABOUT["TB-NEO-Q6_K"]},
+            "TB-NEO-Q8_0": {"file": "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q8_0.gguf", "ram_gb": int(-(-27.82 // 1)), "about": inkling_family.BUILD_ABOUT["TB-NEO-Q8_0"]},
+        },
+        "sha256": {"Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-IQ4_NL.gguf": (15_305_203_936, "6683df47a5e93c48063f9d571e0cc1797d859c5690488e2a80212a78037a36bb"),
+            "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-IQ4_XS.gguf": (14_760_934_624, "f0abab87cbeef540b593ec0485098f9ca151453a66f3b7f5c5f611772716cb07"),
+            "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q2_K.gguf": (10_863_981_280, "c5d986b85618783a4d1e18013e0e49874ae517315df0de8f0714cca8975db5a4"),
+            "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q3_K_M.gguf": (13_723_441_504, "b59a730ec0412f75c542309469ea69baf890f8754ec812fa5ec937b5ba6fefb6"),
+            "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q4_0.gguf": (14_922_997_984, "c24445027d7cd89ec3eb7215c719e663a7953f4330d9bfc059ec4c98aa3fcb91"),
+            "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q4_K_M.gguf": (17_478_336_736, "6f4c35609e0095a13688abcd0d93298bab9d930c44686fba730a25b584ffd287"),
+            "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q5_1.gguf": (19_717_437_664, "93e6a33064fdcd374ab730e7023b37b736eedbbd2be28dbb062e909d402da766"),
+            "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q5_K_M.gguf": (19_906_679_008, "1c6fd88579247ff64e70ccb6b9e37680a8f44ed1e21ae84980d9a2b70fb6c068"),
+            "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q5_K_S.gguf": (18_628_899_040, "1c1dfe6b8ed67a8fc16f020b4347fb63ede5d97938ff3e37a5ff71765dd1a016"),
+            "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q6_K.gguf": (23_490_083_680, "179ad23f405b433b8d70770983d563a0576fc32e0b74f19e74e5d5bbd56acf36"),
+            "Inkling-2-Mini-26B-Heretic-Uncensored-Turbo-Brilliance-50X-V2-AGI-NEO-Q8_0.gguf": (27_820_341_856, "1676ea9e579ee3ce2d07063288c515bc85dadc901451d985c661a3545df98f82")},
+        "dflash2": inkling_family.DFLASH2_FILE,
+    },
+    "deckard-i1": {
+        "title": "Inkling-2-Mini (DECKARD Heretic Turbo-Brilliance V2.0 i1 GGUF, mradermacher)",
+        "repo": "mradermacher/Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X-i1-GGUF",
+        "format": "gguf",
+        "arch": "inkling2_loop",
+        "exe": "component:strata-inkling",
+        "recommended_default": False,
+        "credit": "mradermacher (DavidAU Turbo-Brilliance V2.0 DECKARD Heretic)",
+        "models": {
+            "Deckard-i1-IQ1_M": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ1_M.gguf", "ram_gb": int(-(-8.95 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-IQ1_M"]},
+            "Deckard-i1-IQ1_S": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ1_S.gguf", "ram_gb": int(-(-8.56 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-IQ1_S"]},
+            "Deckard-i1-IQ2_S": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ2_S.gguf", "ram_gb": int(-(-10.2 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-IQ2_S"]},
+            "Deckard-i1-IQ2_XS": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ2_XS.gguf", "ram_gb": int(-(-10.13 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-IQ2_XS"]},
+            "Deckard-i1-IQ2_XXS": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ2_XXS.gguf", "ram_gb": int(-(-9.6 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-IQ2_XXS"]},
+            "Deckard-i1-IQ3_S": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ3_S.gguf", "ram_gb": int(-(-12.61 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-IQ3_S"]},
+            "Deckard-i1-IQ3_XXS": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ3_XXS.gguf", "ram_gb": int(-(-11.75 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-IQ3_XXS"]},
+            "Deckard-i1-IQ4_XS": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ4_XS.gguf", "ram_gb": int(-(-14.38 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-IQ4_XS"]},
+            "Deckard-i1-Q2_K": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q2_K.gguf", "ram_gb": int(-(-10.86 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-Q2_K"]},
+            "Deckard-i1-Q2_K_S": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q2_K_S.gguf", "ram_gb": int(-(-11.1 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-Q2_K_S"]},
+            "Deckard-i1-Q3_K_L": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q3_K_L.gguf", "ram_gb": int(-(-14.2 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-Q3_K_L"]},
+            "Deckard-i1-Q3_K_M": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q3_K_M.gguf", "ram_gb": int(-(-13.72 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-Q3_K_M"]},
+            "Deckard-i1-Q3_K_S": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q3_K_S.gguf", "ram_gb": int(-(-12.61 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-Q3_K_S"]},
+            "Deckard-i1-Q4_0": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q4_0.gguf", "ram_gb": int(-(-15.05 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-Q4_0"]},
+            "Deckard-i1-Q4_1": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q4_1.gguf", "ram_gb": int(-(-16.52 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-Q4_1"]},
+            "Deckard-i1-Q4_K_M": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q4_K_M.gguf", "ram_gb": int(-(-17.48 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-Q4_K_M"]},
+            "Deckard-i1-Q4_K_S": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q4_K_S.gguf", "ram_gb": int(-(-16.07 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-Q4_K_S"]},
+            "Deckard-i1-Q5_K_M": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q5_K_M.gguf", "ram_gb": int(-(-19.91 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-Q5_K_M"]},
+            "Deckard-i1-Q5_K_S": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q5_K_S.gguf", "ram_gb": int(-(-18.63 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-Q5_K_S"]},
+            "Deckard-i1-Q6_K": {"file": "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q6_K.gguf", "ram_gb": int(-(-23.49 // 1)), "about": inkling_family.BUILD_ABOUT["Deckard-i1-Q6_K"]},
+        },
+        "sha256": {"Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ1_M.gguf": (8_951_282_016, "15ab83c6bbd21f4882fa7ead715e3bf649a8971aed4a477fce2606ff1354fe99"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ1_S.gguf": (8_559_244_128, "0cea3683a8367554a7250b0c7b3a984950c22c9d14cbf50f5ab9fa7119a11bb8"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ2_S.gguf": (10_203_633_120, "7671fa8a1eaf98910d5ff211fa119b2c71670c84f46f9511455d81eef1a91f68"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ2_XS.gguf": (10_132_705_632, "9dbfccac07d8737358d2862f653eced5b1cf72db07cd1b1aed4f87c511aa22b5"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ2_XXS.gguf": (9_604_679_520, "0b565c1d93d03fda158d7719c373e7dc7f4f672421a1a4bf796641a4652ceac5"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ3_S.gguf": (12_609_855_840, "f4a24ff6eccd845dfc607e8154005b7d31f96a490d9382795533a20a601f8336"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ3_XXS.gguf": (11_747_455_968, "5d99b4588bb6f4283faaeefb18e8656d9b84e56b4c8da96313d9bc796bac3375"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-IQ4_XS.gguf": (14_378_730_720, "359bba8da2d73ef3d9988798e2ce66f22343c1b17ea182a66b9be3da59a9c2c6"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q2_K.gguf": (10_863_983_328, "f5d2d3f7fc73ef5617cb97185a955ba930ba4f3473f2d345af78a3fb5acfc301"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q2_K_S.gguf": (11_095_784_160, "4ecf8d9ac9f32fdda78f7dbe19d398ab1effcb26b44db91899b2d648ea328e27"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q3_K_L.gguf": (14_197_072_224, "0ddb8f1ecb1a908d81d5add90f8de2a3052784fdf124ead05ef7a3f9a6fc685a"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q3_K_M.gguf": (13_723_443_552, "d99580fff490ed52227d648a52af70a091befc44b9a517d2cdca9fc31db7e542"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q3_K_S.gguf": (12_609_855_840, "d388f3739cc17cbd5d19e423d919076bb4f747233aeca7bbdb1fa4991c5c5d23"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q4_0.gguf": (15_050_402_016, "bc07bca4f601bf1d175a09c4f429f1ca9a2277cb6a1365881c3684da69eb27d0"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q4_1.gguf": (16_521_146_592, "8eb7494e7d9a527c51d5f2f45d32ee7566494bd58c84d8e1a1d5a3c7ec513c8a"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q4_K_M.gguf": (17_478_338_784, "24ac946ed28ca5857854d4f7f9ced240d54b0437c979f5e1b1af5b6214b5c801"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q4_K_S.gguf": (16_070_797_536, "50a8e0383727e479a0ae251381cb108a78a81670122d5f5f49983297c2c0a507"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q5_K_M.gguf": (19_906_681_056, "76c5c8d3152c355fdad22cea35de32f6b1711dfef53383003161d9d36666d62b"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q5_K_S.gguf": (18_628_901_088, "62460c35e5af74daadd6a1d8232bcc4cff6c74c5807ec839755a944749308990"),
+            "Inkling-2-Mini-26B-The-DECKARD-Heretic-Uncensored-Turbo-Brilliance-V2.0-50X.i1-Q6_K.gguf": (23_490_085_728, "74c8edf61b4c0a7eaaa1f6285f4f563aebcc72f1a7fb578a9779d5c5313c2619")},
+        "dflash2": inkling_family.DFLASH2_FILE,
+    },
 }
 
 
@@ -1005,9 +1406,154 @@ def build_inkling_import_args(
     return args
 
 
+# DavidAU's REGULAR (non-abliterated) Turbo-Brilliance re-quant of the same original IQ3_S (the repo the owner
+# pointed at 2026-10-17 evening): same file series, same reason-mode system per his card (27 reasoning + 27
+# instruct + 9 xhigh modes, the pairing guide, and example generations in the pkd/house/business/neo voices).
+# His shard 2 is the family's shared n-gram PLE table again - 28,800,138,432 bytes, sha 316b46f3... byte-
+# identical to the abliterated family's and the original's - so an owner switching between the two DAU families
+# downloads only the first shard (54,817,741,024 bytes, the regular weights; the abliterated shard 1 is
+# 55,063,686,304 - different bytes, same size class). Sizes and SHA-256 are the Hub's LFS pointers, checked
+# 2026-10-17.  The reason-mode flavor is content-based (the server reads the template the tokenizer export
+# writes from his file: reason_mods + {REASON} present = dau dialect, absent = the feature stays off with a
+# banner that says so) - the regular card documents the modes, and the server decides by bytes, not by trust.
+
+
 # Every model file Strata downloads has a fixed size and SHA-256: (repository, file name) -> (bytes, sha256).  download()
 # checks the file against it as soon as it is whole (a wrong file is deleted and setup stops), and stops before the
 # download when the server's size is not the pinned one.  The files are fetched from the commits in HF_REVISIONS.
+# DavidAU's Turbo-Brilliance re-quants (the reason-mode families, 2026-10-17): the regular repo's IQ3_S shards
+# are the ISTA bytes (same SHA-256, verified against HF's tree API 2026-10-19); the abliterated one's shard 1 is
+# SC117's tensor-transplant layer under DavidAU's Turbo-Brilliance V2.0 re-bake (55,063,686,304 bytes at the
+# 2026-12-14 pin, its own SHA-256; the 2026-11-09 build it replaced was 55,063,664,928) and its shard 2 is the
+# ISTA shard 2 again.
+DAU_FILES = {
+    "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00001-of-00002.gguf":
+        (55063686304, "b8a2a0b91d764515239e0c100274e0ddb70d9195a3112d047df3b017a3079c9a"),
+    "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00002-of-00002.gguf":
+        (28800138432, "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113"),
+}
+
+
+# Round 0214: Unsloth re-published the repository on 2026-11-04 (commit d9620119, "Dynamic v3.1").  The files of UD-Q4_K_XL, UD-IQ4_XS (three shards),
+# UD-Q5_K_XL, UD-Q6_K_XL and Q8_0 stay at the commit in HF_REVISIONS (38bb39ee, pinned since 0.1.31); the sets that are new there (UNSLOTH_V31_SHARDS) name this
+# commit in their MODELS entry ("revision"), so a repository has more than one revision and the pin of a file is found by the commit its URL names (file_pin).
+
+
+DAUREG_FILES = {
+    "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf":
+        (54817741024, "8a14ab07ca7b54619e6b250cd1d83f97f79ab7eef3caf8ee9e6543bc9ac6a193"),
+    "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf":
+        (28800138432, "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113"),
+}
+
+
+
+# The model families: the same architecture, weights in the same three GSQ-RCO sizes, different files.
+
+
+# Round 0214: the sets that are new at UNSLOTH_V31_REVISION (UD-IQ1_M, UD-Q2_0, UD-IQ2_XS, UD-Q2_K_XL, UD-IQ3_XXS, UD-Q3_K_XL and the v3.1 UD-IQ4_XS), name -> (bytes,
+# sha256): the Hub's LFS pointers (phaseA-tests/quants0211/unsloth-head-pins.json).  The last shard of each is the n-gram table.  No name is in UNSLOTH_SHARDS,
+# UNSLOTH_IQ4_XS_SHARDS or UNSLOTH_BIG_SHARDS (the v3.1 UD-IQ4_XS has four shards, the pinned one three).
+
+
+PLE_Q8_TREE = {"qwen": "ista", "coder": "ista", "dau": "ista", "daureg": "ista",
+               "unsloth": "unsloth", "huihui": "unsloth", "dauunsloth": "unsloth",
+               # 2026-10-30: the heretic arm takes the Q8 table too, and MEASUREMENT says why it is valid.  The
+               # n-gram table is ONE trained tensor across these trees: 1 MiB digests at five offsets spanning
+               # all 28,800,138,432 B of it (0, 4e9, 12e9, 24e9, 28.79e9) are equal byte for byte between
+               # huihui's Qwen-based UD-Q4_K_XL-V2 and BOTH of trubisky's Swift-based files.  heretic v2
+               # changes 7 tensors per its card and the table is not among them, and this box verified the
+               # ista tree's shard 2 against its own IQ3_S on 2026-10-23 - so the swift family is eligible on
+               # the same evidence, one step removed, and is left as it is for want of a direct read.
+               # The dev box runs the ista file for both arms (models/IQ3_S/Qwen3.8-Flash-Next-Q8PLETable.gguf,
+               # 54,400,261,312 B), which is the pairing this entry now offers.
+               "heretic": "ista"}   # gyro carries its own; NVFP4 is FP8
+
+
+# DavidAU's Turbo-Brilliance IQ3_S (the {REASON:} reason-mode build; the "dau" family): sizes and SHA-256 are the
+# Hub's LFS pointers, checked 2026-10-17.  His shard 1 descends from SC117's abliterated transplant, not from
+# ISTA's file directly (the owner's credit 2026-10-17, measured the same day): SC117's IQ3_S shard 1 is
+# 55,063,448,064 B / 40f369ec..., his is 55,063,686,304 B / b8a2a0b9... (the V2.0 re-upload of 2026-12-14; the
+# 2026-11-09 build was 55,063,664,928 B / 78706315...) - both the original +0.25 GB (SC117's
+# 96-Q8_0 signature), 0.2 MB apart (his template re-bake), different bytes: a derivative build.  SC117's card
+# credits ISTA-DASLab for the quantization and orcarouter for the abliterated tensors the transplant copies.
+# Measured against ISTA's own tree the same day, his shard 2 is the
+# ORIGINAL's file byte for byte (28,800,138,432 bytes, 316b46f3... equal) - shard 2 is not model weights at all:
+# it is the family's shared n-gram PLE table, the same in every GSQ-RCO family (the coder note below has always
+# said so), so his files join the shard-2 sharing the qwen and coder families do (at its site below) - an owner
+# of the original IQ3_S who switches to this family downloads only his first shard, which carries all his weights,
+# his naming and his chat template: the file embeds it (tokenizer.chat_template, 226,745 bytes, carrying all 41
+# reason modes: checked set-equal against this checkout's REASON_MODES 2026-10-17), and setup's tokenizer export
+# (tools/strata_tokenizer.py) writes it out to <pack>/tokenizer/chat_template.jinja, which the server prefers
+# over its shipped one - so the modes' template rides the download; nothing extra is fetched for it.  Owners who
+# want a bigger table can drop in sleepyeldrazi/Qwen3.8-Flash-Next-GSQ-RCO-Q8_0-PLE-GGUF (54,400,261,312 bytes,
+# measured 2026-10-17: exactly this fork's dev box's 00002 since 2026-10-09) in the same slot.  Since 2026-10-23
+# setup offers that swap itself: --ple-q8 (off unless the person asks or an interactive setup is told yes),
+# one shared Q8_0 table per family tree - the PLE_Q8 pins below.
+# The optional Q8_0 n-gram table (the owner's law, 2026-10-23, after the huihui UD-Q4_K_XL install ran the
+# in-file IQ4_NL one at 0.076 row error against BF16 where the Q8_0 measures 0.0053 - Delgon's numbers, and
+# mduca771's PLE_flash_IQ4_NL is byte-identical to the families' own 316b46f3 shard 2, which is what makes
+# the same-tables-at-better-precision claim checkable).  The table is one trained tensor, identical in every
+# quant of a tree (mduca771: the payload equal across unsloth's UD-Q5_K_XL, UD-Q6_K_XL and Q8_0), and Q8_0
+# takes no imatrix, so each tree needs one file shared by all its quants; the trees' files differ only in
+# container metadata, which is why the tree picks the file and its pin.  Sizes and SHA-256 are the Hub's LFS
+# pointers, checked 2026-10-23; the ista tree's equals this fork's dev box's IQ3_S shard 2 byte for byte
+# (its sha256 measured on the box the same morning).
+PLE_Q8 = {   # tree -> (repository, file, bytes, sha256)
+    "ista": ("sleepyeldrazi/Qwen3.8-Flash-Next-GSQ-RCO-Q8_0-PLE-GGUF",
+             "Qwen3.8-Flash-Next-GSQ-RCO-Q8_0-00002-of-00002.gguf", 54400261312,
+             "e60d876283f30879bb6fd7e0ef26cf3e55266ec4c06eea01554b43f1bce2d6de"),
+    "unsloth": ("mduca771/Qwen3.8-Flash-Next-PLE-tables-GGUF", "PLE_flash_Q8.gguf", 54400261408,
+                "84cb63a026bec8d3568b008c2c1876cba48e4ca3062d20203f3010836ecb4179"),
+}
+
+# The Flash-Next engram (n-gram word table) choice (owner law 2026-12-18): --engram picks which
+# precision of the ONE shared table to install instead of the model's stock shard, from Unsloth's
+# engram/ folder (the same table at every precision - measured identical payload across trees above).
+# Kind -> (remote path in unsloth/Qwen3.8-Flash-Next-GGUF, bytes, sha256), HF tree API 2026-12-18.
+# Where the chosen kind REPLACES the stock engram shard (GSQ shard 2; UD last shard - the measured
+# layouts), setup downloads this file under that shard's own name and the stock shard is never fetched.
+# Where it cannot (Swift/Heretic: every model shard carries pieces the engine needs, and the table
+# rides separately via --ple-gguf), setup downloads it beside the model under its own name instead.
+FLASH_ENGRAMS = {
+    "IQ4_NL": ("engram/Qwen3.8-Flash-Next-engram-IQ4_NL.gguf_file", 28800138432,
+               "69b4700f0109c9013571156b77cb758b758114412b3d545ebc43f08e25c15d79"),
+    "Q5_1": ("engram/Qwen3.8-Flash-Next-engram-Q5_1.gguf_file", 38400184512,
+             "6eabff6df91df62f802d0c7185512c776d705dd73679a8f65cfb0a7843480e26"),
+    "Q8_0": ("engram/Qwen3.8-Flash-Next-engram-Q8_0.gguf_file", 54400261312,
+             "e3d76a2747c1fe53e3420d1bb7fd9593aafd03035fee4926317db80ad5c5296a"),
+    "BF16": ("engram/Qwen3.8-Flash-Next-engram-BF16.gguf_file", 102400491712,
+             "fd191dd766b7b9616bc648dad1d9dec7bff7cf0a6d27cb2c9edcde9be2aef966"),
+}
+ENGRAM_REPLACE_FAMILIES = ("qwen", "coder", "dau", "daureg", "unsloth", "huihui", "dauunsloth")
+
+
+def engram_kind_of(a) -> str | None:
+    """The person's Flash-Next engram choice: --engram <kind>, else --ple-q8 as the Q8_0 alias."""
+    w = str(getattr(a, "engram", None) or "").strip().lower()
+    if w and w != "stock":
+        return w.upper()
+    return "Q8_0" if getattr(a, "ple_q8", False) else None
+
+
+def flash_engram_local(kind: str) -> str:
+    return f"Qwen3.8-Flash-Next-engram-{kind.upper()}.gguf"
+
+
+def fetch_flash_engram(models_dir: Path, kind: str) -> Path:
+    """The chosen engram table as its own file beside the model (the Swift/Heretic shape): downloaded
+    from Unsloth's engram/ folder at the repo head and SHA-256-checked against the pin."""
+    remote, size, sha = FLASH_ENGRAMS[kind.upper()]
+    want = models_dir / flash_engram_local(kind)
+    if want.is_file() and _sha_ok(want, size, sha):
+        return want
+    if free_gb(models_dir) < size / 1e9 + 2:
+        fail(f"not enough free disk space in {models_dir} for the {size / 1e9:.1f} GB {kind} n-gram table: "
+             f"{free_gb(models_dir):.0f} GB free", "free some disk space, or install with --engram stock")
+    download(f"https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/{remote}", want,
+             what=f"{kind} n-gram table", expect=(size, sha))
+    return want
+
 REPO_PINS = {
     "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF": ISTA_FILES,
     "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF": SWIFT_FILES,
@@ -4829,6 +5375,10 @@ def runtime_packages() -> list[str]:
     base = requirement_lines() if REQUIREMENTS.exists() else list(PY_PACKAGES)
     if MONITOR_REQUIREMENTS.exists():
         base += [r for r in requirement_lines(MONITOR_REQUIREMENTS) if r not in base]
+    # Phase 7: the helper models (embedder + decision) need onnxruntime/tokenizers/huggingface_hub.
+    for r in ("onnxruntime>=1.23", "tokenizers", "huggingface_hub"):
+        if not any(x.split("==")[0].split(">=")[0].strip().lower() == r.split(">=")[0] for x in base):
+            base.append(r)
     return base
 
 
@@ -8141,7 +8691,11 @@ def write_config(path: Path, cfg: dict):
 # "args_written" (strata_control/user_args.py) is setup's own; "user_args" is not in SETUP_KEYS on purpose: carry_over keeps it,
 # then applies the person's options over the generated ones
 SETUP_KEYS = frozenset({"exe", "args", "cwd", "tokenizer", "model_name", "log", "lib_dirs", "port", "backend", "env",
-                        "gpu", "gpus_asked", "gpus_by", "layer_split", "host", "api_key", "draft_vocab", "vision", "args_written", "ui_budget_work_gib", "shape_title", "state_epoch"})
+                        "gpu", "gpus_asked", "gpus_by", "layer_split", "host", "api_key", "draft_vocab", "vision", "args_written", "ui_budget_work_gib", "shape_title",
+                        # memory-core: the three keys the fork's seam writes into every run config (the store, where its
+                        # K/V slots live, and how long they are kept).  They are setup's own, so a re-run keeps them.
+                        "memory", "embedder", "decision_model",
+                        "slot_save_path", "slot_retain", "state_epoch"})
 SETUP_ENV = frozenset({"STRATA_HIPBLASLT_TUNING", "STRATA_ROCBLAS_TUNING", "STRATA_RESIDENT_PIN", "STRATA_NO_ARENA_THP", "STRATA_MMQ_KQ", "STRATA_HC_Q8",
                        "STRATA_ROUTE_TAIL_SKIP"}) | frozenset(GFX1103_SWITCHES) | frozenset(GFX1150_SWITCHES) | frozenset(RETIRED_SWITCHES)   # the "env" entries setup writes (the gfx1103 switches are setup's too: a re-run refreshes them, they do not linger)
 # 0.1.44 added these three, written for Unsloth's files only (unsloth_default_env).  In any other model's config they are the
@@ -8471,6 +9025,18 @@ def write_setup_config(cfg_path: Path, cfg: dict, source: Path | None = None, ex
         if not isinstance(old, dict):
             old = None
     add_custom_fields(cfg)                             # a custom build: its marks and its own model name (never on an official config)
+    if old is not None:                                # Phase 7: owned helper blocks merge the person's edits
+        for _k in ("memory", "embedder", "decision_model"):   # over setup's fresh shape before carry_over
+            if isinstance(old.get(_k), dict) and isinstance(cfg.get(_k), dict):
+                _merged = dict(cfg[_k])   # deep-ish: nested sub-blocks merge per key, not wholesale
+                for _kk, _vv in old[_k].items():
+                    if isinstance(_vv, dict) and isinstance(_merged.get(_kk), dict):
+                        _merged[_kk] = {**_merged[_kk], **_vv}
+                    else:
+                        _merged[_kk] = _vv
+                cfg[_k] = _merged
+            elif isinstance(old.get(_k), dict) and _k not in cfg:
+                cfg[_k] = old[_k]
     kept = carry_over(old, cfg, explicit) if old is not None else []
     if old is None:
         carry_user_args({}, cfg, explicit)              # a first install: only what this run's command line sets (nothing to report as kept)
@@ -8552,9 +9118,9 @@ def choices_from_config(cfg_path: Path) -> dict:
     tag = cfg_path.stem[len("strata-"):]
     if custom_models.is_custom_cfg(cfg):               # a custom build is read as the published size it is run as (base_family, base_model), whatever its own tag says
         tag = custom_models.FAMILY_TAGS.get(cfg["base_family"], "") + str(cfg.get("base_model") or "")
-    special_fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **NEMOCHONK_FAMILIES}
+    special_fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **NEMOCHONK_FAMILIES, **SWIFT_FAMILIES}
     own = next((f for f, d in special_fams.items() if tag.startswith(d["tag"]) or tag == d["tag"].rstrip("-")), None)
-    if own is not None:                                # Qwen3.6 / Hy4-Flash / Inkling-2-Mini / Ling-3.2-Air / Qwen4 / NemoChonk: own sizes; no Flash-Next KV / projection settings
+    if own is not None:                                # Qwen3.6 / Hy4-Flash / Inkling-2-Mini / Ling-3.2-Air / Qwen4 / NemoChonk / Swift-Qwen4: own sizes; no Flash-Next KV / projection settings
         d = special_fams[own]
         suffix = tag[len(d["tag"]):] if tag.startswith(d["tag"]) else ""
         size = next((m for m in sizes_of_family(d) if m.lower() == suffix.lower()), None)
@@ -8596,7 +9162,7 @@ def choices_from_config(cfg_path: Path) -> dict:
 
 def calibration_targets(have: list, model: str | None, family: str | None) -> list:
     """#2036: the installed configs `--calibrate --model X` (and/or --family) means; every config with neither."""
-    skip = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(QWEN4_FAMILIES) | set(NEMOCHONK_FAMILIES)
+    skip = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(QWEN4_FAMILIES) | set(NEMOCHONK_FAMILIES) | set(SWIFT_FAMILIES)
     have = [c for c in have if not config_is_custom(c)]      # a custom build is the person's own files: calibration would rewrite the settings of the official size it is run as
     if not (model or family):
         return [c for c in have if choices_from_config(c)["family"] not in skip]
@@ -10200,6 +10766,8 @@ def intel_control_setup(a) -> int:
     say("Strata on an Intel Arc card (the SYCL engine)")
     step(1, "checking this computer")
     family = a.family or "qwen"
+    if family in SWIFT_FAMILIES:
+        fail(SWIFT_FAMILIES[family]["title"] + " is not offered on Intel Arc cards in this release", "choose another model, or use a PC with an NVIDIA or AMD card (or a Mac)")
     kind = "inkling" if family in INKLING_FAMILIES else "hy4" if family in HY4_FAMILIES else "qwen4" if family in QWEN4_FAMILIES else "qwen"
     if kind == "qwen4" and sys.platform.startswith("win") and not intel_app.route_here(kind):             # Windows: Qwen4 runs on Arc Pro B70 / B65 (bmg-g31) only; every other Intel card keeps the 0.2.29 answer
         fail("Qwen4-35B-A3B is not offered on Intel Arc cards in this release", "choose another model, or use a PC with an NVIDIA or AMD card (or a Mac)")
@@ -11863,10 +12431,45 @@ QWEN4_FAMILIES = {
         "about": "a 35B-A3B mixture-of-experts model (3B active, thinking on or off, reads pictures): three builds, Compact for a 12 to 16 GB card, Balanced for 24 GB, Ultra for 32 GB and more",
         "license": qwen4_family.LICENSE_NOTE,
         "models": {**{b: {"about": qwen4_family.BUILD_ABOUT[b], "ram_gb": int(-(-qwen4_fit.disk_gb(b, "Q4", False, False, False) // 1))} for b in qwen4_family.BUILDS},
-                   # Unsloth's GGUF quants (UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS): never recommended by the rule; the second file holds the PLE table
+                   # Unsloth's three GGUF quants and SC117's five abliterated ones: never recommended by the rule; the second file (or the engram file a swap chose) holds the n-gram table,
+                   # so a row is the experts shard plus the table that quant ships with
                    **{b: {"about": qwen4_family.BUILD_ABOUT[b], "ram_gb": int(-(-(qwen4_fit.gguf_trunk_bytes(b) + qwen4_fit.gguf_ple_bytes(b)) // 10 ** 9))} for b in qwen4_family.GGUF_BUILDS}},
     }
 }
+
+
+#: ukisai's Swift-Qwen4-35B-A3B (owner ruling 2026-12-12: offer the repo's builds): the GGUF quantizations of UkisAI's reasoning-efficient fine-tune of Qwen4-35B-A3B, on the SAME
+#: engine as QWEN4_FAMILIES (the shape q4_lite, component strata-q4-lite — nothing new engine-side).  Its own installer, install_swift_qwen4; files, sizes and the release switch are
+#: strata_control/swift_qwen4_family.py and swift_qwen4_fit.py.  No .strata builds: every size is a GGUF (the standard nine from ukisai/Swift-Qwen4-35B-A3B-GGUF, the three GSQ-RCO
+#: builds from ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF, the draft layer inside the file).
+SWIFT_FAMILIES = {
+    swift_qwen4_family.FAMILY: {
+        "title": swift_qwen4_family.TITLE, "by": swift_qwen4_family.BY, "tag": swift_qwen4_family.TAG, "name": swift_qwen4_family.FAMILY, "arch": swift_qwen4_family.ARCH,
+        "qwen4": True, "vision": swift_qwen4_family.DEFAULT_VISION,
+        "about": "ukisai's Swift fine-tune of Qwen4-35B-A3B (reasoning-efficient, ~half the thinking tokens): nine GGUF quants from 2 to 8 bits, three of them GSQ-RCO with the draft layer in the file",
+        "license": swift_qwen4_family.LICENSE_NOTE,
+        # never recommended by the rule (match the qwen4 family's GGUF builds); the row is the experts shard plus the table the quant ships with
+        "models": {b: {"about": swift_qwen4_family.BUILD_ABOUT[b], "ram_gb": int(-(-(swift_qwen4_fit.gguf_trunk_bytes(b) + swift_qwen4_fit.gguf_ple_bytes(b)) // 10 ** 9))}
+                   for b in swift_qwen4_family.GGUF_BUILDS},
+    }
+}
+
+
+def swift_folder(a) -> Path:
+    """Where the Swift-Qwen4-35B-A3B files live: --gguf-dir (the person's own folder or file), else <models>/swift-qwen4-35b-a3b."""
+    if getattr(a, "gguf_dir", None):
+        p = Path(a.gguf_dir)
+        return p.parent if p.is_file() else p
+    return Path(getattr(a, "models_dir", None) or (home() / "models")) / swift_qwen4_family.FAMILY
+
+
+def swift_offered(a=None) -> bool:
+    """Is Swift-Qwen4-35B-A3B in the menu: released (data/swift-qwen4-sources.json), a source set by hand (STRATA_SWIFT_QWEN4_SOURCE), STRATA_SWIFT_QWEN4_SHOW=1, or a model file
+    already in the folder."""
+    try:
+        return swift_qwen4_family.offered(swift_folder(a) if a is not None else None)
+    except Exception:                                  # noqa: BLE001 - the menu never fails on this
+        return False
 
 
 def qwen4_folder(a) -> Path:
@@ -12011,30 +12614,35 @@ def qwen4_drafter_deferred_line(gb: float) -> None:
     say(f"  Draft layer not downloaded; turn Drafting to MTP to download it ({gb:.1f} GB).")
 
 
-def qwen4_gguf_bytes(role: str, build: str | None = None) -> int:
-    """The size of one file of a GGUF build (default UD-Q4_K_XL): the pinned size when qwen4_family.gguf_files(build) has one, else the estimate of qwen4_fit (a file with no pin yet)."""
+def qwen4_gguf_bytes(role: str, build: str | None = None, ple: str | None = None) -> int:
+    """The size of one file of a GGUF build (default UD-Q4_K_XL) reading the PLE table `ple` (the quant's own when nothing is named): the pinned size when qwen4_family.gguf_files(build, ple) has one,
+    else the estimate of qwen4_fit (a file with no pin yet)."""
     if role == "mtp":                                       # the drafter is the runtime built at install (923 MiB; a GSQ-RCO build's: 576 MiB, qwen4_fit.gguf_mtp_bytes), not Unsloth's 1.95 GB sidecar file
         return int(qwen4_fit.gguf_mtp_bytes(build))
-    pinned = qwen4_family.gguf_files(build)[role][1]
+    pinned = qwen4_family.gguf_files(build, ple)[role][1]
     if pinned:
         return int(pinned)
-    return {"shard1": qwen4_fit.gguf_trunk_bytes(build), "shard2": qwen4_fit.gguf_ple_bytes(build), "mmproj": qwen4_fit.GGUF_MMPROJ_BYTES, "mtp": qwen4_fit.gguf_mtp_bytes(build)}[role]
+    return {"shard1": qwen4_fit.gguf_trunk_bytes(build), "shard2": qwen4_fit.gguf_ple_bytes(build, ple), "mmproj": qwen4_fit.GGUF_MMPROJ_BYTES, "mtp": qwen4_fit.gguf_mtp_bytes(build)}[role]
 
 
 def qwen4_gguf_download_gb(vision: bool = True, mtp: bool = True, loop: bool = False, build: str | None = None, ple: str | None = None) -> float:
+    n = qwen4_gguf_bytes("shard1", build, ple) + qwen4_gguf_bytes("shard2", build, ple) + qwen4_gguf_bytes("mmproj", build, ple) + (qwen4_fit.gguf_mtp_fetch_bytes(build) if mtp else 0) + (qwen4_fit.LOOP_BYTES if loop else 0)
     """The download of a GGUF build: shard 1, the PLE table (the build's own, or the one the person chose: `ple`), the picture reader, the drafter's tensors and Loop."""
-    n = qwen4_gguf_bytes("shard1", build) + qwen4_gguf_bytes(qwen4_family.gguf_ple_role(build, ple), build) + qwen4_gguf_bytes("mmproj", build) + (qwen4_fit.gguf_mtp_fetch_bytes(build) if mtp else 0) + (qwen4_fit.LOOP_BYTES if loop else 0)
+    n = qwen4_gguf_bytes("shard1", build, ple) + qwen4_gguf_bytes(qwen4_family.gguf_ple_role(build, ple), build, ple) + qwen4_gguf_bytes("mmproj", build, ple) + (qwen4_fit.gguf_mtp_fetch_bytes(build) if mtp else 0) + (qwen4_fit.LOOP_BYTES if loop else 0)
     return n / 1e9
 
 
 def qwen4_gguf_advise(vram_gib, ram_gib, *, unified: bool = False, ctx=None, vision: bool = True, mtp: bool = True, loop: bool = False, disk_free_gb=None, kv: str | None = None, build: str | None = None,
                       ple: str | None = None, mac: bool = False) -> dict:
     """Where a GGUF build (default UD-Q4_K_XL) lives on this PC, the same answer as qwen4_fit.advise gives for the other builds (the rule never recommends these builds): the trunk on the card, what does not fit
-    in RAM, the PLE table (shard 2) in RAM or in the one pool.  Estimates (qwen4_fit.GGUF_*) where a file has no pin."""
+    in RAM, the PLE table in RAM or in the one pool.  `ple` names the table (IQ4_NL / Q5_1 / Q8_0 / BF16); nothing named asks the fit rule, which takes the most precise table this PC's RAM keeps.
+    Estimates (qwen4_fit.GGUF_*) where a file has no pin."""
     F = qwen4_fit
     build = build if build in qwen4_family.GGUF_BUILDS else qwen4_family.GGUF_BUILD
+    ple = qwen4_family.gguf_ple_kind(build, ple) if ple else F.gguf_ple_for(vram_gib, ram_gib, unified=unified, ctx=ctx, mtp=mtp, loop=loop, kv=kv or qwen4_family.kv_default(build), build=build)
     choice = qwen4_family.gguf_ple_choice(build, ple)
-    need, ram_need, mode = F.gguf_plan(vram_gib, ram_gib, unified=unified, ctx=ctx, mtp=mtp, loop=loop, kv=kv or qwen4_family.kv_default(build), build=build)       # the one rule (qwen4_fit.gguf_plan)
+    rung = None if choice != "default" else ple                            # the word-table choice is planned by the recalculation below (and said when it streams); a rung word (the fork's engram rungs) is the plan's table
+    need, ram_need, mode = F.gguf_plan(vram_gib, ram_gib, unified=unified, ctx=ctx, mtp=mtp, loop=loop, kv=kv or qwen4_family.kv_default(build), build=build, ple=rung)       # the one rule (qwen4_fit.gguf_plan)
     ple_note = None
     if choice != "default" and not mac:         # the full-precision table: in memory when this PC holds it, else read from the drive (the engine's own residency rule) with ONE plain line, never refused (a Mac: always read from the SSD, the build's own plan)
         chosen = F.gguf_plan(vram_gib, ram_gib, unified=unified, ctx=ctx, mtp=mtp, loop=loop, kv=kv or qwen4_family.kv_default(build), build=build, ple=choice)
@@ -12044,21 +12652,21 @@ def qwen4_gguf_advise(vram_gib, ram_gib, *, unified: bool = False, ctx=None, vis
             ple_note = F.ple_stream_note(build, choice, vram_gib, ram_gib, unified=unified, mac=mac, ctx=ctx, kv=kv or qwen4_family.kv_default(build))
     warnings = []
     if mode == "drive":
-        warnings.append(f"{build} needs about {ram_need:.0f} GiB of memory in all (video memory and RAM together); this PC has less, so it may not load or may be very slow. A smaller build is better here.")
+        warnings.append(f"{build} with the {ple} table needs about {ram_need:.0f} GiB of memory in all (video memory and RAM together); this PC has less, so it may not load or may be very slow. A smaller build is better here.")
     elif not unified and vram_gib and vram_gib < F.gguf_vram_min_gib(build):
         slots = F.gguf_expert_slots(vram_gib)
         warnings.append(f"A card of {vram_gib:.0f} GB holds only part of {build}" + (f" (about {slots} of the {F.GGUF_EXPERT_SLOTS_TOTAL} expert slots)" if slots else "") + "; the rest of the model is read from RAM, which is slower.")
     if not unified and ram_gib is not None and float(ram_gib) < F.GGUF_RAM_NEED_GIB and mode != "drive":
-        warnings.append(f"{build} runs best with about {F.GGUF_RAM_NEED_GIB:.0f} GB of RAM (the experts that do not fit the card and the 10.7 GiB PLE table are held there); this PC has {float(ram_gib):.0f} GB, so it may be slow.")
+        warnings.append(f"{build} runs best with about {F.GGUF_RAM_NEED_GIB:.0f} GB of RAM (the experts that do not fit the card and the {F.gguf_ple_bytes(build, ple) / F.GIB:.1f} GiB {ple} table are held there); this PC has {float(ram_gib):.0f} GB, so it may be slow.")
     if ple_note:
         warnings.append(ple_note)
-    dl = qwen4_gguf_download_gb(vision, mtp, loop, build, ple=choice)
+    dl = qwen4_gguf_download_gb(vision, mtp, loop, build, ple)
     if disk_free_gb is not None and disk_free_gb < dl + F.DISK_MARGIN_GB:
         warnings.append(f"The download is {dl:.1f} GB and the disk has {disk_free_gb:.1f} GB free; free some space first.")
-    files = qwen4_family.gguf_files_of(vision, build=build)
+    files = qwen4_family.gguf_files_of(vision, build=build, ple=ple)
     if choice != "default":
         files[1] = qwen4_family.gguf_files(build)[qwen4_family.gguf_ple_role(build, choice)][0]
-    return {"build": build, "ple": None, "ple_choice": choice, "ple_note": ple_note, "mode": mode, "mode_words": F.MODE_WORDS[mode], "vram_need_gib": round(need, 2), "ram_need_gib": round(ram_need, 2),
+    return {"build": build, "ple": ple, "ple_choice": choice, "ple_note": ple_note, "mode": mode, "mode_words": F.MODE_WORDS[mode], "vram_need_gib": round(need, 2), "ram_need_gib": round(ram_need, 2),
             "download_gb": round(dl, 2), "files": files, "warnings": warnings, "recommended": F.recommend(vram_gib, ram_gib, unified=unified, ctx=ctx), "backend": None}
 
 
@@ -12067,19 +12675,18 @@ def qwen4_gguf_on_modelscope(build: str | None = None, role: str = "shard1") -> 
     return qwen4_family.gguf_source(build, role)[0] == qwen4_family.GGUF_REPO
 
 
-def qwen4_gguf_urls(role: str, build: str | None = None) -> list:
-    """Where one file of a GGUF build comes from: a source the person or the feed lists it under (qwen4_family.sources files map), then Unsloth's Hugging Face repo."""
-    name = qwen4_family.gguf_files(build)[role][0]
-    remote = qwen4_family.gguf_remote(build).get(role, name)
+def qwen4_gguf_urls(role: str, build: str | None = None, ple: str | None = None) -> list:
+    """Where one file of a GGUF build comes from: a source the person or the feed lists it under (qwen4_family.sources files map), then its Hugging Face repo - Unsloth's for its three quants and for every
+    swapped engram table, SC117's for the abliterated five, ISTA-DASLab's and DavidAU's for their GSQ-RCO quants (qwen4_family.gguf_url, each at its own pinned revision)."""
+    name = qwen4_family.gguf_files(build, ple)[role][0]
     out: list = []
     for src in qwen4_family.sources():
         listed = (src.get("files") or {}).get(name)
         if listed:
             out += [listed] if isinstance(listed, str) else list(listed)
-    repo, revision = qwen4_family.gguf_source(build, role)               # Unsloth's repo, except shard 1 of a GSQ-RCO build (ISTA-DASLab's repo, Hugging Face only)
-    if model_source() == "modelscope" and qwen4_gguf_on_modelscope(build, role):                 # --source modelscope: ModelScope's copy first (its files are the same bytes: size and SHA-256 are the pinned ones, checked after the download), Hugging Face after it
-        out.append(ms_url(repo, remote))
-    out.append(f"{hf_endpoint()}/{repo}/resolve/{revision or 'main'}/{remote}")      # (HF_ENDPOINT: a mirror chosen on purpose)
+    if model_source() == "modelscope" and qwen4_gguf_on_modelscope(build, role):     # --source modelscope: ModelScope's copy first (its files are the same bytes: size and SHA-256 are the pinned
+        out.append(qwen4_ms_url(role, build, ple))                                     # ones, checked after the download), Hugging Face after it.  ISTA-DASLab's files are Hugging Face only.
+    out.append(qwen4_family.gguf_url(role, build, ple))                                # (HF_ENDPOINT: a mirror chosen on purpose)
     return out
 
 
@@ -12103,19 +12710,21 @@ def qwen4_pick_source(hf_url: str, ms_url_: str, size: int | None) -> dict:
     return _SOURCE_PICK
 
 
-def qwen4_ms_url(role: str, build: str | None = None) -> str:
-    name = qwen4_family.gguf_files(build)[role][0]
-    return ms_url(qwen4_family.gguf_source(build, role)[0], qwen4_family.gguf_remote(build).get(role, name))
+def qwen4_ms_url(role: str, build: str | None = None, ple: str | None = None) -> str:
+    name = qwen4_family.gguf_files(build, ple)[role][0]
+    remote = qwen4_family.gguf_remote(build, ple).get(role, name)
+    repo = qwen4_family.GGUF_REPO if remote.startswith("engram/") else qwen4_family.gguf_repo(build)     # a swapped table lives in Unsloth's engram/ folder
+    return ms_url(repo, remote)
 
 
-def qwen4_auto_plan(urls: list, role: str, build: str | None, size: int | None) -> tuple[list, tuple, float | None]:
+def qwen4_auto_plan(urls: list, role: str, build: str | None, size: int | None, ple: str | None = None) -> tuple[list, tuple, float | None]:
     """(urls in the order to try, the addresses that hold the same bytes, the pace under which a download switches to the next one or None) for a
     Qwen4 GGUF file.  Only under Automatic with no HF_ENDPOINT mirror chosen on purpose (#495); any other setting is what qwen4_gguf_urls already says."""
     choice, _where = source_setting()
     hf = urls[-1]
     if choice != "auto" or (os.environ.get("HF_ENDPOINT") or "").strip() or not hf.startswith("https://huggingface.co/") or not qwen4_gguf_on_modelscope(build, role):
         return urls, (), None                                    # (a file that is not on ModelScope, ISTA-DASLab's, has no second source to measure)
-    ms = qwen4_ms_url(role, build)
+    ms = qwen4_ms_url(role, build, ple)
     pick = qwen4_pick_source(hf, ms, size)
     head = urls[:-1]
     if pick["choice"] == "modelscope":
@@ -12244,10 +12853,17 @@ def qwen4_gguf_own_file(role: str, folder: Path, build: str | None = None) -> Pa
                 # file 2 of 2 under ISTA's name, under the build's own id (an Unsloth-style folder: UkisAI-GSQ-RCO-IQ3_S's id is not its file name), and beside file 1 under that file's own name (UkisAI's
                 # files are Swift-Qwen4-35B-A3B-GSQ-RCO-*): then the n-gram tables; the Q8_0 table first, the one Strata pins and half the RAM of the BF16 one
                 beside = str(qwen4_family.gguf_files(build)["shard1"][0]).replace("-00001-of-00002.gguf", "-00002-of-00002.gguf")
-                names = list(dict.fromkeys([f"Qwen4-35B-A3B-GSQ-RCO-{core}-00002-of-00002.gguf", f"Qwen4-35B-A3B-{build}-00002-of-00002.gguf", beside,
-                                            "Qwen4-35B-A3B-ngram-Q8_0.gguf"] + [n for n, _b, _s in qwen4_family.gguf_ple_files_of(build)]))
+                names = [f"Qwen4-35B-A3B-GSQ-RCO-{core}-00002-of-00002.gguf", f"Qwen4-35B-A3B-{build}-00002-of-00002.gguf", beside]
+                if core.endswith("-tb"):                                # DavidAU's Turbo-Brilliance GSQ-RCO quants: their table file carries the TBrill stem
+                    names.insert(0, f"Qwen4-35B-A3B-GSQ-RCO-TBrill-2.0-200x-{core[:-len('-tb')]}-00002-of-00002.gguf")
+                names += ["Qwen4-35B-A3B-ngram-Q8_0.gguf"] + [n for n, _b, _s in qwen4_family.gguf_ple_files_of(build)]          # the Q8_0 table first: the one Strata pins, and half the RAM of the BF16 one
+                names = list(dict.fromkeys(names))
                 gsq = [p for n in names for d in (Path(folder), Path(folder) / "ngram") for p in [d / n] if p.is_file()]
                 return (gsq or found or [None])[0]
+            if not own_first and str(build or "").startswith("TBrill-"):   # DavidAU's NEO quants: their own table file under DavidAU's repo name (the TBrill stem) or under the folder's own name, the Unsloth convention (their Q5_0-sized table is a valid stand-in for the Q5_1 rung: same tensor, another precision)
+                tb_names = [f"Qwen4-35B-A3B-TBrill-2.0-200x-{build[len('TBrill-'):]}-00002-of-00002.gguf", f"Qwen4-35B-A3B-{build}-00002-of-00002.gguf"]
+                tb = [p for n in tb_names for d in (Path(folder), Path(folder) / "ngram") for p in [d / n] if p.is_file()]
+                return (tb or found or [None])[0]
             return (own_first or found or [None])[0]
         if role == "mmproj":
             found = sorted(p for p in Path(folder).glob("mmproj-*.gguf") if p.is_file())
@@ -12279,10 +12895,13 @@ def qwen4_prepared_folder(a, folder: Path, own: bool, data: Path, build: str | N
     return data / "models" / qwen4_family.FAMILY / "prepared" / qwen4_family._quant(build)
 
 
-def qwen4_gguf_fetch(a, role: str, folder: Path, own: bool, build: str | None = None, patch: bool = True) -> Path:
-    """One file of a GGUF build in `folder` (its folder-less name: the MTP file lives under MTP/ in the repo, beside the shards here; shard 2 and the picture reader are the same file for every quant, so a
-    second quant finds them already there).  A pinned size and hash are checked; a file with no pin yet is taken at any size, with one plain notice (nothing is verified by hash)."""
-    name, size, sha = qwen4_family.gguf_files(build)[role]
+def qwen4_gguf_fetch(a, role: str, folder: Path, own: bool, build: str | None = None, ple: str | None = None, patch: bool = True) -> Path:
+    """One file of a GGUF build in `folder` (its folder-less name: the MTP file lives under MTP/ in the repo, beside the shards here; the picture reader is the same file for every quant, and so is the IQ4_NL
+    table for every quant that bundles it, so a second quant finds them already there, and a person's own folder keeps shard 2 under its own quant's name (#7881)).  A chosen table that is NOT the quant's own
+    is the engram file, and the quant's own second file is then never fetched: shard 1 (the experts) and that table are the whole download.  `patch` brings a GSQ-RCO shard 1 that is already on disk up to
+    the repo's current draft layer by fetching only its last stretch (qwen4_gguf_upgrade_shard1).  A pinned size and hash are checked; a file with no pin yet is
+    taken at any size, with one plain notice (nothing is verified by hash)."""
+    name, size, sha = qwen4_family.gguf_files(build, ple)[role]
     earlier = qwen4_family.gguf_earlier_shas(build, role)
     base = name.rsplit("/", 1)[-1]
     also_note = f"  {base} is Unsloth's earlier 2026-12-04 revision (identical blk.0..39 trunk); it is used as it is" if earlier else None
@@ -12321,8 +12940,8 @@ def qwen4_gguf_fetch(a, role: str, folder: Path, own: bool, build: str | None = 
     else:
         if own:
             fail(f"{dst} is missing", f"put {base} in {folder}, or drop --gguf-dir to download it")
-        urls = qwen4_gguf_urls(role, build)
-        urls, mirrors, switch = qwen4_auto_plan(urls, role, build, size)
+        urls = qwen4_gguf_urls(role, build, ple)
+        urls, mirrors, switch = qwen4_auto_plan(urls, role, build, size, ple)
         if not mirrors and any("modelscope" in u for u in urls) and not earlier:
             mirrors = (urls[-1], next(u for u in urls if "modelscope" in u))          # an explicit ModelScope choice: a download that fell back to Hugging Face keeps what came
         elif not mirrors and source_setting()[0] == "huggingface":
@@ -13148,10 +13767,23 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     kv, _stepped = qwen4_fit.kv_step_down(model, ctx, vram_gib if not unified else None, ram_gib, kv=kv, chosen=bool(getattr(a, "kv", None)), unified=unified, mtp=mtp_mode != "off", loop=loop_on, ready=qwen4_family.kv_choices(qwen4_family.GGUF_BUILD, backend))
     if _stepped:
         say("  " + qwen4_fit.kv_step_note(model, kv_wanted, kv, ctx))
-    adv = qwen4_gguf_advise(vram_gib if not unified else None, ram_gib, unified=unified, ctx=ctx, vision=vision, mtp=mtp_mode != "off", loop=loop_on, kv=kv, build=model, ple=ple_choice,
+    if ple_asked and str(ple_asked).upper() not in qwen4_family.GGUF_PLE_KINDS and str(ple_asked).lower() not in qwen4_family.PLE_CHOICES:
+        warn(f"--ple {str(ple_asked).lower()} is not a table of {model}: it takes {', '.join(k.lower() for k in qwen4_family.GGUF_PLE_KINDS)}, and ships with "
+             f"{qwen4_family.gguf_bundled_ple(model).lower()} - using {qwen4_family.gguf_ple_kind(model, ple_asked).lower()}")
+    fit_ple = qwen4_fit.gguf_ple_for(vram_gib if not unified else None, ram_gib, unified=unified, ctx=ctx, mtp=mtp_mode != "off", loop=loop_on, kv=kv, build=model)
+    ple = ple_choice if ple_choice != "default" else (qwen4_family.gguf_ple_kind(model, ple_asked) if ple_asked else ask(
+        f"N-gram table (the model's memory of words: it lives in RAM, and a bigger one answers better). "
+        f"{model} ships with {qwen4_family.gguf_bundled_ple(model)}; this PC has room for {fit_ple}",
+        list(qwen4_family.GGUF_PLE_KINDS), fit_ple, bool(getattr(a, "yes", False))) if not CONTROL else fit_ple)
+    adv = qwen4_gguf_advise(vram_gib if not unified else None, ram_gib, unified=unified, ctx=ctx, vision=vision, mtp=mtp_mode != "off", loop=loop_on, kv=kv, build=model, ple=ple,
                             mac=str(backend or "").lower() == "metal")
     say()
     say(f"  {qwen4_family.gguf_about(model, backend)}.")
+    say(f"  Where this PC keeps it: {adv['mode_words']}")
+    say(f"    about {adv['vram_need_gib']:.1f} GiB of video memory for the trunk, {adv['ram_need_gib']:.1f} GiB of RAM (the {ple} n-gram table and what does not fit the card)")
+    if ple != qwen4_family.gguf_bundled_ple(model):
+        say(f"  N-gram table: {ple} from Unsloth's engram folder ({qwen4_fit.gb(qwen4_fit.gguf_ple_bytes(model, ple)):.1f} GB, "
+            f"{qwen4_fit.GGUF_PLE_RMSE[ple]:.4f} error against the lossless table). {model}'s own {qwen4_family.gguf_bundled_ple(model)} file is not downloaded: the experts shard and this table are the whole download.")
     if qwen4_family.gguf_ple_options(model):
         psize = qwen4_family.gguf_files(model)[ple_role][1]
         extra = qwen4_family.ple_download_extra_bytes(model, "bf16", qwen4_ple_have(a, model, folder, own))
@@ -13161,7 +13793,7 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         warn(w)
     left = 0.0
     roles = ["shard1", ple_role, "mmproj"]                                        # the drafter is built, not downloaded (qwen4_gguf_mtp_rt); the picture file comes with the model whatever the box says; the PLE table is the one chosen
-    files = qwen4_family.gguf_files(model)
+    files = qwen4_family.gguf_files(model, ple)
     main_here = True                                                                # the model's own two shards are already on the disk: a Load / Prepare of an existing model, not a fresh download
     for r in ("shard1", ple_role):
         p = folder / files[r][0].rsplit("/", 1)[-1]
@@ -13183,7 +13815,7 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
             p = qwen4_gguf_own_file(r, folder, model) or p        # the person's own folder: shard 2 under its quant's name (#7881)
         if not qwen4_gguf_have(a, p, files[r][1]):
             part = p.with_name(p.name + ".part")
-            left += (qwen4_gguf_bytes(r, model) - (part.stat().st_size if part.is_file() else 0)) / 1e9
+            left += (qwen4_gguf_bytes(r, model, ple) - (part.stat().st_size if part.is_file() else 0)) / 1e9
     data0, _ = data_folder_for(a)
     prep = qwen4_prepared_folder(a, folder, own, data0, model)       # the files the install makes: not in the person's own folder unless asked
     rt_home = folder if (folder / qwen4_family.gguf_mtp_rt_name(model) / "dense.bin").is_file() else prep
@@ -13226,14 +13858,14 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
 
     step(5, f"downloading {fam['title']} {model}")
     trunk_was = prep / qwen4_family.gguf_trunk_view(model)
-    shard1_was = folder / qwen4_family.gguf_files(model)["shard1"][0].rsplit("/", 1)[-1]
+    shard1_was = folder / qwen4_family.gguf_files(model, ple)["shard1"][0].rsplit("/", 1)[-1]
     split_was = qwen4_family.gguf_split_args(model)
     tied = shard1_was.is_file() and trunk_was.is_file() and prepared_files.source_state(trunk_was, shard1_was, split_was) == "same"      # the trunk view was cut from this file as it is now
-    shard1 = qwen4_gguf_fetch(a, "shard1", folder, own, model, patch=mtp_mode != "off" and sidecar_path is None)
+    shard1 = qwen4_gguf_fetch(a, "shard1", folder, own, model, ple, patch=mtp_mode != "off" and sidecar_path is None)
     if tied and shard1 == shard1_was and prepared_files.source_state(trunk_was, shard1, split_was) == "changed" and model in qwen4_family.GSQ_BUILDS and _shard_is_pinned(shard1, model):
         # only the draft layer (blk.40, which the trunk view leaves out) changed in a GSQ-RCO file that was brought to the new draft layer: the trunk view is still exactly what it was cut from
         prepared_files.stamp(trunk_was, "qwen4_split_gguf", version=prepared_files.version_of(trunk_was), source=prepared_files.source_identity(shard1, split_was))
-    shard2 = qwen4_gguf_fetch(a, ple_role, folder, own, model)          # the PLE table: the build's own (shard 2) or the one the person chose (fetched and checked before the run config points at it)
+    shard2 = qwen4_gguf_fetch(a, ple_role, folder, own, model, ple)          # the PLE table: the build's own (shard 2) or the one the person chose (fetched and checked before the run config points at it)
     if qwen4_family.gguf_ple_options(model):
         other_role = "shard2" if ple_role != "shard2" else qwen4_family.gguf_ple_role(model, "bf16")
         other = folder / files[other_role][0].rsplit("/", 1)[-1] if other_role in files else None
@@ -13242,7 +13874,7 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     mmproj = None
     try:                                                                  # always downloaded with the model (owner): the Read pictures box only decides USE
         with fail_carries_on():
-            mmproj = qwen4_gguf_fetch(a, "mmproj", folder, own, model)
+            mmproj = qwen4_gguf_fetch(a, "mmproj", folder, own, model, ple)
     except SystemExit:
         warn("the picture reader could not be fetched: pictures are off (run this again when it can, or put the file in " + str(folder) + ")")
     if not vision:
@@ -13366,13 +13998,308 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     return start(cfg_path, port)
 
 
+# ---- the Swift-Qwen4-35B-A3B install (owner ruling 2026-12-12): the same engine and the same preparation tools as the qwen4 family's GGUF builds, over
+# strata_control/swift_qwen4_family.py's rows.  The qwen4_gguf_* helpers above are hard-wired to qwen4_family (its GGUF_QUANTS, its GGUF_FILES, its mtp_patch upgrades, its
+# ModelScope copy of Unsloth's repo), so this family carries its own thin mirrors; the engine arguments, the K/V table, the tokenizer and the preparation tools are shared. ----
+
+def swift_gguf_bytes(role: str, build: str | None = None, ple: str | None = None) -> int:
+    """The size of one file of a Swift build (the pinned size; every row is pinned, so no estimate fallback)."""
+    return int(swift_qwen4_family.gguf_files(build, ple)[role][1])
+
+
+def swift_gguf_download_gb(build: str | None = None, ple: str | None = None, vision: bool = True, mtp: bool = True) -> float:
+    """The GB the install of a Swift build fetches (the drafter is never downloaded: the GSQ builds' is inside shard 1, the standard builds have none)."""
+    return swift_qwen4_fit.gguf_mtp_fetch_bytes(build) / 1e9 + (swift_gguf_bytes("shard1", build, ple) + swift_gguf_bytes("shard2", build, ple)
+                                                                + (swift_gguf_bytes("mmproj", build, ple) if vision else 0)) / 1e9
+
+
+def swift_gguf_advise(vram_gib, ram_gib, *, unified: bool = False, ctx=None, vision: bool = True, mtp: bool = True, kv: str | None = None, build: str | None = None,
+                      ple: str | None = None, disk_free_gb=None) -> dict:
+    """Where a Swift build lives on this PC (the same shapes as qwen4_gguf_advise, over swift_qwen4_fit's rule; the rule never recommends these builds)."""
+    build = build if build in swift_qwen4_family.GGUF_BUILDS else swift_qwen4_family.GGUF_DEFAULT
+    ple = swift_qwen4_family.gguf_ple_kind(build, ple) if ple else swift_qwen4_fit.ple_for(vram_gib, ram_gib, unified=unified, ctx=ctx, mtp=mtp, kv=kv or "int8", build=build)
+    need, ram_need, mode = swift_qwen4_fit.gguf_plan(vram_gib, ram_gib, unified=unified, ctx=ctx, mtp=mtp, kv=kv or "int8", build=build, ple=ple)
+    warnings = []
+    if mode == "drive":
+        warnings.append(f"{build} with the {ple} table needs about {ram_need:.0f} GiB of memory in all (video memory and RAM together); this PC has less, so it may not load or may be very slow. A smaller build is better here.")
+    elif not unified and vram_gib and vram_gib < swift_qwen4_fit.gguf_vram_min_gib(build):
+        warnings.append(f"A card of {vram_gib:.0f} GB holds only part of {build}; the rest of the model is read from RAM, which is slower.")
+    if not unified and ram_gib is not None and float(ram_gib) < swift_qwen4_fit.GGUF_RAM_NEED_GIB and mode != "drive":
+        warnings.append(f"{build} runs best with about {swift_qwen4_fit.GGUF_RAM_NEED_GIB:.0f} GB of RAM (the experts that do not fit the card and the {swift_qwen4_fit.gguf_ple_bytes(build, ple) / swift_qwen4_fit.GIB:.1f} GiB {ple} table are held there); this PC has {float(ram_gib):.0f} GB, so it may be slow.")
+    dl = swift_gguf_download_gb(build, ple, vision, mtp)
+    if disk_free_gb is not None and disk_free_gb < dl + swift_qwen4_fit.DISK_MARGIN_GB:
+        warnings.append(f"The download is {dl:.1f} GB and the disk has {disk_free_gb:.1f} GB free; free some space first.")
+    return {"build": build, "ple": ple, "mode": mode, "mode_words": swift_qwen4_fit.MODE_WORDS[mode], "vram_need_gib": round(need, 2), "ram_need_gib": round(ram_need, 2),
+            "download_gb": round(dl, 2), "files": swift_qwen4_family.gguf_files_of(vision, build=build, ple=ple), "warnings": warnings, "backend": None}
+
+
+def swift_gguf_fetch(a, folder: Path, own: bool, role: str, build: str | None = None, ple: str | None = None) -> Path:
+    """One file of a Swift build in `folder`, whole and checked: already there, or downloaded from the pinned Hugging Face repo at its pinned revision (a source the person lists it
+    under in data/swift-qwen4-sources.json comes first).  The size and SHA-256 are checked after the download (swift_qwen4_family's pins, read 2026-12-12 from the repos' tree APIs).
+    No ModelScope arm and no shard-1 upgrade path: these repos are Hugging Face only and every pinned file is the one the revision holds (no earlier revision to upgrade from)."""
+    name, size, sha = swift_qwen4_family.gguf_files(build, ple)[role]
+    base = name.rsplit("/", 1)[-1]
+    dst = folder / base
+    if qwen4_gguf_have(a, dst, size):
+        ok(f"{base} already downloaded")
+    else:
+        if own:
+            fail(f"{dst} is missing", f"put {base} in {folder}, or drop --gguf-dir to download it")
+        urls = [swift_qwen4_family.gguf_url(role, build, ple)]
+        for src in swift_qwen4_family.sources():                      # a source that lists the file by name first (the files map of swift-qwen4-sources.json)
+            listed = (src.get("files") or {}).get(base)
+            if listed:
+                urls = ([listed] if isinstance(listed, str) else list(listed)) + urls
+        say(f"  Download source: Hugging Face ({swift_qwen4_family.gguf_revision(build)[:8]}, the pinned revision)")
+        download(urls[0], dst, base, expect=(size, sha) if size and sha else None)
+    if size is not None and sha:
+        verify_sha256(dst, size, sha, own=own)
+    return dst
+
+
+def swift_gguf_prepare(folder: Path, shard1: Path, pack: Path, build: str | None = None) -> Path:
+    """Step 6 of a Swift build: the 40-block trunk view (tools/qwen4_split_gguf.py, the same tool as the qwen4 family's; its own name per build), then the pack (tools/iq_pack.py).
+    Each is skipped when it is already there and current.  Returns the trunk file."""
+    trunk = folder / swift_qwen4_family.gguf_trunk_view(build)
+    prepared_again(trunk, "qwen4_split_gguf")
+    split_args = swift_qwen4_family.gguf_split_args(build)
+    split = False
+    if not prepared_files.current(trunk, shard1, "qwen4_split_gguf", args=split_args):
+        say("  Preparing the trunk view of the model for the engine (a few minutes, one time) ...")
+        run([sys.executable, str(qwen4_gguf_tool(swift_qwen4_family.GGUF_SPLIT_TOOL, "prepares the " + (build or swift_qwen4_family.GGUF_DEFAULT) + " file for the engine", build)),
+             "--gguf", str(shard1), "--out", str(trunk), *split_args])
+        prepared_files.stamp(trunk, "qwen4_split_gguf", source=prepared_files.source_identity(shard1, split_args))
+        split = True
+    prepared_again(pack, "iq_pack")
+    pack_there = (pack / "native_experts.txt").exists() and (pack / "tokenizer" / "vocab.json").exists()
+    pack_from = prepared_files.source_state(pack, trunk) if pack_there else "unknown"
+    if not pack_there or split or pack_from == "changed":
+        run([sys.executable, str(ROOT / "tools" / "iq_pack.py"), "--gguf", str(trunk), "--out", str(pack), "--compat-bf16"])
+        prepared_files.stamp(pack, "iq_pack", source=prepared_files.source_identity(trunk))
+    elif pack_from == "unknown":
+        prepared_files.stamp(pack, "iq_pack", version=prepared_files.version_of(pack), source=prepared_files.source_identity(trunk))
+    return trunk
+
+
+def swift_gguf_file_mtp_rt(folder: Path, build: str, shard1: Path) -> Path | None:
+    """The drafter of a Swift GSQ-RCO build (ukisai's README: the MTP layer, 0.49 GB, is inside shard 1 and loads with spec decoding): tools/qwen4_mtp_rt.py packs it as it is
+    (`--experts native`, 576 MiB on the card) into <folder>/mtp-rt-blk40.  An existing runtime is reused.  Any step that fails or whose tool this Strata does not have gives one
+    warning and None: the drafter is optional and never stops the install.  The standard builds never come here (swift_qwen4_family.gguf_mtp_in_file is False for them: the repo's
+    README keeps the MTP head in the BF16 parent and publishes no MTP folder, so there is no drafter to build)."""
+    rt = folder / swift_qwen4_family.gguf_mtp_rt_name(build)
+    if (rt / "dense.bin").is_file():
+        return rt
+    tool = ROOT / swift_qwen4_family.GGUF_MTP_FILE_TOOL
+    if not tool.is_file():
+        warn(f"the tool that prepares the draft layer ({swift_qwen4_family.GGUF_MTP_FILE_TOOL}) is not in this Strata yet: MTP is off for this build")
+        return None
+    if not Path(shard1).is_file():
+        warn("the draft layer is read from the model file, which is not there: MTP is off for this build")
+        return None
+    try:
+        say("  making the draft layer's runtime from the model file (it is inside it, nothing to download) ...")
+        run([sys.executable, str(tool), "--gguf", str(shard1), "--out", str(rt), "--experts", "native"])
+    except (SystemExit, subprocess.SubprocessError, OSError) as e:
+        shutil.rmtree(rt, ignore_errors=True)
+        warn(f"the draft layer could not be prepared ({e}): MTP is off for this build")
+        return None
+    if not (rt / "dense.bin").is_file():
+        shutil.rmtree(rt, ignore_errors=True)
+        warn("the draft layer's runtime was not written: MTP is off for this build")
+        return None
+    prepared_files.stamp(rt, "qwen4_mtp_rt")
+    return rt
+
+
+def install_swift_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
+    """Steps 2-7 for ukisai's Swift-Qwen4-35B-A3B (SWIFT_FAMILIES): the build (never recommended by the rule; the default Q4_K_XL, any offered build can be chosen), the PLE table
+    (--ple), the context, the engine of the shape q4_lite (component strata-q4-lite, the qwen4 family's), the files (pinned sizes and SHA-256 from the two pinned Hugging Face
+    repos), the tokenizer, the config and the start script.  No Loop (a qwen4-family feature; the engine reads these builds without it) and no PLE swap download beyond the engram
+    rungs qwen4_family pins (the tables are byte-identical across the repos)."""
+    fam = SWIFT_FAMILIES[family]
+    say()
+    say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
+    ok(f"model: {fam['title']}")
+    say(f"  Its license: {fam['license']}")
+    qwen4_gguf_tool(swift_qwen4_family.GGUF_SPLIT_TOOL, "prepares the " + swift_qwen4_family.GGUF_DEFAULT + " file for the engine", swift_qwen4_family.GGUF_DEFAULT)
+    backend = qwen4_backend(a, hip)
+    qwen4_pick_engine(a, gpu, hip, backend)
+    vram_gib, ram_gib, unified = hy4_pc(gpu, ram)
+    vision = qwen4_vision_wanted(a)
+    mtp_mode = qwen4_mtp_mode(a)
+    effort = qwen4_effort(a)
+    ple_asked = qwen4_ple_choice(a)
+    offered = swift_qwen4_family.offered_builds(backend)                       # the GSQ-RCO builds only where the engine holds their types (cuda and hip, 0.1.76 and newer)
+    model = a.model
+    if model and model not in swift_qwen4_family.GGUF_BUILDS:
+        fail(f"{fam['title']} has no {a.model} model file", "choose: " + ", ".join(swift_qwen4_family.GGUF_BUILDS))
+    if model and model in swift_qwen4_family.GSQ_BUILDS and swift_qwen4_family.gsq_hidden(model, backend):
+        fail(swift_qwen4_family.gsq_hidden(model, backend), "choose another build")
+    if not model:
+        if a.yes:
+            model = swift_qwen4_family.default_build_for(backend)
+        else:
+            say()
+            say("  Builds (the PLE table and the picture reader come with every one):")
+            for i, g in enumerate(offered, 1):
+                say(f"  {i}) {g:14s} {swift_qwen4_family.BUILD_ABOUT[g]}; download about {swift_gguf_download_gb(build=g):.0f} GB"
+                    + ("   (default)" if g == swift_qwen4_family.GGUF_DEFAULT else ""))
+            model = offered[int(ask("Which build?", [str(i) for i in range(1, len(offered) + 1)], str(offered.index(swift_qwen4_family.GGUF_DEFAULT) + 1)
+                                    if swift_qwen4_family.GGUF_DEFAULT in offered else "1", a.yes)) - 1]
+    ok(f"size: {model}")
+    kv = qwen4_family.kv_word(getattr(a, "kv", None), model, backend)[0]        # the K/V formats are the qwen4 family's (the same engine); int8 by default
+    if mtp_mode == "auto" and not swift_qwen4_family.gguf_mtp_in_file(model):
+        mtp_mode = "off"                                                        # the standard builds carry no drafter (the repo keeps the MTP head in the BF16 parent)
+    ctx = a.context or qwen4_fit.DEFAULT_CONTEXT
+    if ctx > swift_qwen4_fit.max_context_for(model):
+        ctx = swift_qwen4_fit.max_context_for(model)
+        say(f"  {model} takes up to {ctx // 1024}K tokens of context; using {ctx // 1024}K.")
+    ok(f"context: {ctx} tokens")
+    tag = run_tag(a, family, fam, model)
+    folder = swift_folder(a)
+    own = bool(getattr(a, "gguf_dir", None))
+    if ple_asked and str(ple_asked).upper() not in swift_qwen4_family.GGUF_PLE_KINDS:
+        warn(f"--ple {str(ple_asked).lower()} is not a table of {model}: it takes {', '.join(k.lower() for k in swift_qwen4_family.GGUF_PLE_KINDS)}, and ships with "
+             f"{swift_qwen4_family.gguf_bundled_ple(model).lower()} - using {swift_qwen4_family.gguf_ple_kind(model, ple_asked).lower()}")
+    ple = swift_qwen4_family.gguf_ple_kind(model, ple_asked) if ple_asked else ask(
+        f"N-gram table (the model's memory of words: it lives in RAM, and a bigger one answers better). "
+        f"{model} ships with {swift_qwen4_family.gguf_bundled_ple(model)}.",
+        list(swift_qwen4_family.GGUF_PLE_KINDS), swift_qwen4_family.gguf_bundled_ple(model), bool(getattr(a, "yes", False))) if not CONTROL else swift_qwen4_family.gguf_ple_kind(model)
+    adv = swift_gguf_advise(vram_gib if not unified else None, ram_gib, unified=unified, ctx=ctx, vision=vision, mtp=mtp_mode != "off", kv=kv, build=model, ple=ple)
+    say()
+    say(f"  {swift_qwen4_family.gguf_about(model)}")
+    say(f"  Where this PC keeps it: {adv['mode_words']}")
+    say(f"    about {adv['vram_need_gib']:.1f} GiB of video memory for the trunk, {adv['ram_need_gib']:.1f} GiB of RAM (the {ple} n-gram table and what does not fit the card)")
+    for w in adv["warnings"]:
+        warn(w)
+    roles = ["shard1", "shard2", "mmproj"]                                      # the drafter is built from shard 1 when the build has one (never downloaded); the picture reader comes with the model
+    prep = folder                                                               # the prepared files (trunk view, pack) go beside the download: this family has no separate prepared folder
+    left = sum(swift_gguf_bytes(r, model, ple) for r in roles
+               if not qwen4_gguf_have(a, folder / swift_qwen4_family.gguf_files(model, ple)[r][0].rsplit("/", 1)[-1], swift_gguf_bytes(r, model, ple))) / 1e9
+    prep_need = 0.0 if (prep / swift_qwen4_family.gguf_trunk_view(model)).is_file() else float(swift_qwen4_family.GGUF_QUANTS[model]["extra_gb"])
+    if left + prep_need:
+        say(f"  The install also writes about {prep_need:.0f} GB of prepared files")
+        free = free_gb(folder) if folder.exists() or folder.parent.exists() else None
+        if free is not None and free < left + prep_need:
+            fail(f"not enough free disk space in {folder}: need ~{left + prep_need:.0f} GB, {free:.0f} GB free", "use --models-dir on a bigger drive")
+        elif free is not None and free < left + prep_need + 1:
+            warn(f"little free disk space in {folder}: {free:.1f} GB free for about {left + prep_need:.1f} GB. Setup goes on and should fit")
+    step(3, "Python packages")
+    pip_install(runtime_packages(), "numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil, textual (the screens)")
+    step(4, "the Qwen4-35B-A3B engine")
+    SHAPE_ENGINE.clear()
+    SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = qwen4_family.SHAPE, fam["title"]
+    llama, eng, meta, lib_dirs, gpu, _vision = engine_step(a, gpu, hip, amd, cuda_tk, "none")
+    if meta.get("component") != "missing":
+        ok(f"engine: {Path(eng) / qwen4_family.EXE}")
+    step(5, f"downloading {fam['title']} {model}")
+    files = {r: swift_gguf_fetch(a, folder, own, r, model, ple) for r in roles}
+    shard1, shard2 = files["shard1"], files["shard2"]
+    mmproj = files["mmproj"]
+    ok(f"model files: {shard1.name}, {shard2.name}")
+    step(6, "preparing the model for Strata")
+    data, _ = data_folder_for(a)
+    pack = data / "packs" / tag.lower()
+    trunk = swift_gguf_prepare(prep, shard1, pack, model)
+    ok(f"model prepared: {trunk}")
+    tokdir = pack / "tokenizer"
+    if not (tokdir / "vocab.json").is_file():
+        tokdir = qwen4_tokenizer_dir(trunk, tokdir, None, folder) or tokdir
+    ok(f"tokenizer: {tokdir}")
+    step(7, "writing the start script")
+    mtp_rt = swift_gguf_file_mtp_rt(prep, model, shard1) if mtp_mode != "off" and swift_qwen4_family.gguf_mtp_in_file(model) else None
+    if mtp_rt is not None:
+        ok(f"MTP: {'on' if mtp_mode == 'on' else 'auto (the engine decides at start whether it pays here)'} ({mtp_rt.name})")
+    else:
+        say("  MTP: off" + ("" if swift_qwen4_family.gguf_mtp_in_file(model) else " (the standard Swift GGUFs carry no draft layer: the repo keeps the MTP head in the BF16 parent)"))
+    ok("pictures: " + (f"on ({mmproj.name})" if vision else "off"))
+    profile = (folder if (folder / swift_qwen4_family.GGUF_PROFILE_FILE).is_file() else prep) / swift_qwen4_family.GGUF_PROFILE_FILE
+    if not profile.is_file():
+        qwen4_family.write_uniform_profile(profile)
+    reader = Path(eng) / VEXE
+    if vision and not reader.is_file():
+        warn(f"the picture reader program ({VEXE}) is not in the engine package yet: pictures are off for now")
+        vision = False
+    spec_k = qwen4_fit.mtp_spec_k((gpu or {}).get("name"))
+    args = qwen4_family.gguf_engine_args(trunk, shard2, pack=pack, profile=profile, mtp_rt=mtp_rt, vision=mmproj if vision else None, ctx=ctx, kv=kv,
+                                         vram_gb=None if unified else vram_gib, ram_gb=ram_gib, unified=unified, backend=backend)
+    cfg = {"exe": engine_exe(eng), "args": args, "cwd": str(ROOT), "tokenizer": str(tokdir), "model_name": swift_qwen4_family.model_key(model), "arch": fam["arch"],
+           "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "off",
+           **qwen4_family.effort_keys(effort)}
+    if backend != "cuda":
+        cfg["backend"] = backend
+    run_env = swift_qwen4_family.gguf_run_env(model)
+    if run_env:
+        cfg["env"] = {**(cfg.get("env") or {}), **run_env}
+    if own:
+        cfg["own_gguf_dir"] = str(folder)
+    if vision:
+        cfg["vision"] = {"exe": str(reader), "mmproj": str(mmproj), "model": str(trunk), "gpu": False, "max_tokens": vision_tokens(getattr(a, "vision_tokens", None), "cpu", None),
+                         "threads": vision_threads()}
+    if mtp_rt is not None:
+        cfg[qwen4_family.MTP_CONFIG_KEY] = str(mtp_rt)
+        cfg[qwen4_family.MTP_MODE_KEY] = "on" if mtp_mode == "on" else "auto"
+        cfg[qwen4_family.MTP_SPEC_CONFIG_KEY] = spec_k
+    if isinstance(getattr(a, "_roles", None), dict):
+        from strata_control import gpu_roles as GR
+        rcards = getattr(a, "_roles_cards", None) or [gpu]
+        cfg.update(GR.mirror(GR.parse_saved(a._roles) or a._roles, rcards))
+        cfg["gpus_asked"] = True
+    elif gpu.get("count", 1) > 1 or a.gpu is not None:
+        cfg["gpu"] = gpu["index"]
+        cfg["gpus_asked"] = True
+    if a.host:
+        cfg["host"] = a.host
+    if a.api_key:
+        cfg["api_key"] = a.api_key
+    if a.browser is not None:
+        cfg["open_browser"] = a.browser
+    cfg_path = home() / f"strata-{tag.lower()}.json"
+    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a), after_carry=qwen4_off_cleaner(a, False))
+    script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
+    ok(f"start script: {script.name}")
+    say()
+    say("All set.")
+    say(f"  API (OpenAI):     http://127.0.0.1:{port}/v1   (any API key; model name: {swift_qwen4_family.FAMILY})")
+    say(f"  API (Anthropic):  http://127.0.0.1:{port}/v1/messages")
+    say(f"  Thinking:         {cfg.get('thinking', effort)} by default (a request can ask the other way); change it with --effort off|low|high|xhigh")
+    say(f"  Next time:        just run {'START-HERE.bat' if WIN else './setup.sh'} (or {script.name}) - it starts right away")
+    if a.no_start:
+        return 0
+    return start(cfg_path, port)
+
+
+def mac_swift_setup(a) -> int:
+    """Swift-Qwen4-35B-A3B on a Mac: the same Mac check as mac_qwen4_setup (unified memory, no compiler needed), then the same installer (the standard builds run on `strata`
+    through the Metal engine; the GSQ-RCO builds are hidden there by swift_qwen4_family.gsq_hidden)."""
+    from strata_control import mac_fit as MF
+    say("Strata - Swift-Qwen4-35B-A3B on a Mac (Apple Silicon)")
+    step(1, "checking your Mac")
+    info = MF.mac_info()
+    ram = float(info["ram_gb"] or ram_gb())
+    ok(f"{info['chip']}, {ram:.0f} GB unified memory, macOS {info['macos'] or '?'}")
+    problems = MF.mac_problems(info, need_compiler=False)
+    for p in problems:
+        warn(p)
+    data, _ = data_folder_for(a)
+    if a.models_dir is None:
+        a.models_dir = str(data / "models")
+    free = free_gb(data if data.exists() else home())
+    ok(f"free disk: {free:.0f} GB at {data}")
+    if a.check:
+        return 1 if problems else 0
+    if problems:
+        fail(problems[0])
+    gpu = {"index": 0, "name": info["chip"], "vendor": "apple", "vram_gb": 0.0, "unified_gb": ram, "uma": True, "count": 1}
+    return install_swift_qwen4(a, a.family or swift_qwen4_family.FAMILY, gpu, False, False, None, False, a.port or 8080, ram, None)
+
+
 def qwen4_effort(a) -> str:
-    """The thinking effort of the start: `--effort off|low|high|xhigh`, else `--thinking on|off` as its alias (on = high), else the family default (off)."""
     return qwen4_family.effort_of(getattr(a, "effort", None)) or qwen4_family.effort_of(getattr(a, "thinking", None)) or qwen4_family.DEFAULT_EFFORT
 
 
 def qwen4_loop_wanted(a, build=None, backend=None) -> bool:
-    """Loop (2 steps: the model runs each word twice): `--loop on|off`, off unless asked (qwen4_family.DEFAULT_LOOP).  Its file is fetched only when it is on, and it counts only where the engine
+    """Loop (3 steps: the model runs each word three times): `--loop on|off`, off unless asked (qwen4_family.DEFAULT_LOOP).  Its file is fetched only when it is on, and it counts only where the engine
     supports it for this build and backend (qwen4_family.LOOP_READY)."""
     word = getattr(a, "loop", None)
     if word == "on" and not qwen4_family.loop_ready(build, backend):
@@ -13402,9 +14329,12 @@ def qwen4_gguf_ple_pick(a, model: str, earlier=()) -> tuple[str, bool]:
 
 
 def qwen4_ple_choice(a) -> str | None:
-    """`--ple q4|q8` as the family's word ("Q4" / "Q8"), or None (nothing said: the fit rule decides)."""
+    """`--ple` as the family's word, or None (nothing said: the fit rule decides).  Two vocabularies, one flag: the `.strata` tiers take Q4 / Q8_0, the GGUF builds take the engram rungs
+    IQ4_NL / Q5_1 / Q8_0 / BF16 (qwen4_family.GGUF_PLE).  A word the build does not have warns and falls back to that build's own default."""
     word = str(getattr(a, "ple", None) or "").upper()
-    return word if word in qwen4_family.PLE_KINDS else None
+    if word in qwen4_family.PLE_KINDS or word in qwen4_family.GGUF_PLE_KINDS:
+        return word
+    return None
 
 
 def qwen4_backend(a, hip) -> str:
@@ -13720,7 +14650,7 @@ def install_qwen4_metal(a, family, fam, gpu, port, adopted, *, model, ctx, tag, 
     """Steps 2-7 for a .strata tier (Compact / Balanced / Ultra) on a Mac (Metal): the files from the configured source or the folder, the tier's dense half converted to a qwen4exp GGUF beside the
     .strata (strata_control/qwen4_family.py METAL_*, Q4-METAL's chain), and the run config for the Metal engine `strata` of the component strata-q4-lite (the .strata experts are read in place, so the file
     stays where it is).  The draft layer (MTP) is on by default (`--spec 2 --mtp <rt>`); pictures are on by default too (Vision.strata converted to the mmproj, the "vision" section of the config);
-    Loop (2 steps) is off unless asked (`--loop on`): its file is then fetched and the flags written (the Metal `strata` takes them; the draft layer stays on with it)."""
+    Loop (3 steps) is off unless asked (`--loop on`): its file is then fetched and the flags written (the Metal `strata` takes them; the draft layer stays on with it)."""
     adv = qwen4_fit.advise(None, ram_gib, unified=True, ctx=ctx, build=model, ple=ple_asked, vision=False, mtp=mtp_mode != "off", loop=loop_on, backend="metal", kv=kv)
     ple = ple_asked or adv["ple"]
     say()
@@ -15888,7 +16818,32 @@ def fetch_gguf_shards(a, family: str, fam: dict, model: str, shards: list, model
                  "pinned checkpoint's own hashes")
         elif hf_endpoint() != HF_DEFAULT:
             say(f"  Downloading from {hf_endpoint()} (HF_ENDPOINT)")
+    _eng = engram_kind_of(a)
+    _replace_last = bool(_eng) and family in ENGRAM_REPLACE_FAMILIES and len(shards) >= 2
     for s in shards:
+        if _replace_last and s is shards[-1]:
+            # the chosen engram table REPLACES the stock engram shard (GSQ shard 2 / UD last shard,
+            # both measured layouts): download it under this shard's own name, never fetch the stock
+            # one. A stock shard already on disk under a done mark is not overwritten silently - it
+            # is set aside (.stock) so the person's file survives, and removed only by them.
+            _remote, _size, _sha = FLASH_ENGRAMS[_eng]
+            if s.is_file() and _sha_ok(s, _size, _sha):
+                ok(f"{s.name} already holds the chosen {_eng} n-gram table")
+                continue
+            if s.exists():
+                _set_aside = s.with_name(s.name + ".stock")
+                if not _set_aside.exists():
+                    os.replace(s, _set_aside)
+                    ok(f"{s.name} set aside as {s.name}.stock (the stock table; delete it when sure)")
+                else:
+                    s.unlink()
+                _done_mark = s.with_name(s.name + ".done")
+                if _done_mark.exists():
+                    _done_mark.unlink()
+            say(f"  n-gram table: downloading the chosen {_eng} table as {s.name} (the stock shard is skipped)")
+            download(f"https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/{_remote}", s,
+                     what=f"{_eng} n-gram table", expect=(_size, _sha))
+            continue
         if s.exists() and done(s):
             ok(f"{s.name} already downloaded")
             continue
@@ -15903,6 +16858,11 @@ def fetch_gguf_shards(a, family: str, fam: dict, model: str, shards: list, model
             except OSError:
                 pass
         download(model_hf(fam, model) + s.name, s)
+    if _eng and family == "heretic":
+        # Swift/Heretic shape (owner law): EVERY model shard stays (the engine reads the table
+        # from its own shard as fallback), and the chosen table rides separately via --ple-gguf
+        # in the run config - the dev box's own arm runs exactly this way.
+        fetch_flash_engram(models_dir, _eng)
 
 
 def main() -> int:
@@ -15926,32 +16886,34 @@ def main() -> int:
     _hy4_ask = _peek("--family") in HY4_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in HY4_FAMILIES["hy4-flash"]["models"])
     _ink_ask = _peek("--family") in INKLING_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in sizes_of_family(INKLING_FAMILIES["inkling-2-mini"]))
     _ling_ask = _peek("--family") in LING32_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in sizes_of_family(LING32_FAMILIES[ling32_family.FAMILY]))
-    _q4_ask = _peek("--family") in QWEN4_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in qwen4_family.BUILDS)      # (UD-Q4_K_XL alone is Unsloth's Flash-Next size: the fourth Qwen4 build needs --family)
+    _q4_ask = _peek("--family") in QWEN4_FAMILIES or _peek("--family") in SWIFT_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in qwen4_family.BUILDS)      # (UD-Q4_K_XL alone is Unsloth's Flash-Next size: the fourth Qwen4 build needs --family)
     _ink_ask = _ink_ask or _q4_ask                    # Qwen4-35B-A3B goes on below like Inkling-2-Mini (its own Mac path, mac_qwen4_setup)
     if sys.platform == "darwin" and _peek("--family") in NEMOCHONK_FAMILIES:
         fail("Mistral 5 NemoChonk runs on NVIDIA CUDA only (macOS is not supported)")
     if sys.platform == "darwin" and not CONTROL and not _hy4_ask and not _ink_ask and not _ling_ask:       # a Mac: metal/setup_mac.py (the Metal engine); the app (Control mode), Hy4-Flash and Inkling-2-Mini go on below.
         return mac_setup(sys.argv[1:])                 # (after the retired names above, so a Mac gets the same sentence and exit 2, M1 11-16)
-    if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **NEMOCHONK_FAMILIES}) \
+    if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **NEMOCHONK_FAMILIES, **SWIFT_FAMILIES}) \
             or (_peek("--model") and not _peek("--family") and model_alias(_peek("--model")) not in MODELS
-                and not any(model_alias(_peek("--model")) in sizes_of_family(f) for f in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **NEMOCHONK_FAMILIES}.values())):
+                and not any(model_alias(_peek("--model")) in sizes_of_family(f) for f in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **NEMOCHONK_FAMILIES, **SWIFT_FAMILIES}.values())):
         feed_models_setup(_peek("--feed"))             # a name the built-in tables do not know may be a model of the signed feed
         if _peek("--family") in FEED_UNAVAILABLE:
             fail(f"{FEED_UNAVAILABLE[_peek('--family')]['title']} is {FEED_UNAVAILABLE[_peek('--family')]['reason']}")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES) + list(LING32_FAMILIES) + list(QWEN4_FAMILIES) + list(NEMOCHONK_FAMILIES),
+    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES) + list(LING32_FAMILIES) + list(QWEN4_FAMILIES) + list(NEMOCHONK_FAMILIES) + list(SWIFT_FAMILIES),
                     help="qwen = Qwen3.8-Flash-Next, swift = Swift 1.5, qwen36 = Qwen3.6-35B-A3B (pictures with --vision, "
                          "several requests at once with --parallel; docs/QWEN36.md), ornith = Ornith-1.5-35B-A3B (the same engine path; Q4_K_M / Q5_K_M / Q6_K / Q8_0), hy4-flash = Tencent Hy4-Flash (SQ-64 / SQ-96 / SQ-128), "
                          "inkling-2-mini = Thinking Machines Inkling-2-Mini (SQ-20 / SQ-15 / SQ-10 / GSQ-RCO-IQ3_S / UD-Q4_K_XL), "
                          "ling-3.2-air = inclusionAI Ling-3.2-Air (SQ-96; --tier, --thinking), "
                          "qwen4-35b-a3b = Qwen Qwen4-35B-A3B (Compact / Balanced / Ultra; --ple, --thinking), "
-                         "nemochonk = Mistral 5 NemoChonk-Nano-95B (NVIDIA CUDA only)")
+                         "nemochonk = Mistral 5 NemoChonk-Nano-95B (NVIDIA CUDA only), "
+                         "swift-qwen4-35b-a3b = ukisai's Swift-Qwen4-35B-A3B GGUFs (Q4_K_XL and the other quants; --ple, --effort)")
     ap.add_argument("--model", type=model_alias, choices=list(dict.fromkeys([*MODELS, *(m for f in PREVIEW_FAMILIES.values()
                                                                        for m in f["models"]), *(m for f in HY4_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in INKLING_FAMILIES.values() for m in sizes_of_family(f)),
                                                                        *(m for f in LING32_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in QWEN4_FAMILIES.values() for m in f["models"]),
-                                                                       *(m for f in NEMOCHONK_FAMILIES.values() for m in f["models"])])))
+                                                                        *(m for f in NEMOCHONK_FAMILIES.values() for m in f["models"]),
+                                                                        *(m for f in SWIFT_FAMILIES.values() for m in f["models"])])))
     ap.add_argument("--context", type=int)
     ap.add_argument("--rope-scaling", choices=["none", "linear", "yarn"],
                     help="the RoPE extension for a context past the model's trained 262144: linear (position "
@@ -16107,12 +17069,28 @@ def main() -> int:
     ap.add_argument("--thinking", choices=list(ling32_family.THINKING), metavar="on|off",
                     help="Ling-3.2-Air and Qwen4-35B-A3B only: whether it thinks before it answers (default: off; a request can ask the other way). For Qwen4-35B-A3B on = --effort high, off = --effort off")
     ap.add_argument("--loop", choices=("on", "off"), metavar="on|off",
-                    help="Qwen4-35B-A3B only: Loop (2 steps). " + qwen4_family.LOOP_WORDS.replace("%", "%%"))
+                    help="Qwen4-35B-A3B only: Loop (3 steps). " + qwen4_family.LOOP_WORDS.replace("%", "%%"))
     ap.add_argument("--effort", choices=list(qwen4_family.EFFORTS), metavar="off|low|high|xhigh",
                     help="Qwen4-35B-A3B only: how much it thinks before it answers (default: " + qwen4_family.DEFAULT_EFFORT + ", the model's own; a request can ask the other way)")
-    ap.add_argument("--ple", type=str.lower, choices=[k.lower() for k in qwen4_family.PLE_KINDS] + list(qwen4_family.PLE_CHOICES), metavar="q4|q8|default|bf16",
-                    help="Qwen4-35B-A3B only: the PLE (word) table to download and use. Compact / Balanced / Ultra: q4 (default), or q8 (Q8_0, 21.8 GB) when the RAM holds it. "
-                         "The kquants builds and GSQ-RCO-IQ3_S: default (their own Q8_0 table, 21.8 GB) or bf16 (full precision, 41.0 GB more download); the choice is kept for later runs")
+    ap.add_argument("--memory", choices=("on", "off"), default="on",
+                    help="the built-in memory system (Mnemosyne store + embeddinggemma embedder + arc-decide "
+                         "decision model): on by default; off installs the model WITHOUT it (no memory, "
+                         "embedder or decision blocks in the config, nothing fetched for them) - e.g. a "
+                         "DavidAU picker-only setup")
+    ap.add_argument("--engram", type=str.lower, choices=("stock", "iq4_nl", "q5_1", "q8_0", "bf16"),
+                    metavar="stock|iq4_nl|q5_1|q8_0|bf16",
+                    help="Qwen3.8-Flash-Next only: which n-gram (word) table to install from Unsloth's engram "
+                         "folder instead of the model's stock shard. On the GSQ/UD layouts the chosen table "
+                         "REPLACES the stock engram shard (downloaded under that shard's own name; the stock "
+                         "shard is never fetched). On Swift/Heretic every model shard stays and the chosen "
+                         "table rides separately via --ple-gguf. Default: stock")
+    ap.add_argument("--ple-q8", action="store_true",
+                    help="alias for --engram q8_0 (the older swap spelling)")
+    ap.add_argument("--ple", type=str.lower, choices=[k.lower() for k in (*qwen4_family.PLE_KINDS, *qwen4_family.GGUF_PLE_KINDS, *qwen4_family.PLE_CHOICES)], metavar="q4|q8|iq4_nl|q5_1|q8_0|default|bf16",
+                    help="Qwen4-35B-A3B only: the n-gram (word) table to download and use. The .strata builds (Compact, Balanced, Ultra) take q4 (11.5 GB, the default) or q8 (Q8_0, 21.8 GB) when the RAM holds it; "
+                         "the GGUF quants take a table from Unsloth's engram folder - iq4_nl (11.5 GB, what UD-Q4_K_XL ships with), q5_1 (15.4 GB), q8_0 (21.8 GB) or bf16 (41.0 GB, lossless) - and a table "
+                         "that is not the quant's own is the only table downloaded, beside the experts shard. The kquants builds and GSQ-RCO-IQ3_S: default (their own Q8_0 table, 21.8 GB) or bf16 "
+                         "(full precision, 41.0 GB more download); the choice is kept for later runs")
     ap.add_argument("--vram-reserve-mib", type=int, metavar="N",
                     help="VRAM in MiB the engine leaves free for other programs (a game, another model; the engine's "
                          "default: 700); the expert cache takes that much less")
@@ -16181,8 +17159,8 @@ def main() -> int:
     if getattr(a, "dsv41_package", None):              # DeepSeek's engine package: no longer offered (strata_control/retired.py)
         say("  " + retired.NOT_OFFERED)
         return 2
-    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in QWEN4_FAMILIES and a.family not in NEMOCHONK_FAMILIES:
-        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **NEMOCHONK_FAMILIES}.items()
+    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in QWEN4_FAMILIES and a.family not in NEMOCHONK_FAMILIES and a.family not in SWIFT_FAMILIES:
+        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **NEMOCHONK_FAMILIES, **SWIFT_FAMILIES}.items()
                                                               if a.model in sizes_of_family(d)))
     if a.set_source:                                   # the Download source setting: kept beside settings.json (source_home(), tools/download_source.py); nothing is downloaded
         path = download_source.save(source_home(), a.set_source)
@@ -16209,6 +17187,8 @@ def main() -> int:
             return mac_ling32_setup(a)
         if a.family in QWEN4_FAMILIES or (not a.family and a.model in qwen4_family.BUILDS):
             return mac_qwen4_setup(a)
+        if a.family in SWIFT_FAMILIES:
+            return mac_swift_setup(a)
         if CONTROL:           # the app on a Mac: model files only; the Metal engine is a component
             return mac_control_setup(a)
     if a.family in LING32_FAMILIES and a.backend in (None, "sycl"):       # Ling on an Intel Arc card: asked for (--backend sycl), or the only usable card of this PC
@@ -16222,6 +17202,8 @@ def main() -> int:
             return intel_control_setup(a)
     if a.backend == "sycl" and a.family in NEMOCHONK_FAMILIES:
         fail("Mistral 5 NemoChonk runs on NVIDIA CUDA only (Intel SYCL is not supported)")
+    if a.family in SWIFT_FAMILIES and a.backend == "sycl":
+        fail("Swift-Qwen4-35B-A3B is not offered on Intel Arc cards in this release", "choose another model, or use a PC with an NVIDIA or AMD card (or a Mac)")
     if a.backend == "sycl":                            # Intel Arc: the app / Terminal's installer mode prepares the files and writes the config; a checkout builds from source
         if CONTROL:
             return intel_control_setup(a)
@@ -16260,7 +17242,7 @@ def main() -> int:
             a.gpus = ",".join(str(i) for i in order)
         else:
             a.gpu = order[0]
-    _fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **NEMOCHONK_FAMILIES}
+    _fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **NEMOCHONK_FAMILIES, **SWIFT_FAMILIES}
     say("Strata - " + (_fams[a.family]["title"] if a.family in _fams else "Qwen3.8-Flash-Next")
         + " on a normal PC (a GPU + system RAM + CPU)")
     have = installed_configs()
@@ -16380,7 +17362,7 @@ def main() -> int:
     amd_ok = [g for g in amd if amd_problem(g) is None]
     # older NVIDIA GPUs (Pascal / Volta): the experimental CUDA 12 engine, when chosen (docs/OLDER_GPUS.md)
     is_ling = a.family in LING32_FAMILIES
-    is_qwen4 = a.family in QWEN4_FAMILIES
+    is_qwen4 = a.family in QWEN4_FAMILIES or a.family in SWIFT_FAMILIES          # the Swift fine-tune runs on the same engine: the same older-card opt-in
     OLD_GPUS = OLD_GPUS or old_gpus_opt_in(found, named_gpus(a.gpu, a.gpus), a.cuda,
                                            other=bool(amd_ok) or a.backend == "hip", ling=is_ling, qwen4=is_qwen4)
     if OLD_GPUS == LING_OLD_GPUS and a.backend != "hip":
@@ -16494,7 +17476,7 @@ def main() -> int:
             ok("GPUs: " + " + ".join(gpu_name(x) for x in chosen) + " together (the model's layers are split across them)")
         ok(f"GPU: {gpu['name']}, " + (f"unified memory ({gpu['vram_gb']:.0f} GB usable by the GPU)" if gpu.get("uma") else f"{gpu['vram_gb']:.1f} GB VRAM")
            + f", compute capability {cc(gpu)}, driver {gpu['driver']}")
-        cuda_tk, why = cuda_choice(gpu["archs"], a.cuda, driver_major(gpu), ling=a.family in LING32_FAMILIES, qwen4=a.family in QWEN4_FAMILIES)   # one engine per model: its oldest card decides
+        cuda_tk, why = cuda_choice(gpu["archs"], a.cuda, driver_major(gpu), ling=a.family in LING32_FAMILIES, qwen4=a.family in QWEN4_FAMILIES or a.family in SWIFT_FAMILIES)   # one engine per model: its oldest card decides
         if why:
             (warn if cuda_tk == 13 or str(a.cuda) == "12" else ok)(f"CUDA {cuda_tk}: {why}")
         min_driver = CUDA12_COMPAT_DRIVER if cuda_tk == 12 else MIN_DRIVER
@@ -16610,9 +17592,10 @@ def main() -> int:
                 *(f for f in INKLING_FAMILIES if inkling_offered(a)),
                 *(f for f in LING32_FAMILIES if ling32_offered(a)),
                 *(f for f in QWEN4_FAMILIES if qwen4_offered(a)),
-                *(f for f in NEMOCHONK_FAMILIES if nemochonk_offered(a, hip=hip, gpu=gpu))]
+                *(f for f in NEMOCHONK_FAMILIES if nemochonk_offered(a, hip=hip, gpu=gpu)),
+                *(f for f in SWIFT_FAMILIES if swift_offered(a))]
         for j, f in enumerate(rest, len(fams) + 1):    # families with an engine path of their own
-            d = {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **NEMOCHONK_FAMILIES}[f]
+            d = {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **NEMOCHONK_FAMILIES, **SWIFT_FAMILIES}[f]
             say(f"  {j}) {cyan}{d['title']:20s}{reset} {d['by']} - {d['about']}   [new]" + (f"   ({FEED_UNAVAILABLE[f]['reason']})" if f in FEED_UNAVAILABLE else ""))
         for u in FEED_UNAVAILABLE.values():            # a feed model this engine does not run: said, never offered (unless the owner's rule allows it, above)
             if not u.get("allowed"):
@@ -16634,6 +17617,8 @@ def main() -> int:
         return install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in NEMOCHONK_FAMILIES:
         return install_nemochonk(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
+    if family in SWIFT_FAMILIES:                       # Swift-Qwen4-35B-A3B: the same engine, the GGUF builds only, its own steps 2-7
+        return install_swift_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     fam = FAMILIES[family]
     SHAPE_ENGINE.clear()
     if fam.get("shape"):                               # a feed model of its own shape: its own engine component (strata_control/shape_engine.py)
@@ -17107,9 +18092,16 @@ def main() -> int:
         ple = next((s for s in shards if any(t.name == "per_layer_token_embd.weight" for t in GGUFFile(s).tensors)), None)
         if ple is None:
             fail("the model has no per_layer_token_embd tensor (is this a Qwen3.8-Flash-Next GGUF?)")
-        # (a 4-shard file: the engine finds the PLE table's shard itself from shard 1, the measured setup)
-        model_args = ["--pack", str(pack), "--native", str(shards[0]),
-                      *(["--ple-gguf", str(ple)] if len(shards) <= 2 else [])]
+        # (a 4-shard file: the engine finds the PLE table's shard itself from shard 1, the measured setup;
+        # Swift/Heretic with a chosen engram: the chosen table rides separately via --ple-gguf and
+        # every model shard stays - the dev box's own arm runs exactly this way, owner law 2026-12-18)
+        _eng_w = engram_kind_of(a)
+        if _eng_w and family == "heretic":
+            ple = models_dir / flash_engram_local(_eng_w)
+            model_args = ["--pack", str(pack), "--native", str(shards[0]), "--ple-gguf", str(ple)]
+        else:
+            model_args = ["--pack", str(pack), "--native", str(shards[0]),
+                          *(["--ple-gguf", str(ple)] if len(shards) <= 2 else [])]
     from strata_control import setup_config            # the seam: the lines that built the run config live in strata_control/setup_config.py
     _built = setup_config.config_for(setup_config.SetupInputs(
         a=a, adopted=adopted, chosen=chosen, cuda_tk=cuda_tk, draft_vocab=draft_vocab, eng=eng, engine_ver=engine_ver, esp=esp, fam=fam, family=family, gpu=gpu, hip=hip, in_budget=in_budget, lib_dirs=lib_dirs, low_ram=low_ram, meta=meta, mmproj=mmproj, model=model, model_args=model_args, models_dir=models_dir, multi=multi, pack=pack, ple=ple, port=port, q4_split=q4_split, ram=ram, reader=reader, ready=ready, rope_scale=rope_scale, rt=rt, scaling=scaling, shards=shards, tag=tag, vision=vision, ctx=ctx, kv=kv, resident=resident, budget=budget, GGUFFile=GGUFFile), sys.modules[__name__])
@@ -17152,6 +18144,287 @@ def main() -> int:
             f"(later: {'BENCH.bat' if WIN else './bench.sh'})", ["y", "n"], "n", a.yes) == "y":
         subprocess.call([sys.executable, str(ROOT / "tools" / "strata_bench.py"), "--config", str(cfg_path), "--port", str(port)])
     return start(cfg_path, port)
+
+
+def hf_shard(fam: dict, quant: str) -> str:
+    """One law for a shard's download URL: the family's pinned folder template, or its
+    per-quant folder when the repository keeps that ONE quant elsewhere. Today's only
+    case is huihui-ai's unsloth-UD-Q4_K_XL-V2/ (their 2026-10-26 re-quant: same shard
+    names, same sizes, imatrix_micro3/calibration3 pass, slightly lower PPL - the
+    dev box's daily arm runs it, and its four bytes-exact local hashes re-pinned the
+    table below). A family without folder_q formats its template as always."""
+    return (fam.get("folder_q") or {}).get(quant) or fam["hf"].format(q=quant)
+
+
+def _sha_ok(f: Path, size: int, sha: str) -> bool:
+    """Soft SHA-256 check: exists, right size, right digest. Deliberately NOT verify_sha256 -
+    that one EXITS setup on a mismatch, and the embedder must never exit a Strata install."""
+    if not f.exists() or f.stat().st_size != size:
+        return False
+    h = hashlib.sha256()
+    with open(f, "rb") as fh:
+        for b in iter(lambda: fh.read(16 << 20), b""):
+            h.update(b)
+    return h.hexdigest() == sha
+
+
+def apply_config_args(args: list, extra) -> list:
+    """A family's measured engine defaults, merged into the args a FRESH config gets
+    (FAMILIES[fam]["config_args"]).  A flag the family names is stated ONCE: every occurrence setup wrote is
+    dropped and the family's pair appended, because the sizing, vision and ple-io branches of the install each add
+    their own --ple-io / --prefill / --vram-reserve-mib, and a value stated twice is decided by whichever the
+    engine reads last.  Order is the family's.
+
+    This runs LAST in the arg assembly, and the person's own choices (user_args.capture over SETUP_CHOICE_FLAGS)
+    are applied to the config after it - so a tuned --spec-min-p in an existing file still wins, and only new
+    installs inherit the family's preference.
+    """
+    if not extra:
+        return args
+    it = iter(extra)
+    pairs = [(f, v) for f, v in zip(it, it)]
+    out = list(args)
+    for flag, _value in pairs:
+        while flag in out:
+            i = out.index(flag)
+            if i + 1 < len(out) and not str(out[i + 1]).startswith("--"):
+                del out[i:i + 2]                       # the flag and its value
+            else:
+                del out[i]                             # a boolean flag stands alone
+    for flag, value in pairs:
+        out += [flag, str(value)]
+    return out
+
+
+def get_ple_q8(models_dir: Path, tree: str) -> Path:
+    """The family tree's optional Q8_0 n-gram table (PLE_Q8): one file, in its own name, shared by every
+    quant of the tree on this PC.  A table the box already owns links instead of downloading 54.4 GB twice:
+    the same file under its own name, or - the swap this fork's dev box made by hand on 2026-10-09, and the
+    reason the reuse glob carries a size filter - a done-marked quant shard of exactly the pinned size.
+    A link or a download is hashed against the pin once (verify_sha256 keeps the digest in the finish
+    mark); a size look-alike with different bytes stops setup by name, it never runs as a silent swap."""
+    repo, name, size, sha = PLE_Q8[tree]
+    want = models_dir / name
+    if not (want.exists() and done(want)):
+        reuse = next((p for p in sorted(models_dir.rglob("*.gguf"))
+                      if p != want and done(p) and p.stat().st_size == size and
+                      (p.name == name or p.name.endswith("-00002-of-00002.gguf"))), None)
+        if reuse is not None:
+            try:
+                os.link(reuse, want)
+                mark(want)
+                ok(f"n-gram table: {name} shared with {reuse.parent.name}'s (identical bytes, no download)")
+            except OSError:                            # another filesystem: read the table where it is
+                verify_sha256(reuse, size, sha)
+                ok(f"n-gram table: {reuse.name} where it stands ({reuse.parent})")
+                return reuse
+        else:
+            if want.exists():
+                want.unlink()                          # an interrupted attempt: the download starts fresh
+            if free_gb(models_dir) < size / 1e9 + 2:
+                fail(f"not enough free disk space in {models_dir} for the 54.4 GB Q8_0 n-gram table: "
+                     f"{free_gb(models_dir):.0f} GB free",
+                     "free some disk space, or install without the table (--ple-q8 off)")
+            download(hf(repo) + name, want)
+    verify_sha256(want, size, sha)
+    return want
+
+
+# ---------------------------------------------------------------------------
+# memory-core fork: the memory system ships ON by default (the user's decision, 2026-10-16:
+# "if someone doesn't want the built-in memory system they won't be using our fork to begin
+# with"), so the installer writes the memory block and fetches the embedder the hybrid arm
+# needs. Both are tolerant by design: memory trouble is a warning and a lexical store, never
+# a failed install - the engine and the model are the product, memory rides on top of them.
+
+EMBEDDER_NAME = "embeddinggemma-2"               # Phase 7: EG2 is the only embedder; bge is deleted
+EMBEDDER_REPO = "onnx-community/embeddinggemma-2-ONNX"
+EMBEDDER_FILES = {                                 # repo path -> local name -> (bytes, sha256), pinned
+    # hashes verified 2026-12-17 against both the box's SHA256SUMS and the repo's LFS oids
+    "onnx/model_quantized.onnx": ("onnx/model_quantized.onnx", 495165,
+                                  "d06edd601f851c633a2519304cbeb8dc6170d7ceb61b436625c17fb9b6e74953"),
+    "onnx/model_quantized.onnx_data": ("onnx/model_quantized.onnx_data", 313724928,
+                                       "278a7ff1248c3618e4bd11a607fc54f7bdc7778854230f3956d3f86bd9db4f3b"),
+    "tokenizer.json": ("tokenizer.json", 32170510,
+                       "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4"),
+    "tokenizer_config.json": ("tokenizer_config.json", 1599,
+                              "17bd5d6e9364ca49a534e1502076593317c298d4a663623091ed45388f004874"),
+    "config.json": ("config.json", 5031,
+                    "8d011bfe08b5e345bbe0b81e5c6fd02c381920b345b986047bc2a33ce7b90d1d"),
+}
+
+DECISION_NAME = "arc-decide-0.4b-v0.3"
+DECISION_REPO = "Arc53/arc-decide-0.4b-v0.3"       # MIT; Phase 7 decision model (CPU ONNX)
+DECISION_FILES = {                                 # repo path -> local name -> (bytes, sha256), pinned at c804955b
+    "onnx/model.onnx": ("onnx/model.onnx", 180091,
+                        "cd8729e7814253ef763eb42d655d0858919765a28bd16b31aa3a6e1cabdd00d6"),
+    "onnx/model.onnx.data": ("onnx/model.onnx.data", 511275008,
+                             "0ee8a6c1725f3019285b0b528d5cdb9bcff7281035eb10647cbb3aa16979417f"),
+    "onnx/tokenizer.json": ("onnx/tokenizer.json", 11422650,
+                            "be75606093db2094d7cd20f3c2f385c212750648bd6ea4fb2bf507a6a4c55506"),
+    "onnx/tokenizer_config.json": ("onnx/tokenizer_config.json", 696,
+                                   "5f007d04324afa93876e2a484190e868136c69dfe0e1a29a1063eae583df9d32"),
+    "onnx/arcd_serving.json": ("onnx/arcd_serving.json", 6318,
+                               "b319915981bc91612dac313c068c8c3d435153e055889194e80eb9893b685d84"),
+    "onnx/config.json": ("onnx/config.json", 1154,
+                         "39f7d111a6c36fd1fe9fd41830417b8ca870c4c83c786c1b30396327493bb442"),
+    "questions.json": ("questions.json", 25498,
+                       "13782417a58fcded85a84bb9489b09714c3001d6b1e7939a9cc7861bf9ee8bf8"),
+}
+
+
+def last_memory_block() -> dict | None:
+    """The newest "memory" block among this PC's strata-*.json files, if any (2026-10-23, the owner's fix
+    for "make sure the setup builds the .json with all the correct memory settings"): the memory block is
+    setup's own key (SETUP_KEYS), so a rerun - or a second model installed on a lived-in box - rewrote it
+    from scratch and quietly dropped the person's tuning layer (the store's dir, the embedder's threads,
+    the measured knobs turned ON against the shipped stance: route_shelves and the rest of the LCC block).
+    On a box that never ran the fork's setup this returns None and the generated block is exactly what it
+    always was - the byte-identical default path holds."""
+    for p in sorted(home().glob("strata-*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            m = json.loads(p.read_text(encoding="utf-8-sig")).get("memory")
+        except (OSError, ValueError):
+            continue                                   # unreadable or half-written: the next file's turn
+        if isinstance(m, dict):
+            return m
+    return None
+
+
+def fork_memory_cfg(root: Path, ram: float | None = None, model: str | None = None,
+                    prev: dict | None = None, data: Path | None = None) -> dict:
+    """The "memory" block setup writes: the shape the development store runs, with every budget at a
+    measured value - 96 recall notes under a 48,000-char cap (m4_blockcov: the CHAR cap is what binds
+    long rows, and at 96 notes the everyday block is ~15k chars, so the wider cap costs nothing and
+    recovers the +0.047 lexical coverage the 24k cap was cutting), NO per-turn injection (owner law
+    2026-12-18: the model searches on demand via the tool; the soul persona rides the cartridge
+    prefix), the agentic tool with unlimited rounds, at-rest encryption, the self-growing
+    taxonomy (auto-shelve), hybrid embeddings, and the Clio persona file (soul.md at the repo root,
+    fail-closed: unreadable or over-budget just means no persona). The tier-2 cartridges ride only on
+    a PC with CARTRIDGE_MIN_HEADROOM_GB of RAM free of the model's all-in need, and they need the
+    slot_save_path both writers set beside this block (the server creates the dir 0700 at boot).
+    Knobs measured and shipped OFF stay OFF: floor_cosine (-7.2% coverage), block_min_score (purity
+    flat, evidence down), exposure decay (suppresses the relevant), route_shelves (-0.031) - each is
+    one config key away if a user wants them; `prev` (last_memory_block(): this PC's newest memory
+    block) is where the person's own turning-them-on survives a rerun or a second model - its values
+    merge over this shape, and only the cartridge gate re-decides for the new model's RAM (the
+    2026-10-19 RAM law beats carry-over; an explicit "enabled": false in prev stays false). Opt out
+    of memory entirely with "memory": {"enabled": false}; every other edit tunes rather than
+    disables."""
+    base = Path(data) if data else data_dir(root)         # the one data folder (strata_control.datafolder, 2026-10-23):
+                                                          # remembered --data-dir first, else beside the install
+    out = {"dir": str(base / "memory"), "recall_limit": 96,
+           "max_block_chars": 48000, "per_turn": False, "turn_recall_limit": 12,
+           "turn_block_chars": 24000, "tool_rounds": 0, "encrypt": 1, "tool": True,
+           "auto_shelve": True, "soul": "persona/soul.md", "inject": False,
+           "case_gate_enabled": True, "profile_max_lines": 120,
+           "idle_cooldown_sec": 45, "dedup_recall": True,
+           "embedder": {"dir": str(base / "embeddings" / EMBEDDER_NAME),
+                        "threads": 4}}
+    need = (MODELS.get(model) or {}).get("ram_gb")
+    if ram is not None and need is not None and ram - need >= CARTRIDGE_MIN_HEADROOM_GB:
+        out["cartridges"] = {"enabled": True, "class_prefixes": ["USR", "DEC"], "max_chars": 12000}
+    if isinstance(prev, dict):                         # the tuning layer follows the model (2026-10-23)
+        for k, v in prev.items():
+            if k != "cartridges":
+                out[k] = v                             # store dir, budgets, embedder, measured knobs: the person's, kept
+        pc = prev.get("cartridges")
+        if isinstance(pc, dict) and isinstance(out.get("cartridges"), dict):
+            out["cartridges"] = {**out["cartridges"], **pc,        # the person's shelf prefixes and char budget win;
+                                 "enabled": bool(pc.get("enabled", True))}   # an explicit no stays a no; a gate fail drops all
+    return out
+
+
+def fetch_embedder(root: Path, data: Path | None = None) -> bool:
+    """The memory store's ONNX embedder, in the one data folder (the folder is explained once, in
+    strata_control/datafolder.py; with no data folder given, the resolver's default beside the install).
+    Idempotent: files already on disk with the pinned hashes are skipped without asking the server.
+    Network or hash trouble is a warning - the store runs lexical and the server banner says so out
+    loud - so the install never dies here."""
+    dst = (Path(data) if data else data_dir(root)) / "embeddings" / EMBEDDER_NAME
+    return _fetch_pinned(EMBEDDER_REPO, EMBEDDER_FILES, dst, "memory embedder",
+                         "memory runs lexical until it arrives")
+
+
+def _fetch_pinned(repo, files, dst, label, fail_note) -> bool:
+    host = hf(repo)
+    ready = True
+    for rp, (name, size, sha) in files.items():
+        f = dst / name
+        if _sha_ok(f, size, sha):
+            continue
+        f.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            download(f"{host}{rp}", f, what=f"{label} {name}")
+            if not _sha_ok(f, size, sha):
+                f.unlink(missing_ok=True)
+                raise RuntimeError(f"sha256 mismatch (expected {sha[:16]}...)")
+        except (Exception, SystemExit) as e:                      # noqa: BLE001 - tolerant by law; download() may sys.exit
+            warn(f"{label}: {name} not fetched ({e}) - {fail_note}")
+            ready = False
+    return ready
+
+
+def fetch_decision_model(root: Path, data: Path | None = None, enabled: bool = True) -> bool:
+    """The Phase 7 decision model (arc-decide ONNX), beside the embedder in the one
+    data folder. Tolerant like fetch_embedder: failure warns and setup succeeds
+    with decision_model.enabled=false."""
+    dst = (Path(data) if data else data_dir(root)) / "decisions" / DECISION_NAME
+    if not enabled:
+        return False
+    return _fetch_pinned(DECISION_REPO, DECISION_FILES, dst, "decision model",
+                         "decision features stay off")
+
+
+def last_blocks() -> dict:
+    """{memory, embedder, decision_model} from this PC's newest readable config (Phase 7)."""
+    out: dict = {}
+    for p in sorted(home().glob("strata-*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            cfg = json.loads(p.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        for k in ("memory", "embedder", "decision_model"):
+            if k not in out and isinstance(cfg.get(k), dict):
+                out[k] = cfg[k]
+        if len(out) == 3:
+            break
+    return out
+
+
+def helper_models_cfg(data, ram=None, prev=None, decision_ready: bool = False) -> dict:
+    """The three helper blocks setup writes, from the shared schema (strata_control.helper_config)."""
+    try:
+        from strata_control import helper_config as _hc
+        ram_bytes = int(ram * 1024 ** 3) if isinstance(ram, (int, float)) else None
+        blocks = _hc.helper_blocks(data, weights_ok=decision_ready, ram_bytes=ram_bytes, prev=prev)
+        # keep the fork's measured memory shape: fork_memory_cfg's prev merge owns memory;
+        # here only embedder/decision top-level blocks ride along.
+        return {"embedder": blocks["embedder"], "decision_model": blocks["decision_model"]}
+    except Exception:  # noqa: BLE001 - setup must never die on the helper schema
+        base = Path(data)   # fallback literals mirror helper_config defaults (keep in step)
+        return {"embedder": {"model_id": EMBEDDER_NAME, "name": EMBEDDER_NAME,
+                             "dir": str(base / "embeddings" / EMBEDDER_NAME),
+                             "quantization": "int8", "mrl_dim": 768, "max_seq": 8192,
+                             "intra_op_num_threads": 4, "inter_op_num_threads": 1},
+                "decision_model": {"enabled": bool(decision_ready), "model_id": DECISION_REPO,
+                                   "dir": str(base / "decisions" / DECISION_NAME),
+                                   "onnx_file": "onnx/model.onnx", "questions_file": "questions.json",
+                                   "low_memory": True, "intra_op_num_threads": 0,
+                                   "inter_op_num_threads": 1, "max_foreground_tokens": 512,
+                                   "injection_threshold": 0.9, "pre_recall_threshold": 0.3,
+                                   "pre_recall_gate": True,
+                                   "ome_noise_filter": True, "claim_grounding": True,
+                                   "dedup_prefilter": True, "inter_turn_loop_detector": True,
+                                   "systemone_endpoint": True, "scan_tool_outputs": False,
+                                   "background_idle_only": True}}
+
+
+CARTRIDGE_MIN_HEADROOM_GB = 8.0   # tier-2 cartridges only when this much system RAM stays free of the
+                                  # model's all-in need (the owner's law, 2026-10-19: "IQ3_S with only
+                                  # 32 GB or even 64 GB - do not enable"; IQ3_S needs 62, so a 64 GB
+                                  # box has 2 GB of headroom and gets no cartridges, a 128 GB box has
+                                  # ~66 and does)
 
 
 if __name__ == "__main__":

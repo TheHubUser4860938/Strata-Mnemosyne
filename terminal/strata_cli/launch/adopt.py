@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 SHARD = re.compile(r"^(?P<stem>.+)-(?P<i>\d{5})-of-(?P<n>\d{5})\.gguf$")
-FAMILIES = ("qwen", "swift", "coder", "gyro", "unsloth", "inkling-2-mini", "hy4-flash", "ling-3.2-air", "qwen4-35b-a3b")      # the catalog offers Gyro-S / Gyro-M on an Arc card too (round 8, N11); Unsloth's sets since round 0214; Inkling-2-Mini & Hy4-Flash local .strata/.gguf/.safetensors since 0.2.20
+FAMILIES = ("qwen", "swift", "coder", "gyro", "unsloth", "inkling-2-mini", "hy4-flash", "ling-3.2-air", "qwen4-35b-a3b", "swift-qwen4-35b-a3b")      # the catalog offers Gyro-S / Gyro-M on an Arc card too (round 8, N11); Unsloth's sets since round 0214; Inkling-2-Mini & Hy4-Flash local .strata/.gguf/.safetensors since 0.2.20; Swift-Qwen4-35B-A3B (ukisai's fine-tune, GGUF only) since 2026-12-12
 _INKLING_AUX = re.compile(r"^(?:mmproj|dspark|imatrix|mtp[-_]).*\.gguf$", re.I)
 UNSUPPORTED = ("no nvidia gpu found", "no amd gpu", "nvidia gpu", "not supported", "cannot be used")
 
@@ -320,15 +320,20 @@ def plan(*, family: str, model: str, model_dir: Path, data_dir: Path, src: Path,
         if backend:
             cfg["backend"] = backend
         return cfg, []
-    if family == "qwen4-35b-a3b" and _is_qwen4_gguf(model):      # the GGUF builds (UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS): Unsloth's file, prepared by setup (the trunk view next to the shards, then the MTP rt folder)
+    if family == "qwen4-35b-a3b" and _is_qwen4_gguf(model):      # the GGUF builds (Unsloth's three quants, SC117's five abliterated ones): the publisher's file, prepared by setup (the trunk view next to the shards, then the MTP rt folder)
         from strata_control import qwen4_family
         folder = Path(model_dir)
         trunk = folder / qwen4_family.gguf_trunk_view(model)
-        shard2 = folder / qwen4_family.gguf_files(model)["shard2"][0]
-        bf16_role = qwen4_family.gguf_ple_role(model, "bf16")
+        # The n-gram table this folder actually holds: the quant's own second file (UD-Q5_K_XL and UD-Q8_K_XL carry a Q5_1 / Q8_0 table of their own), the shared IQ4_NL file six of the quants
+        # bundle, or an engram rung a `--ple` swap installed.  The quant's own is asked for first, so an install that swapped keeps the table it is running.
+        names = list(dict.fromkeys([qwen4_family.gguf_files(model)["shard2"][0], qwen4_family.GGUF_FILES["shard2"][0],
+                                    *(v["file"][0] for v in qwen4_family.GGUF_PLE.values())]))
+        shard2 = next((p for p in (folder / n for n in names) if p.is_file()), folder / qwen4_family.gguf_files(model)["shard2"][0])
         ple_word = None
-        if not shard2.is_file() and bf16_role != "shard2" and (folder / qwen4_family.gguf_files(model)[bf16_role][0]).is_file():
-            shard2, ple_word = folder / qwen4_family.gguf_files(model)[bf16_role][0], "bf16"      # the full-precision table the person chose (a kquants build, GSQ-RCO-IQ3_S): it is the PLE table here
+        if not shard2.is_file():
+            bf16_role = qwen4_family.gguf_ple_role(model, "bf16")
+            if bf16_role != "shard2" and (folder / qwen4_family.gguf_files(model)[bf16_role][0]).is_file():
+                shard2, ple_word = folder / qwen4_family.gguf_files(model)[bf16_role][0], "bf16"      # the full-precision table the person chose (a kquants build, GSQ-RCO-IQ3_S): it is the PLE table here
         tag = (pack_name or (qwen4_family.TAG + model)).lower()
         tokenizer = Path(data_dir) / "packs" / tag / "tokenizer"
         if not trunk.is_file():
@@ -511,7 +516,11 @@ def write(path: Path, cfg: dict) -> None:
     except (FileNotFoundError, ValueError):
         old = None
     if isinstance(old, dict):
-        saved_mcp = {key: old[key] for key in ("mcp_servers", "mcpServers", "mcp") if key in old}
-        cfg = {**saved_mcp, **cfg}
+        # MCP + Phase 7 helper blocks + slot keys are the person's settings: an
+        # adopt rebuild must never silently drop them (setup's old bug, plan §1 #4).
+        keep = ("mcp_servers", "mcpServers", "mcp", "memory", "embedder", "decision_model",
+                "slot_save_path", "slot_retain", "host", "api_key")
+        saved = {key: old[key] for key in keep if key in old}
+        cfg = {**saved, **cfg}
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text(json.dumps(cfg, indent=1) + "\n", encoding="utf-8")

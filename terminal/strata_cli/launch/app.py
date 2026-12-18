@@ -460,8 +460,7 @@ class LaunchApp(App):
         self.ctx.tune_chosen = False
         self.ctx.fresh_setup = not preset
         if preset:
-            s = store.load(preset)
-            self.ctx.settings = s
+            self.ctx.settings = store.load(preset)
         else:
             self.ctx.settings = S.LaunchSettings()
         self.ctx.start_own_files = own_files

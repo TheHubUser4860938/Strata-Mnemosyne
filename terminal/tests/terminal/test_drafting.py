@@ -480,7 +480,7 @@ class UnslothAndTheOtherFlashNextFiles(unittest.TestCase):
         self.assertTrue(drafting.supported_model(None, "unsloth"))
         for family in ("swift", "coder", "nvfp4", "qwen36", "deepseek41"):
             self.assertFalse(drafting.supported_model(None, family), family)
-        self.assertEqual(drafting.SUPPORTED_FAMILIES, ("qwen", "gyro", "unsloth"))
+        self.assertEqual(drafting.SUPPORTED_FAMILIES, ("qwen", "gyro", "unsloth", "heretic"))
 
     def test_the_names_are_the_ones_setup_writes(self):
         """Read from the code, not from memory: the family names and the way setup.py and metal/setup_mac.py make the run config's model_name."""
@@ -551,8 +551,8 @@ class UnslothAndTheOtherFlashNextFiles(unittest.TestCase):
         page = (ROOT.parent / "app" / "host" / "src" / "lib" / "drafting.ts").read_text(encoding="utf-8")
         generated = (ROOT.parent / "app" / "host" / "server" / "policy-generated.mjs").read_text(encoding="utf-8")        # the host's copy is generated from drafting.py (strata_control/app_policy.py)
         self.assertIn("DRAFTING_FAMILIES=GENERATED_DRAFTING_FAMILIES", host)
-        self.assertIn('DRAFTING_FAMILIES = ["qwen", "gyro", "unsloth"]', generated)
-        self.assertIn("DRAFTING_FAMILIES = ['qwen', 'gyro', 'unsloth']", page)
+        self.assertIn('DRAFTING_FAMILIES = ["qwen", "gyro", "unsloth", "heretic"]', generated)
+        self.assertIn("DRAFTING_FAMILIES = ['qwen', 'gyro', 'unsloth', 'heretic']", page)   # memory-core: heretic rides the screen's list too
         self.assertIn(r"-unsloth-[a-z0-9._-]+", generated)
 
 

@@ -873,6 +873,7 @@ system prompt with a billing header that changes on every request; the server pi
 | `--conversation-cache-min-tokens N` | Park only conversations of at least N tokens, so short side requests do not evict a long conversation. Default `0` (park all). |
 | `--conversation-cache-swap-block-mib N` (opt-in) | Exchange compatible host K/V in blocks when switching between parked conversations, reusing the incoming buffers for the outgoing conversation. Set `N` to any whole number from 1 to 256 MiB (for example `17`); default `0` disables it and keeps the original switch and K/V retention. An existing retained K/V prefix that matches the current conversation uses the ordinary park and restore path instead of exchange. |
 | `--conversation-cache-park-gain N` (opt-in) | Park a conversation again only after it advanced N tokens past the copy it would replace. |
+| `--conversation-cache-cart-slots N` | Park **cart traffic** in its own quota of `N` conversations, beside `--conversation-cache-slots` rather than out of it. A request whose prompt carries knowledge carts says so with the `cart=1` key (Strata Mnemosyne sends it when a cart set rides); the conversation it leaves behind may only be evicted by another cart conversation, so ordinary side requests cannot push the carts out. A cart that needs room the carts cannot give may still take an ordinary conversation, so cart traffic is never starved. Default `0` = one shared pool, the oldest-first rule over everything, as before. Strata Mnemosyne's fork change (the owner's law 2026-10-28: "it's only other cartridges that evict other cartridges"); every other box is byte-identical until it asks. |
 | `--conversation-cache-rewind-keep N` (opt-in) | When a request continues this conversation and at most N of the engine's newest tokens lie past the point where it resumes (for example, the reasoning that a client strips and does not send back), the conversation is not parked. The follow-up then reads only its new tokens instead of first copying the conversation's whole K/V cache. Those N tokens are read again only if that earlier branch is used again. A request that shares only a small part of the conversation (for example only the system prompt) is parked as before. Default `0` parks as before. |
 | `--conversation-spill-persist` (opt-in) | Keep the SSD tier of the conversation cache across engine restarts and reboots. The tier then lives in `<data>/conversation-spill/fp-<model fingerprint>/`; at start the entries written by the same model and settings are adopted and found by token prefix like spills of the current run (a resumed session reads its tokens back from the SSD instead of prefilling them), and the folders of other models are removed. A second engine of the same model uses its own per-process folder. Entries have no time limit: one goes only when the size cap needs room (least recently used, read or written, first) or when a longer spill of the same conversation replaces it. Reading an entry leaves it on disk. Default off: a per-process folder removed when the engine ends. |
 | `--conversation-cache-min-free-mib N` | RAM floor, default 2560. Parking and session files are skipped when less than the snapshot plus the floor is available. |
@@ -1629,13 +1630,21 @@ The full story, with measurements, bottlenecks and what comes next: **[docs/pape
 Strata itself: [MIT](../LICENSE). The model files are not part of it; their licenses apply to them.
 
 - Model: [Qwen/Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next) by the Qwen team; quantizations:
-  [ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF). The Coder:
-  [ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF)
-  (Apache-2.0 per its card); its support in Strata came from @pjgmobile's PR #54. Swift 1.5:
-  [ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF](https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF) by UkisAI.
-  Their licenses apply to the weights.
+  [ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF).
+  The Coder: [ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF)
+  (Apache-2.0 per its card); its support in Strata came from @pjgmobile's PR #54.
+  Swift 1.5: [ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF](https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF)
+  by UkisAI. DavidAU's Turbo-Brilliance reason-mode builds (Apache-2.0 per their cards):
+  [regular](https://huggingface.co/DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF)
+  and [abliterated](https://huggingface.co/DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-V2.0-50x-GSQ-RCO-GGUF)
+  (the abliterated repo renamed to its Turbo-Brilliance V2.0 one in 2026-12; the tensors are the earlier build's, measured from the headers)
+  — the abliterated one a derivative of [SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF](https://huggingface.co/SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF)
+  (measured 2026-10-17: shard-1 sizes agree with SC117's within 0.2 MB, both the original +0.25 GB, the bytes
+  differ), itself a tensor transplant of [orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF](https://huggingface.co/orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF)'s
+  abliterated weights into ISTA-DASLab's quantization. Their licenses apply to the weights.
 - [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp) (MIT): the i-quant formats, the GPU dot products and dequantizers
   transcribed in `engine/src/kernels/cuda/iq_kernels.cu`, the CPU backend linked for the i-quant experts, and `gguf-py` used by the tools. See `engine/third_party/ggml/LICENSE`.
+- [antirez/ds4](https://github.com/antirez/ds4) (MIT, commit 890898cf): the Metal vision-tower kernels of the Mac DeepSeek engine (`metal/src/engine/msl/ds4_vision.metal`, `ds4_vision_metal.cpp`) follow its `metal/deepseek4_vision.metal` and the tower's host code. See `third_party/antirez-ds4/NOTICE.md`.
 - Ideas from [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen); references in the paper.
 - The DFlash2 drafter's Q4_0 selector (174 MiB less graphics memory, same drafts and same text) is nazeshinjite's idea:
@@ -1878,3 +1887,21 @@ Also from PR #3779, measured by its author on the same CMP 170HX; none of the fi
 | `STRATA_PF_FUSED_WS=1` | Warp-specialized kernel with the same F16 products; needs about 101 KB of shared memory, so sm_80 and sm_90 only (it says "not available" elsewhere). | 7.65 ms for the same layer |
 | `STRATA_GDN_TC=1` | The DeltaNet recurrence of a prompt as a chunked scan on the tensor cores; needs 122 KB of shared memory a block (sm_80, sm_90). | recurrence 105 -> 34 ms at 3.3K tokens; prompts +3.9 % (4K), +6.0 % (16K), +6.7 % (52K) |
 | `STRATA_PLE_COMPACT=1`, `STRATA_PLE_COPY_STREAM=1`, `STRATA_EMBED_VRAM=1`, `STRATA_DEQUANT_SIDE=1` | The PLE rows go up raw and are dequantized on the card, on their own stream; the token-embedding table in VRAM; the dense dequant on a side stream (CUDA only). All bitwise. | prompts +2.2 % to +2.6 % for the four together |
+
+## Phase 7 helper-model keys and route (2026-12-17)
+
+Run configs may carry three helper blocks (written by setup, merged at server load by
+`strata_control/helper_config.py`): `memory` (unchanged keys plus `idle_cooldown_sec`,
+`case_gate_enabled`, `max_auto_recall_tokens`, `profile_max_lines`, `cluster_merge_cos`,
+`cluster_jaccard`, `intra_turn_loop_guard`), a top-level `embedder` (`model_id`/`name`
+`embeddinggemma-2`, `dir`, `quantization` int8/fp32 — fp16 refused, `mrl_dim`, `max_seq`,
+`intra_op_num_threads` clamped ≤ 4, `inter_op_num_threads` always 1), and `decision_model`
+(Arc53/arc-decide-0.4b-v0.3: `enabled`, `dir`, `onnx_file`, `questions_file`, `low_memory`,
+thread caps, `max_foreground_tokens`, `injection_threshold`, and the feature toggles
+`pre_recall_gate`, `ome_noise_filter`, `claim_grounding`, `dedup_prefilter`,
+`inter_turn_loop_detector`, `systemone_endpoint`, `scan_tool_outputs`,
+`background_idle_only`). A config with no `decision_model` block never auto-enables it.
+
+API: `POST /v1/systemone` `{state, questions}` → `{answers, model, cpu_ms}` (503
+`decision_model_disabled` when off; 400 for a 5-level score question). `/health` and
+`/v1/status` report `decision_model` state. See docs/MEMORY_CORE.md.

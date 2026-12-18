@@ -21,7 +21,9 @@ void native_router_top10_multi(const float* logits, int32_t* ids, float* weights
 bool native_router_topk_supported(int n_expert, int k);
 void native_router_topk(const float* logits, int32_t* ids, float* weights, int n_expert, int k, int n_tok, void* stream);
 #ifdef STRATA_Q4_OPT
-/// 256 / 8 only, q4_lite builds (qwen4-opt): top-8 on the logits, softmax over the 8 selected ones.  logits [n_tok, 256], ids / weights [n_tok, 8].
+/// 256 experts, q4_lite builds (qwen4-opt): top-k on the logits (k is the --active-experts runtime value, 4..16),
+/// softmax over the selected ones; --router-norm-cal token_alpha renormalises by the sum of the top-k_train
+/// weights (Eq.4 of arXiv:2612.13386).  logits [n_tok, 256], ids / weights [n_tok, k].
 void native_router_topk_logits(const float* logits, int32_t* ids, float* weights, int n_tok, void* stream);
 #endif
 /// STRATA_ROUTE_RESIDENT: swap non-resident tail-rank experts for resident ones within `margin` logits (see the .cu).

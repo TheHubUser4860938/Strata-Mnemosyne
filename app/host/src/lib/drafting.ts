@@ -4,7 +4,7 @@
  * `capabilities.dflash2`; Metal and Intel engines and PCs without a supported card have none). Every other model has no dropdown at all: the other families have the MTP and
  * nothing to pick against it (Settings > Draft layer turns it off).
  */
-export const DRAFTING_FAMILIES = ['qwen', 'gyro', 'unsloth'];
+export const DRAFTING_FAMILIES = ['qwen', 'gyro', 'unsloth', 'heretic'];
 /** The families DFlash2 runs on only when chosen by name (strata_control/drafting.py NAMED_ONLY_FAMILIES, #5240). */
 export const DFLASH2_NAMED_FAMILIES = ['coder'];
 

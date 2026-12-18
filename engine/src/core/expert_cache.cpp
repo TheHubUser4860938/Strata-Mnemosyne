@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <cstdlib>
@@ -772,14 +773,143 @@ void ExpertCache::layer_slot_range(int64_t layer, int64_t& lo, int64_t& hi) cons
     lo = 0;
     hi = 0;
     if (n_layers_ <= 0 || slots_ <= 0 || layer < 0 || layer >= n_layers_) return;
-    const int64_t q = slots_ / n_layers_;
-    lo = layer * q;
-    hi = (layer == n_layers_ - 1) ? slots_ : (layer + 1) * q;
+    if (!layer_counts_.empty()) {
+        // R4.2g-3: the sizing built the slot table from these counts, in layer order, so the band is the
+        // running sum of the counts - the same layout the bytes are in, which is what keeps a blob and the
+        // stride it is copied into together.
+        int64_t lo2 = 0;
+        for (int64_t l = 0; l < layer; ++l) lo2 += layer_counts_[(size_t) l];
+        lo = lo2;
+        hi = lo2 + layer_counts_[(size_t) layer];
+        if (hi > slots_) hi = slots_;
+        return;
+    }
+    if (split_.empty()) {
+        const int64_t q = slots_ / n_layers_;
+        lo = layer * q;
+        hi = (layer == n_layers_ - 1) ? slots_ : (layer + 1) * q;
+        return;
+    }
+    // R4.2g-2: the weights are normalised to sum to n_layers, so their running sum IS the fraction of the
+    // pool the layers up to and including `layer` own.  Cumulative rounding keeps the ranges monotone and the
+    // last one ending exactly at slots_, which is what stops a slot being orphaned by the division.
+    double pre = 0.0;
+    for (int64_t l = 0; l < layer; ++l) pre += split_[(size_t) l];
+    const double all = pre + split_[(size_t) layer];
+    lo = (int64_t) llround((double) slots_ * pre / (double) n_layers_);
+    hi = (layer == n_layers_ - 1) ? slots_ : (int64_t) llround((double) slots_ * all / (double) n_layers_);
+    if (hi < lo) hi = lo;
+}
+
+/// Parse "1.4,1.4,1,..." into per-layer weights, normalised to sum to `n_layers_`, and rewind every layer's
+/// cursor to the start of its (new) range.  Empty entries and trailing junk are ignored; a list shorter than
+/// the layer count repeats its last weight, which is what makes "1.4,1.4,1" mean "the head gets 40% more".
+std::vector<double> ExpertCache::parse_split(const std::string& spec, int64_t n_layers) {
+    std::vector<double> w;
+    if (n_layers <= 0) return w;
+    size_t i = 0;
+    while (i < spec.size()) {
+        size_t j = spec.find(',', i);
+        if (j == std::string::npos) j = spec.size();
+        std::string tok = spec.substr(i, j - i);
+        i = j + 1;
+        const size_t a = tok.find_first_not_of(" \t");
+        if (a == std::string::npos) continue;
+        tok = tok.substr(a, tok.find_last_not_of(" \t") - a + 1);
+        char* end = nullptr;
+        const double v = strtod(tok.c_str(), &end);
+        if (end == tok.c_str() || v <= 0.0) continue;
+        w.push_back(v);
+    }
+    if (w.empty()) return w;
+    while ((int64_t) w.size() < n_layers) w.push_back(w.back());
+    w.resize((size_t) n_layers);
+    double tot = 0.0;
+    for (double x : w) tot += x;
+    if (tot <= 0.0) { w.clear(); return w; }
+    for (double& x : w) x = x * (double) n_layers / tot;   // normalise: mean weight 1 = the even share
+    return w;
+}
+
+void ExpertCache::set_layer_split(const std::string& spec) {
+    split_ = parse_split(spec, n_layers_);
+    if (split_.empty()) return;
+    // The bands moved, so every layer's cursor has to be re-seeded at its new first slot: `open()` seeded them
+    // against the even ranges, and a 1.4x head shifts layer 1's band off `q`. Without this two layers evict
+    // into the same slot.
+    for (int64_t l = 0; l < n_layers_ && l < (int64_t) layer_next_.size(); ++l) {
+        int64_t lo = 0, hi = 0;
+        layer_slot_range(l, lo, hi);
+        layer_next_[(size_t) l] = (int32_t) lo;
+    }
+}
+
+void ExpertCache::set_layer_counts(std::vector<int64_t> counts) {
+    if (n_layers_ <= 0) return;
+    counts.resize((size_t) n_layers_, counts.empty() ? 0 : counts.back());
+    bool any = false;
+    for (int64_t& c : counts) { if (c < 1) c = 1; any = true; }
+    if (!any) return;
+    layer_counts_ = std::move(counts);
+    int64_t start = 0;
+    for (int64_t l = 0; l < n_layers_ && l < (int64_t) layer_next_.size(); ++l) {
+        layer_next_[(size_t) l] = (int32_t) start;
+        start += layer_counts_[(size_t) l];
+    }
 }
 
 int32_t ExpertCache::slot_of(int64_t layer, int64_t expert) const {
     if (layer < 0 || layer >= n_layers_ || expert < 0 || expert >= n_expert_) return kNotResident;
     return residency_[(size_t) (layer * n_expert_ + expert)];
+}
+
+/// R4.2i: the decode path's lookup, counted per layer.  This is the accessor whose spread a per-layer quota
+/// is chosen against: `slot_of` is also called by the adapter's residency sweep (48 x 512 lookups a round,
+/// against 480 routed lookups a token), so counting there reports the FILL - 107 of 512 slots, 21% for every
+/// layer - and hides the routing-weighted spread of ~40% the split is meant to exploit.
+int32_t ExpertCache::slot_of_routed(int64_t layer, int64_t expert) const {
+    if (layer < 0 || layer >= n_layers_ || expert < 0 || expert >= n_expert_) return kNotResident;
+    const int32_t s = residency_[(size_t) (layer * n_expert_ + expert)];
+    if (!layer_lookups_.empty()) {
+        ++layer_lookups_[(size_t) layer];
+        if (s != kNotResident) ++layer_hits_[(size_t) layer];
+    }
+    return s;
+}
+
+/// Turn on the per-layer residency counters (R4.2i).  The pool's one global hit rate cannot tell us that
+/// layer 0 wants more slots than layer 31 - our trace says 0.505 against 0.919 at a uniform 102 slots - and
+/// the live tier's own split is invisible without it.  Two int64 increments per routed expert per layer per
+/// token, on the decode path, so it is opt-in: `STRATA_EXPERT_LAYER_STATS=1`.
+void ExpertCache::enable_layer_stats() {
+    if (n_layers_ <= 0 || !layer_lookups_.empty()) return;
+    layer_lookups_.assign((size_t) n_layers_, 0);
+    layer_hits_.assign((size_t) n_layers_, 0);
+}
+
+/// The per-layer hit rates as a compact string, `L<layer>=<pct>` for the layers measured, oldest first.
+/// Kept to one line for the log; the /metrics side publishes the arrays.
+std::string ExpertCache::layer_summary() const {
+    if (layer_lookups_.empty()) return {};
+    std::string out;
+    int lo = -1, hi = -1;
+    double lo_p = 2.0, hi_p = -1.0, sum = 0.0;
+    int n = 0;
+    for (int64_t l = 0; l < n_layers_; ++l) {
+        const int64_t q = layer_lookups_[(size_t) l];
+        if (q <= 0) continue;
+        const double p = (double) layer_hits_[(size_t) l] / (double) q;
+        sum += p; ++n;
+        if (p < lo_p) { lo_p = p; lo = (int) l; }
+        if (p > hi_p) { hi_p = p; hi = (int) l; }
+        if (out.size() < 1400) {
+            out += " L" + std::to_string(l) + "=" + std::to_string((int) lround(p * 100.0));
+        }
+    }
+    if (!n) return {};
+    return "layer residency: min " + std::to_string((int) lround(lo_p * 100.0)) + "% at L" + std::to_string(lo) +
+           ", max " + std::to_string((int) lround(hi_p * 100.0)) + "% at L" + std::to_string(hi) +
+           ", mean " + std::to_string((int) lround(sum / n * 100.0)) + "%" + out;
 }
 
 int32_t ExpertCache::admit(int64_t layer, int64_t expert) {

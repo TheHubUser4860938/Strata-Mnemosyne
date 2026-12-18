@@ -66,7 +66,7 @@ class ComponentReference(unittest.TestCase):
     def test_the_function_that_resolves_a_reference_exists(self):
         from strata_control import engine_component as ec
         self.assertTrue(hasattr(ec, "expand"))
-        self.assertFalse(hasattr(ec, "resolve_reference"))          # the name the code used to call
+        self.assertTrue(hasattr(ec, "resolve_reference"))          # #8834: the code calls expand; this fork also keeps resolve_reference (7aec3b8cf, a component-reference exe reaches the DFlash2 probes)
         with mock.patch.object(ec, "expand", return_value=self.exe) as expand:
             self.assertEqual(K._resolve_exe_path("component:strata-q4-lite/strata-q4-lite", CFG), self.exe)
             self.assertEqual(K._resolve_exe_path(None, CFG), self.exe)                       # no exe given: the config's own

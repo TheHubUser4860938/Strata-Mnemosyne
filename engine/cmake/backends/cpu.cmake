@@ -35,6 +35,10 @@ if(STRATA_BUILD_TESTS)
   add_executable(kpack_path_test src/core/kpack_path_test.cpp)   # #5060: the package's kpack archives for ROCM_KPACK_PATH
   target_include_directories(kpack_path_test PRIVATE include)
   add_test(NAME kpack_path_test COMMAND kpack_path_test)
+  # memory-core (2026-11-14): boot 4's vote-led admission order - pure policy, no device, no file IO
+  add_executable(adapt_predict_test src/core/adapt_predict_test.cpp)
+  target_include_directories(adapt_predict_test PRIVATE include)
+  add_test(NAME adapt_predict_test COMMAND adapt_predict_test)
   # STRATA_AMD_COMMUNITY_TUNING: the switch turns each community-made AMD change off (header only; run from the source tree)
   add_executable(amd_community_test src/core/amd_community_test.cpp)
   target_include_directories(amd_community_test PRIVATE include)

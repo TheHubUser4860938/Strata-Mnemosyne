@@ -51,6 +51,12 @@ class ProbeLib:
             "vision_threads": lambda logical=None: 8,
             "is_gb10": lambda g: m.key == "dgx_spark",
             "engine_exe": lambda eng: str(eng / self.EXE),
+            # memory-core: setup's config path fetches the memory store's ONNX embedder (setup.fetch_embedder,
+            # called by strata_control/setup_config.py), and the real fetch reaches huggingface.co: every cell of
+            # the matrix that runs setup paid one download, and the net policy counted it.  The bytes are in no
+            # golden (the store runs lexical without them), so the simulated machine says they are already there.
+            "fetch_embedder": lambda root, data=None: True,
+            "fetch_decision_model": lambda root, data=None, enabled=True: True,
         }
 
     def __getattr__(self, name):
@@ -72,6 +78,7 @@ def _args(world: World, ctx: int) -> Namespace:
         family=s.family, model=s.model, context=ctx, rope_scaling=None, rope_scale=None, kv=None, vision=None, vision_tokens=None, images=None,
         experimental_speed_projection=None, port=None, gpu=None, gpus=None, gpu_roles=None, layer_split=None, no_remote_expert_opt=False, host=None,
         api_key=None, browser=None, data_dir=None, models_dir=str(world.models), gguf_dir=None, yes=True, no_start=True, draft_vocab=None, low_ram="auto",
+        ple_io=None,                                       # memory-core: setup's --ple-io answer (the person's, kept in user_args)
         resident_budget_gib=None, vram_reserve_mib=None, mtp=None, drafter=None, parallel=None, replicas=None, replica_profile=False, kv_streaming="auto",
         backend=None, cuda=None, _roles=None, setup=False, update=False, calibrate=False)
 
@@ -116,7 +123,7 @@ def _qwen(setup, world: World, lib: ProbeLib, say) -> tuple[dict, dict]:
     ple = shards[min(1, len(shards) - 1)]
     model_args = ["--pack", str(world.pack), "--native", str(shards[0]), *(["--ple-gguf", str(ple)] if len(shards) <= 2 else [])]
     inp = setup_config.SetupInputs(
-        a=a, adopted=None, chosen=[gpu], cuda_tk=13, draft_vocab=None, eng=world.engine_dir, engine_ver=(0, 2, 12), esp=None, fam=fam, family=family,
+        a=a, adopted=None, chosen=[gpu], cuda_tk=13, data=world.data, draft_vocab=None, eng=world.engine_dir, engine_ver=(0, 2, 12), esp=None, fam=fam, family=family,
         gpu=gpu, hip=hip, in_budget=in_budget, lib_dirs=[], low_ram=low_ram, meta={"version": "0.2.12"}, mmproj=world.models / fam.get("mmproj", setup.MMPROJ),
         model=model, model_args=model_args, models_dir=world.gguf_dir, multi=[], pack=world.pack, ple=ple, port=8080, q4_split=False, ram=ram,
         reader=reader, ready=False, rope_scale=1.0, rt=world.mtp, scaling=None, shards=shards, tag=tag, vision=vision, ctx=ctx, kv=kv,

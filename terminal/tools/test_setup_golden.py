@@ -99,6 +99,11 @@ def install(ram, found, argv, answers=None, extra=(), avx512=False, configs=()):
             mock.patch.object(setup, "ROOT", t),
             mock.patch.object(setup, "GPU_PICK", None),
             mock.patch.object(setup, "data_folder", lambda d, *a, **k: (t / "data", [])),
+            # the fork's one data folder (strata_control.datafolder, setup.py:80): the memory block and the slot
+            # pin are built from it, and its real reader walks the box's settings files - so a golden recorded on
+            # this PC came out as /home/<user>/Strata-data/… and drifted on every other box.  The golden PC keeps
+            # its data beside its own checkout, in the temp folder, like every other path in it.
+            mock.patch.object(setup, "data_dir", lambda root: t / "data"),
             mock.patch.object(setup, "load_settings", lambda: {}),
             mock.patch.object(setup, "save_settings", lambda s: None),
             mock.patch.object(setup, "gpus", lambda: found),

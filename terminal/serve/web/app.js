@@ -95,7 +95,7 @@ function showTab(name) {
   if (tab === "about") loadConfig();
   if (lastMetrics) render(lastMetrics);
 }
-for (const b of document.querySelectorAll(".st-tab")) b.onclick = () => showTab(b.dataset.tab);
+for (const b of document.querySelectorAll(".st-tab")) if (!b.getAttribute("href")) b.onclick = () => showTab(b.dataset.tab);
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
 
 // ------------------------------------------------------------------ server access
@@ -104,6 +104,10 @@ function headers(json = false) {
   const h = {};
   if (apiKey) h.Authorization = "Bearer " + apiKey;
   if (json) h["Content-Type"] = "application/json";
+  // The graft lever, on the page at last (audit 2026-11-07, item 9): a cart name in
+  // Settings > Graft rides every ask, and the answer starts on that cart's saved STATE instead of
+  // re-reading its text into the prompt. Empty (the default): every byte as today.
+  if (json && settings && settings.graft) h["X-Strata-Carts-Graft"] = settings.graft;
   return h;
 }
 $("api-key").value = apiKey;
@@ -160,6 +164,8 @@ async function loadHealth() {
     if (location.hash === "#images" && health.image_generation) showTab("images");
     StrataExperts.init({headers, timeStr});
     StrataExperts.probe().then((on) => { $("tab-btn-experts").hidden = !on; if (on && bootHash === "#experts" && tab === "chat") showTab("experts"); fitHeader(); });
+    // the Memory tab rides the store: /memory-ui 404s when memory is off, and the tab stays hidden
+    fetch("memory-ui").then(r => { $("tab-btn-memory").hidden = !r.ok; }).catch(() => {});
   } catch (e) {
     setTimeout(loadHealth, 2000);
   }
@@ -178,6 +184,7 @@ const METRICS = [
   {key: "pcie", label: "PCIe", icon: "link", unit: "", series: "gpu_pcie_rx_mb", tone: "info"},
   {key: "cpu", label: "CPU", icon: "cpu", unit: "%", series: "cpu", max: 100},
   {key: "disk", label: "Disk read", icon: "disk", unit: "MB/s", series: "disk_read_mb", tone: "info"},
+  {key: "drafts", label: "Drafts", icon: "activity", unit: "%", series: "draft_rate", tone: "info"},
 ];
 $("metrics").innerHTML = METRICS.map((m) => `
   <div class="st-card metric-card${m.key === "model" ? " model-card" : ""}"><div class="st-metric">
@@ -431,13 +438,31 @@ function renderConvCache(c) {
   const pct = (a, b) => (b ? `${Math.min(100, (100 * a) / b)}%` : "0%");
   $("cc-bars").hidden = !c.enabled;
   if (c.enabled) {
-    $("cc-slots-text").textContent = `${fmt(c.parked)} / ${fmt(c.slots)}`;
-    $("cc-slots-bar").style.width = pct(c.parked, c.slots);
+    // With the fence on, the engine's `parked` counts EVERY conversation and a cart rides BESIDE the
+    // four ordinary slots (its quota is additive), so the plain ratio would read "5 / 4" - true, but
+    // it looks like an overflow. Show the ordinary pool for the bar and name the rider separately.
+    const apart = (c.carts && c.carts.engine_parked) || 0;
+    $("cc-slots-text").textContent = `${fmt(c.parked - apart)} / ${fmt(c.slots)}${apart ? ` (+${fmt(apart)} cart apart)` : ""}`;
+    $("cc-slots-bar").style.width = pct(c.parked - apart, c.slots);
     const budget = c.budget_mib * 1048576;
     $("cc-mem-text").textContent = `${gb(c.bytes)} / ${gb(budget)} GB`;
     $("cc-mem-bar").style.width = pct(c.bytes, budget);
   }
   $("cc-sum").textContent = c.requests ? `${fmt(c.requests_reused)} of ${fmt(c.requests)} requests reused part of their prompt` : "";
+  // memory-core (the owner's ask 2026-10-28): the cartridges, in the card for the cache they ride.
+  // The engine's parked slots count CONVERSATIONS and carry no class for a cart, so this bar is the
+  // server's own ledger: how many DISTINCT cart sets are in play against the ten the owner set, and
+  // what the last cart-bearing ask attached. Never added to the parked count - a different pool.
+  const k = c.carts;
+  $("cc-carts").hidden = !k;
+  if (k) {
+    // The engine's own number, when it has the fence (--conversation-cache-cart-slots): how many parked
+    // conversations it is holding APART from ordinary traffic, where only another cart can evict one.
+    // Without the fence the ledger is all anyone can honestly say, so the phrase is left out, not zeroed.
+    const apartNote = k.engine_slots ? ` · engine ${fmt(k.engine_parked || 0)} / ${fmt(k.engine_slots)} apart` : "";
+    $("cc-carts-text").textContent = `${fmt(k.sets)} / ${fmt(k.pool)} in play · ${fmt(k.asks)} cart ask${k.asks === 1 ? "" : "s"}${apartNote}`;
+    $("cc-carts-bar").style.width = pct(k.sets, k.pool);
+  }
   const share = c.prompt_tokens ? ` (${fmt((100 * c.reused_tokens) / c.prompt_tokens)}% of all prompt tokens)` : "";
   const event = c.last_event ? `${c.last_event === "parked" ? "Parked" : "Restored"} ${fmt(c.last_tokens)} tokens, ${since(c.last_at)}` : null;
   facts($("cc-facts"), [
@@ -445,10 +470,23 @@ function renderConvCache(c) {
     ["Reused since start", c.requests ? `${fmt(c.reused_tokens)} tokens${share}` : null],
     ["Parked / restored", c.enabled ? `${fmt(c.parks)} / ${fmt(c.restores)}${c.evictions ? ` · ${fmt(c.evictions)} evicted` : ""}` : null],
     ["Last switch", c.enabled ? event : null],
+    ["Cart riders", k ? (k.last_names.length
+      ? `${fmt(k.last_names.length)} of ${fmt(k.cap)} · ${k.last_names.join(", ")} · ${fmt(k.last_tokens)} of `
+        + `${fmt(k.token_cap)} tokens · ${k.last_mode}${k.last_at ? ` · ${since(k.last_at)}` : ""}`
+      : `none on the last of ${fmt(k.asks)} cart asks`) : null],
+    ["Not riding", k && k.last_skipped.length ? k.last_skipped.map((x) => `${x[0]}: ${x[1]}`).join(" · ") : null],
+    ["Cart sets", k && k.set_names && k.set_names.length ? `kept ${fmt(k.sets)}: ${k.set_names.join("; ")}` : null],
+    ["Standing cart", k && k.standing && k.standing.file
+      ? `${k.standing.file} · ${gb(k.standing.bytes)} GB · ${k.standing.state}` : null],
   ]);
   $("cc-note").textContent = c.enabled
     ? "A request that continues a parked conversation gets its state back instead of reading it again; the oldest goes when the slots or the memory are full."
     : "The engine keeps the last conversation's state, so a follow-up reads only what is new. To keep several conversations (agents taking turns), add \"--conversation-cache-mib\", \"8192\" to the run config's args (docs/DETAILS.md).";
+  if (k) $("cc-note").textContent += k.engine_slots
+    ? " Cart sets are the distinct groups of carts the server attached. The engine parks cart traffic apart in its own quota"
+      + " (--conversation-cache-cart-slots): only another cart evicts one."
+    : " Cart sets are the distinct groups of carts the server has attached: the engine's slots count conversations, not carts,"
+      + " so the two bars are two pools. Add \"--conversation-cache-cart-slots\", \"10\" to park cart traffic apart.";
 }
 
 function renderTotals(t) {
@@ -725,6 +763,18 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   // power and temperature averages (#4968); after the cards block above so that block stays self-contained
   sampleHw(hw, !!live.state && live.state !== "idle" && live.state !== "unloaded", `${totals && totals.since}|${eng.model || ""}`);
 
+  // the drafting ledger: what the drafter proposed, what the target accepted, this run.  A window commits its
+  // accepted drafts plus the token every window commits for free, so tokens/step = 1 + acceptance x (rows - 1).
+  // The sparkline is per request (newest at the right), which is where a conf sweep shows its shape.
+  const dAcc = (totals && totals.drafts_accepted) || 0, dOff = (totals && totals.drafts_offered) || 0;
+  const dRate = dOff ? dAcc / dOff : null;
+  setMetric("drafts", dRate == null ? null : fmt(dRate * 100, 1), "%",
+            dRate == null ? "no drafts this run"
+            : `${fmt(dAcc)} of ${fmt(dOff)} accepted` +
+              (eng.spec ? ` · ${(1 + dRate * Math.max(0, eng.spec - 1)).toFixed(2)} tok/step` : "") +
+              (eng.drafting ? ` · ${eng.drafting === "dflash2" ? "DFlash2" : eng.drafting}` : ""));
+  spark("sp-drafts", requests.map((r) => (r.drafts_offered ? (r.drafts_accepted / r.drafts_offered) * 100 : null)).reverse(), 100);
+
   // the model card (#4968, from PR #4968 by noahark): which model this is (the name appears nowhere else on this tab) and the averages of
   // the server's own totals since it started. Tooltips are plain title= text, like the rest of this tab.
   $("ml-model").title = "Which model this server runs. Apps ask for it by this exact name.";
@@ -819,9 +869,13 @@ function renderAbout(eng, hw, st) {
     ["Context", eng.max_context ? `${fmt(eng.max_context)} tokens` : null],
     ["KV cache", kv ? `${kv}${eng.kv_resident ? `, streamed: ${fmt(eng.kv_resident)} positions per layer in VRAM, the rest in RAM` : ", all in VRAM"}` : null],
     ["Experts in VRAM", eng.expert_slots ? `${fmt(eng.expert_slots)} (${gb((eng.expert_cache_mib || 0) * 1048576)} GB)` : null],
-    // #5080: the MTP line only when the MTP is the drafter (eng.drafting, strata_control/drafting.py engine_info; an engine too old to say had only the MTP)
+    // The drafter's name and the window it captured: `spec` is the engine's resolved width (the build clamps it),
+    // `mtp_max` is the requested one - they differ on an 8-row CUDA build asked for 12.  MTP keeps its own field.
+    // `draft_conf` is the bar in force: the config's at a start, a POST /v1/conf's afterwards.
+    // #5080: the line only when a drafting mode runs (eng.drafting, strata_control/drafting.py engine_info; an
+    // engine too old to say had only the MTP). The fork names DFlash2 beside the MTP.
     // #8052: strata-q4-lite's INFO says spec=mtp|off (a word, no mtp_max): the row then names the layer without a count, never "NaN tokens"
-    ["Speculation", eng.spec && eng.spec !== "off" && (eng.drafting == null || eng.drafting === "mtp") ? `${Number.isFinite(Number(eng.mtp_max || eng.spec)) ? `MTP drafts up to ${Math.max(0, (eng.mtp_max || eng.spec) - 1)} tokens` : "MTP draft layer on"}${eng.lookup ? ", prompt lookup on" : ""}` : null],
+    ["Speculation", eng.spec && eng.spec !== "off" && (eng.drafting == null || eng.drafting === "mtp" || eng.drafting === "dflash2") ? `${Number.isFinite(Number(eng.mtp_max || eng.spec)) ? `${eng.drafting === "dflash2" ? "DFlash2" : "MTP"} drafts up to ${Math.max(0, (eng.mtp_max || eng.spec) - 1)} tokens` : (eng.drafting === "dflash2" ? "DFlash2" : "MTP") + " draft layer on"}${eng.draft_conf != null ? `, conf ${eng.draft_conf}` : ""}${eng.lookup ? ", prompt lookup on" : ""}` : null],
     ["Images", eng.images ? "on" : "off"],
     ["Experimental speed projection", projectionText(eng.cvec)],
   ]);
@@ -1033,6 +1087,7 @@ function markdown(text) {
 // 0.7 / 0.8 / 20 with a presence penalty). Before 0.1.45 the page sent 0.6 itself; a stored 0.6 with the other two
 // values untouched counts as "not set" too.
 const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, esp: true, mcp: true, math: false,
+                  graft: "",
                   chatList: false, chatEdit: false, whileBusy: "wait"};
 const OLD_DEFAULT_TEMPERATURE = 0.6;
 function samplingUntouched(s) {
@@ -1757,6 +1812,17 @@ function openDrawer(open) {
   if (open) { loadDrawer(); loadShared(); loadMcp(); }
 }
 const checked = (id) => $(id).getAttribute("aria-checked") === "true";
+async function loadGraftNames() {
+  // The datalist offers what the LEDGER holds; a store that is off, or a page that cannot reach it,
+  // leaves the box free-typed rather than empty (an absent thing is never silently "not enough").
+  try {
+    const r = await fetch("memory?limit=1", {headers: headers(), cache: "no-store"});
+    if (!r.ok) return;
+    const carts = ((await r.json()).stats || {}).carts || [];
+    $("graft-names").innerHTML = carts.filter(c => c.state !== "retired" && c.file_exists !== false)
+      .map(c => `<option value="${esc(c.name)}"></option>`).join("");
+  } catch (e) { /* the store is off: the field still takes a typed name */ }
+}
 const segValue = (id) => { const b = [...$(id).children].find((x) => x.getAttribute("aria-checked") === "true"); return b ? b.dataset.v : null; };
 function loadDrawer(s = settings) {
   syncThinkingUI();
@@ -1764,6 +1830,10 @@ function loadDrawer(s = settings) {
   for (const b of $("s-thinking").children) b.setAttribute("aria-checked", String(b.dataset.v === curThink));
   $("s-temp").value = s.temperature; $("s-topp").value = s.top_p; $("s-topk").value = s.top_k;
   $("s-max").value = s.max; $("s-seed").value = s.seed;
+  if ($("s-graft")) $("s-graft").value = s.graft || "";   // the graft lever (memory-core): a cart
+  // name here rides X-Strata-Carts-Graft, so the ask STARTS on that cart's saved state instead of
+  // its text - the one lever with no UI until now (audit 2026-11-07, item 9). Empty = today.
+  if ($("graft-names") && !$("graft-names").children.length) loadGraftNames();
   $("s-math").setAttribute("aria-checked", String(!!s.math));
   $("s-show").setAttribute("aria-checked", String(!!s.show));
   $("s-esp").setAttribute("aria-checked", String(s.esp !== false));
@@ -1842,6 +1912,7 @@ $("s-apply").onclick = async () => {
   settings = {thinking: segValue("s-thinking") || "high", temperature: +$("s-temp").value, top_p: +$("s-topp").value,
               top_k: +$("s-topk").value, max: $("s-max").value.trim(), seed: $("s-seed").value.trim(),
               math: checked("s-math"), show: checked("s-show"), esp: checked("s-esp"), mcp: checked("s-mcp"),
+              graft: ($("s-graft") ? $("s-graft").value.trim() : ""),
               chatList: locked ? !!prev.chatList : checked("s-list"), chatEdit: locked ? !!prev.chatEdit : checked("s-edit"),
               whileBusy: segValue("s-busy") || "wait"};
   store.set("sampling", settings);

@@ -122,9 +122,16 @@ class RecipeTests(unittest.TestCase):
                                            "candidate": [12.0, 12.2, 12.1]},
                                "tok_s": 12.1, "seconds": 30}}
 
+        # The exclusivity gate asks two live questions: who owns the local engine lease (runtime.py:210)
+        # and who is up behind it (calibration.py:225). On a box with a server serving, the first answers
+        # 6 and the second names the running instance, so both are pinned and the test means the same
+        # thing on any PC.
         with mock.patch("tools.calibrate.run", side_effect=fake_runner), \
                 mock.patch("strata_control.calibration._hardware_key", return_value="fake-gpu"), \
-                mock.patch("strata_control.calibration._port_active", return_value=False):
+                mock.patch("strata_control.calibration._port_active", return_value=False), \
+                mock.patch("strata_control.runtime.acquire_activity_lease",
+                           side_effect=lambda *a, **kw: os.open(os.devnull, os.O_RDONLY)), \
+                mock.patch("strata_control.runtime.active_managed_instances", return_value=[]):
             first = self._cli("run", "calibrate", "--exclusive")
             second = self._cli("run", "calibrate", "--exclusive")
         self.assertEqual(first[0], 0)

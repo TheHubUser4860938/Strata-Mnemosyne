@@ -27,7 +27,7 @@
 
 ## Models
 
-We recommend **ISTA-DASLab first**, then **Unsloth** and other providers, where a compatible model fits.
+We recommend **ISTA-DASLab first**, then **Unsloth** and other providers, where a compatible model fits. This fork offers more than stock Strata: every family below marks what this fork adds.
 
 <details>
 <summary><img src="docs/media/models/qwen.svg" width="22" alt="" align="middle"> &nbsp;<b>Qwen4-35B-A3B</b></summary>
@@ -38,11 +38,29 @@ We recommend **ISTA-DASLab first**, then **Unsloth** and other providers, where 
 | **Strata Balanced** | 22.64 GB | 24 GiB graphics card |
 | **Strata Ultra** | 28.08 GB | 32 GiB graphics card |
 
-**Unsloth:** UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS.
+**Unsloth:** UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS, UD-Q6_K_XL.
+**SC117 (abliterated):** UD-Q2_K_XL, UD-Q3_K_XL, UD-Q4_K_M, UD-Q5_K_XL, UD-Q8_K_XL.
+**ISTA-DASLab (GSQ-RCO):** IQ2_S, IQ3_XXS, IQ3_S.
+**SC117 (abliterated GSQ-RCO):** IQ2_S, IQ3_XXS.
+**DavidAU (Turbo-Brilliance V2.0):** GSQ-RCO IQ2_S, IQ3_XXS, IQ3_S and Q2_K_XL (Intel Arc); NEO IQ4_XS, Q4_K_M, Q5_K_M, Q6_K, Q8_0.
 
-Every pack starts on a 6 GiB graphics card or a Mac with 16 GiB, and runs faster with more memory.
+Every pack starts on a 6 GiB graphics card or a Mac with 16 GiB, and runs faster with more memory. The GSQ-RCO builds run on NVIDIA and AMD cards with engine 0.1.76 or newer, and carry the draft layer in the file.
+
+This fork adds the SC117 abliterated quants, the ISTA-DASLab and abliterated GSQ-RCO builds, DavidAU's Turbo-Brilliance quants and the Swift family below; stock Strata offers the Strata packs and UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS.
 
 [Strata packs on Hugging Face](https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata)
+
+</details>
+
+<details>
+<summary><img src="docs/media/models/qwen.svg" width="22" alt="" align="middle"> &nbsp;<b>Swift-Qwen4-35B-A3B</b></summary>
+
+**ukisai:** Q4_K_XL, IQ4_XS, IQ3_XXS, Q2_K_XL, Q3_K_XL, Q4_K_M, Q5_K_XL, Q6_K_XL, Q8_K_XL.
+**ukisai (GSQ-RCO):** IQ2_S, IQ3_XXS, IQ3_S.
+
+A fine-tune of Qwen4-35B-A3B by ukisai: the same engine and the same PLE n-gram tables (byte-identical to the Qwen4-35B-A3B ones), and the GSQ-RCO builds carry the draft layer in the file. This family is fork-only; stock Strata does not offer it.
+
+[Swift GGUFs on Hugging Face](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF) · [GSQ-RCO builds](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF)
 
 </details>
 

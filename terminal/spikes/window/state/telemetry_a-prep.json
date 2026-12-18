@@ -1,0 +1,17 @@
+{
+ "tag": "a-prep",
+ "utc": "2026-10-11T11:55:11Z",
+ "memory": {
+  "version": 13,
+  "memories": 0,
+  "by_scope": {},
+  "turns": 2,
+  "turns_pending": 2,
+  "inject": true,
+  "recall_limit": 8,
+  "max_block_chars": 6000,
+  "pinned_blocks": 1,
+  "db": "$HOME/Projects/Strata-MAM-cartrige-mod/Strata-data/memory-eval/memory.db"
+ },
+ "prefix_counters": {}
+}

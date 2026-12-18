@@ -151,7 +151,11 @@ class CatalogRules(unittest.TestCase):
                                 "UD-Q2_0", "UD-IQ2_XS", "UD-Q2_K_XL", "UD-IQ3_XXS", "UD-Q3_K_XL", "UD-IQ4_XS-v31", "UD-Q4_K_XL", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL",
                                 "SQ-64", "SQ-96", "SQ-128",
                                 "SQ-20", "SQ-15", "SQ-10", "GSQ-RCO-IQ3_S",
-                                "Compact", "Balanced", "Ultra", "UD-IQ4_XS", "UD-Q4_K_M"})   # 0.2.26: Qwen4-35B-A3B's tiers and its UD-IQ4_XS (released); UD-Q4_K_M (#7902) as UD-Q4_K_XL; Unsloth's sets + Hy4-Flash + Inkling-2-Mini's offered builds on Mac (UD-Q4_K_XL is both Qwen's Unsloth size and Inkling's); the other Inkling quants are not offered
+                                # Qwen4-35B-A3B on a Mac (0.2.26): the three .strata tiers run through the converted GGUF and the GGUF quants share the model folder; Qwen4's UD-IQ4_XS, UD-Q4_K_M and UD-Q8_K_XL are new
+                                # names, and the rest collide with Qwen3.8's Unsloth sizes. 0.2.26 also adds Inkling-2-Mini's three abliterated builds. 2026-12-14 adds DavidAU's five Turbo-Brilliance
+                                # NEO quants (the same engine reads them; their names are new, the GSQ-RCO files stay off a Mac as ISTA's and SC117's are).
+                                "Compact", "Balanced", "Ultra", "UD-IQ4_XS", "UD-Q4_K_M", "UD-Q8_K_XL", "SQ-20-abliterated", "SQ-15-abliterated", "SQ-10-abliterated",
+                                "TBrill-IQ4_XS", "TBrill-Q4_K_M", "TBrill-Q5_K_M", "TBrill-Q6_K", "TBrill-Q8_0"})   # Unsloth's sets + Hy4-Flash + Inkling-2-Mini's offered builds on Mac (UD-Q4_K_XL is both Qwen's Unsloth size and Inkling's); the other Inkling quants are not offered
             self.assertLessEqual(kq, set(rows))
             self.assertEqual([r.model for r in rows.values() if r.recommended], ["Q2_0"])
             self.assertEqual((rows["Q2_0"].verdict, rows["Q2_0"].words), ("slower", "may run slower"))

@@ -197,9 +197,14 @@ def install_logprobs():
     keys = Eng.sampling_keys
 
     def sampling_keys(sampling, **kw):
+        # `**kw` is the drift fix (0.2.20): the server calls this with split=, hy4= and inkling=, and a
+        # wrapper that names each keyword has to be edited the release after every new shape engine -
+        # 0.2.15 `split=`, 0.2.18 `hy4=`, 0.2.19 `inkling=`. Dropping one hands the split engine the
+        # shared key set (a cache miss on every prompt) and the shape parsers the keys they refuse.
         s = sampling or {}
         k = top_logprobs(s)
-        return keys(s, **kw) + (f" logprobs={k}" if k is not None else "")
+        drop_lp = bool(kw.get("hy4") or kw.get("inkling") or kw.get("ling32") or kw.get("q4s"))   # all four parsers refuse logprobs (serve/hy4_kind.py, serve/inkling_kind.py, serve/ling32_kind.py, serve/qwen4_kind.py)
+        return keys(s, **kw) + ("" if drop_lp else (f" logprobs={k}" if k is not None else ""))
     Eng.sampling_keys = staticmethod(sampling_keys)
 
     generate = Eng.generate

@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strata - Memory</title>
+<link rel="icon" href="/web/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/web/tokens.css">
+<link rel="stylesheet" href="/web/components.css">
+<link rel="stylesheet" href="/web/app.css">
+<link rel="stylesheet" href="/web/memory.css">
+<script defer src="/web/memory.js"></script>
+</head>
+<body>
+<header class="st-header"><a class="st-header__brand" href="/">Strata</a><nav class="st-tabs" role="tablist" aria-label="Views"><a class="st-tab" role="tab" href="/"><svg class="st-icon st-icon--sm"><use href="/web/sprite.svg#i-chat"/></svg>Chat</a><a class="st-tab" role="tab" href="/#monitor"><svg class="st-icon st-icon--sm"><use href="/web/sprite.svg#i-activity"/></svg>Monitor</a><a class="st-tab" role="tab" href="/memory-ui" aria-selected="true"><svg class="st-icon st-icon--sm"><use href="/web/sprite.svg#i-memory"/></svg>Memory</a><a class="st-tab" role="tab" href="/#about"><svg class="st-icon st-icon--sm"><use href="/web/sprite.svg#i-info"/></svg>About</a></nav><span class="st-header__spacer"></span><div class="controls"><button id="key">API key</button><button id="theme" aria-label="Switch color theme">Light / dark</button></div></header>
+<main>
+<div><h1>Memory</h1><p class="sub">What this server remembers between conversations - the store every client shares.</p></div>
+<div id="error" class="notice" role="status" hidden></div>
+<div class="cards">
+  <div class="card"><div class="label">Facts</div><div class="value" id="rows">-</div><div class="small" id="rowsub"></div></div>
+  <div class="card"><div class="label">Docs</div><div class="value" id="docs">-</div><div class="small" id="docssub">the corpus routing map, not counted as facts</div></div>
+  <div class="card"><div class="label">Curation</div><div class="value" id="pending">-</div><div class="small" id="pendsub"></div></div>
+  <div class="card"><div class="label">Semantic arm</div><div class="value" id="embed">-</div><div class="small" id="embedsub"></div></div>
+  <div class="card"><div class="label">At rest</div><div class="value" id="rest">-</div><div class="small" id="restsub"></div></div>
+  <div class="card"><div class="label">Standing cart</div><div class="value" id="c-state">-</div>
+    <div class="small" id="c-sub">the persona files, K/V-resident from the first token</div>
+    <div class="small" style="margin-top:8px"><button id="tierflip" title="tier-2 carries the standing files; tier-3 carries the shelved facts as text">Carry facts</button></div></div>
+</div>
+
+<!-- The workspace (2026-11-24, the owner's ask: clone obsidian.md's UI). Three panes, the way
+     the app reads: an explorer of shelves on the left, the note you are in the middle with real
+     tabs, and the graph on the right with its own tab. Below it, in the app's own order: the
+     ledger the notes are rows of, and the cartridge the engine loads at boot. -->
+<div class="ws">
+
+  <aside class="ws-side">
+    <div class="side-head">Explorer</div>
+    <div class="side-search"><input id="g-jump" type="text" autocomplete="off" spellcheck="false"
+        placeholder="Quick switcher  Ctrl-O"><div id="g-jumplist" hidden></div></div>
+    <div class="side-tree" id="gv-tree"></div>
+  </aside>
+
+  <section class="ws-main">
+    <div class="ws-tabrow">
+      <div class="ws-tabs" id="ws-tabs"></div>
+      <div class="ws-actions" id="ws-actions">
+        <button id="g-notelocal" title="centre the graph on this note">Local graph</button>
+        <button id="g-notedbl" title="open the rows this note names, in the ledger below">Ledger</button>
+      </div>
+    </div>
+    <div class="ws-content" id="g-note"><div class="gv-empty">Open a note: pick one in the explorer,
+      click a dot in the graph, or hit Ctrl-O.</div></div>
+
+    <!-- The graph is a TAB of the same pane, the way it is in the app: notes and the map share
+         the centre, and the tab strip is how you move between them. -->
+    <div class="ws-graph" id="g-view" hidden>
+    <div class="g-bar">
+      <button id="g-build" class="primary" title="read the shelves and ask what belongs with what">Run a pass</button>
+      <button id="g-merge" title="graph only the facts stored since the last pass and merge them in">Graph new facts</button>
+      <span class="small" id="g-progtxt">no pass running</span>
+    </div>
+    <div class="g-bar">
+      <button id="g-mode" title="show the whole graph, or the neighbourhood of the open note">Local</button>
+      <span class="small" id="g-depthbox" hidden>depth
+        <select id="g-depth" title="how many hops out the local graph walks">
+          <option value="1" selected>1 hop</option><option value="2">2 hops</option><option value="3">3 hops</option>
+        </select></span>
+      <span style="flex:1"></span>
+      <button id="g-back" title="the note you were reading before" disabled>‹</button>
+      <button id="g-fwd" title="the note you were reading after" disabled>›</button>
+    </div>
+    <canvas id="g-canvas"></canvas>
+    <div class="g-cap" id="g-cap"></div>
+    <div class="g-tabs">
+      <button id="gv-notes" class="primary">Notes</button>
+      <button id="gv-out">Outgoing</button>
+      <button id="gv-back">Linked from</button>
+      <span style="flex:1"></span>
+      <span class="small" id="gv-sub">the whole graph, grouped by shelf</span>
+    </div>
+    <ul class="g-list" id="g-list"><li class="gv-empty">Loading...</li></ul>
+    </div>
+  </section>
+</div>
+
+<div class="g-strip cards">
+  <div class="card"><div class="label">Nodes</div><div class="value" id="g-nodes">-</div><div class="small">one node per fact the graph placed</div></div>
+  <div class="card"><div class="label">Edges</div><div class="value" id="g-edges">-</div><div class="small">relations the model read between facts</div></div>
+  <div class="card"><div class="label">Graphed</div><div class="value" id="g-graphed">-</div><div class="small" id="g-graphedsub">facts the graph names, over the live facts</div></div>
+  <div class="card"><div class="label">Communities</div><div class="value" id="g-comm">-</div><div class="small">what the graph thinks the shelves are</div></div>
+  <div class="card"><div class="label">Last pass</div><div class="value" id="g-built">-</div><div class="small" id="g-builtsub">a pass is LLM work on the served model</div></div>
+</div>
+
+<div id="t3wrap" class="band">
+  <div class="band-head"><h2>Ledger</h2><span class="small">the rows themselves - the graph is the map, this is the ground truth under it</span></div>
+  <div class="panel">
+    <div class="panel-bar">
+      <label class="sr" for="q">Search the store</label>
+      <input id="q" placeholder="Search the store - words of the question">
+      <label class="sr" for="scope">Scope</label>
+      <input id="scope" placeholder="scope (optional)" style="width:150px" list="scopes">
+      <label class="sr" for="klass">Shelf</label>
+      <input id="klass" placeholder="class (POL,USR)" style="width:140px" list="shelves">
+      <button id="search" class="primary">Search</button>
+      <button id="browse">Browse recent</button>
+      <label class="small" style="display:flex;align-items:center;gap:6px;margin-left:auto">
+        <input type="checkbox" id="inval" style="width:auto"> superseded
+      </label>
+    </div>
+    <datalist id="scopes"></datalist>
+    <datalist id="shelves"></datalist>
+    <div class="panel-bar" style="border-bottom:1px solid var(--st-line-soft)"><span class="small" id="caption">the fifty most recent facts</span></div>
+    <ul class="facts" id="list"><li class="empty">Loading...</li></ul>
+  </div>
+  <div class="panel">
+    <div class="panel-bar"><h2 style="margin:0;font-size:17px">Add a fact</h2></div>
+    <div class="addrow" style="flex-direction:column;align-items:stretch">
+      <textarea id="addtext" placeholder="One fact per line, as it should be remembered."></textarea>
+      <div class="addrow" style="padding:0">
+        <label class="sr" for="addclass">Shelf for the new fact</label>
+        <input id="addclass" placeholder="class (optional)">
+        <label class="sr" for="addscope">Scope for the new fact</label>
+        <input id="addscope" placeholder="scope (optional)">
+        <button id="remember" class="primary">Remember</button>
+        <span class="small" id="addnote"></span>
+      </div>
+    </div>
+  </div>
+</div><!-- /t3wrap -->
+
+<div id="t2wrap" class="band">
+  <div class="band-head"><h2>At boot</h2><span class="small">the cartridge is K/V furniture: it loads once, rotates when a persona file moves, and needs nothing from you</span></div>
+  <div class="cards">
+    <div class="card"><div class="label">Carts</div><div class="value" id="c-carts">-</div><div class="small" id="c-cartsub"></div></div>
+    <div class="card"><div class="label">Standing text</div><div class="value" id="c-facts">-</div><div class="small" id="c-factsub"></div></div>
+    <div class="card"><div class="label">Index</div><div class="value" id="c-index">-</div><div class="small" id="c-indexsub"></div></div>
+    <div class="card"><div class="label">Re-seed window</div><div class="value" id="c-window">-</div><div class="small" id="c-windowsub"></div></div>
+  </div>
+  <div class="panel">
+    <div class="panel-bar"><h2 style="margin:0;font-size:17px">Slot vault</h2><button id="reseed" hidden>Reseed cartridge</button><button id="purge" hidden title="Delete bench slot saves older than 7 days; the standing cart and the applied file stay">Clear old saves</button><span class="small" id="vaultnote">one standing cartridge per engine pin; the rest are bench slot saves</span></div>
+    <ul class="facts" id="files"><li class="empty">Loading...</li></ul>
+  </div>
+  <div class="panel">
+    <div class="panel-bar"><h2 style="margin:0;font-size:17px">Cart ledger</h2><span class="small">one experience, one cartridge - staleness is annotated, re-mints run in the sweep window, never on your turns</span></div>
+    <ul class="facts" id="carts"><li class="empty">-</li></ul>
+  </div>
+  <div class="panel">
+    <div class="panel-bar"><h2 style="margin:0;font-size:17px">Index labels (MEM/CAT)</h2><span class="small">the card catalog of the browsable shelves - written by the catalog tick</span></div>
+    <ul class="facts" id="catlog"><li class="empty">-</li></ul>
+  </div>
+</div>
+<footer>Every operation here is the same <code>/memory</code> API any client uses. The <b>graph</b> is how the memories are navigated, the <b>ledger</b> is the Postgres rows under it, the <b>cart</b> is the tier-2 standing text the engine loads at boot (<code>/memory {op:"cartridge"}</code>) - and the <b>vault</b> at <code>~/vaults/strata</code> is the same rows as markdown, one command to rebuild.</footer>
+</main>
+</body>
+</html>

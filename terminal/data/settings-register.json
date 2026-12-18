@@ -4057,6 +4057,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_BOUNDARY_CAPTURE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/prefill/boundary_cart.hpp",
+     "line": 126,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "prefill",
+   "note": "the boundary-cart capture: a directory name arms it, read once per process (engine/include/strata/prefill/boundary_cart.hpp:126) - the CUT3/boundary cart line's instrument (the fork)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_BW_Q4",
    "backends": [
     "cuda-hip"
@@ -7051,6 +7084,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_DENSE_Q8",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/native_dense.cpp",
+     "line": 210,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "core",
+   "note": "1 takes upstream's Q8_0 copy of the native dense gate (engine/src/core/native_dense.cpp:210); off keeps the BF16 rows - the boot line says 300 native matrices (BF16) against 301",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_DENSE_SLAB_MIB",
    "backends": [
     "sycl"
@@ -9565,6 +9631,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_DRAFT_CONF_STAIR",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/spec/window_rule.hpp",
+     "line": 70,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": "1.0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "spec",
+   "note": "the draft-confidence staircase: < 1 admits late rows cheaper (the window widens), > 1 tightens the tail, 1.0 is the rule that measured conf 0.6 on this box (engine/include/strata/spec/window_rule.hpp:70); the box boots 0.95",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_DRAFT_COSTS_LEARN",
    "backends": [
     "cuda-hip"
@@ -10984,6 +11083,45 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_EXPERT_CACHE_SPLIT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 10306,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 10577,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "program",
+   "note": "the per-layer expert-cache quota: a SIZING decision, not a post-open band move (engine/src/program/generate.cpp:10435) - only read with --expert-cache-per-layer",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_EXPERT_I8",
    "backends": [
     "cuda-hip"
@@ -11025,6 +11163,45 @@
    "status": "rollback",
    "owner": "kernels",
    "note": "CUDA / HIP, not a user setting. Unset: the HIP cards gfx1030 / gfx1031 / gfx1032 (RX 6000 series RDNA2, no matrix cores) run a prompt layer's expert groups on our own int8 dot-product kernels (native_expert_i8) for the gate/up formats IQ2_XXS, IQ2_XS, IQ3_XXS, IQ3_S and IQ2_S with an IQ4_NL or Q2_0 down, in the prompt path's MMQ groups of 256 entries or more (include/strata/kernels/i8_expert_rule.hpp); every other card is unchanged in a build with MMQ. In a build without llama.cpp's MMQ (-DSTRATA_MMQ=OFF, or HIP without STRATA_PREFILL_MMQ) unset means on for every card and every layer the kernel covers that the fused kernels and the staged group entry do not take (otherwise the layer would run on the per-expert FP16 path); on a Tesla P100 (compute capability 6.0, no dp4a) that default applies only to prompt chunks under the stream floor (stream_all_min, 1,024 tokens), the FP16 path from it up, as the build with MMQ does there. =0 goes back to the old kernels on that class, or to the FP16 path in a build without MMQ (the way back). =1 asks for the int8 kernels on any card (a layer the fused kernels take stays on them; on a card with fused kernels set STRATA_PF_FUSED=0 as well) . The Qwen3.6 engine (strata-q36) asks the same question per layer (include/strata/kernels/q36_prompt_route.hpp): the fused kernels, then these kernels when this is set to 1, then MMQ, then these kernels when it is not 0, then the grouped kernels; the gate/up formats Q4_K, Q5_K, Q6_K and Q8_0 with a Q5_K, Q6_K, Q8_0 or Q5_1 down are covered there, and a chunk whose experts average under 7 rows (6 on a P100) takes the grouped kernels. Goes away with MMQ (release C) or stays as the only path.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_EXPERT_LAYER_STATS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 10571,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 10881,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "research",
+   "owner": "program",
+   "note": "= 1 arms the per-layer residency counters so a quota change is measured, not guessed (engine/src/program/generate.cpp:10708; armed on the stages too at 11081, since a split's stages own the decode)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -44560,6 +44737,39 @@
    "status": "default",
    "owner": "program",
    "note": "[auto] described as on by default (docs/UNSLOTH_Q4.md:201)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_LOOKAHEAD_KS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 11273,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "10",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "program",
+   "note": "the lookahead's k-step width, code default 10 (engine/src/program/generate.cpp:11273)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -92286,6 +92496,39 @@
    "status": "default",
    "owner": "program",
    "note": "Windows WDDM discrete GPUs: enforces tiered free-VRAM safety floor (1280/960/640/448 MiB) after all late allocations so driver 595+/621.01 never pages VRAM to host RAM (#6128/#5915). Set =0 to disable.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_WINDOW_AHEAD",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/dflash2.cpp",
+     "line": 1029,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "core",
+   "note": "= 1 allocates the pinned [kDrafts][N] rows the block graph copies its final hidden into, so the lookahead reaches past the last tap layer for an unverified window (engine/src/core/dflash2.cpp:1029); off, the graphs and copy traffic are exactly what they were",
    "retire_after": "",
    "retired_in": ""
   },

@@ -43,9 +43,9 @@ class MacGgufFit(unittest.TestCase):
     def test_the_mode_follows_the_need(self):
         for pool in (16, 24, 32, 48, 64, 128):
             for b in F.GGUF_BUILDS:
-                a = advise(pool, b)
-                need = QF.gguf_plan(pool, pool, unified=True, ctx=8192, mtp=True, kv=F.kv_default(b), build=b)
-                fits = need[0] + QF.gguf_ple_bytes(b) / QF.GIB <= pool - QF.UMA_RESERVE_GIB
+                a = advise(pool, b)                                               # with no table named, the fit rule asks for the most precise one the pool holds
+                need = QF.gguf_plan(pool, pool, unified=True, ctx=8192, mtp=True, kv=F.kv_default(b), build=b, ple=a["ple"])
+                fits = need[0] + QF.gguf_ple_bytes(b, a["ple"]) / QF.GIB <= pool - QF.UMA_RESERVE_GIB
                 self.assertEqual(a["mode"], "unified" if fits else "drive", (pool, b))
                 self.assertEqual(bool(a["warnings"]), not fits, (pool, b, a["warnings"]))
 

@@ -33,7 +33,7 @@ bool gr_norm_down_silu_r16(const uint16_t* R16, const float* rs, const float* w_
 bool gr_upmix(const uint16_t* lo16, const uint16_t* w_up, const float* R, const float* rs, const float* w_norm,
               float* mixed, uint16_t* mixed16, uint16_t* mixed_h, int64_t T, void* stream, bool r16 = false);
 void gr_write_norm_rs(float* R, const float* bo, const float* inj, int64_t inj_ld, const float* w_norm_next, float eps,
-                      float* rs, uint16_t* xn16, int64_t T, void* stream, uint16_t* xn16_lo = nullptr,
+                      float* rs, uint16_t* xn16, int64_t T, int64_t k, void* stream, uint16_t* xn16_lo = nullptr,
                       int64_t ldx = 0, bool f16img = false, bool r16 = false);
 /// CUDA (STRATA_PF_FUSE_COMBINE_WRITE, desktop sm_120 default on / =0 opt-out): returns whether the 1-block-per-token
 /// fused write / MoE-combine+write path is enabled on the current CUDA device.
@@ -42,29 +42,29 @@ bool pf_fuse_combine_write_on();
 /// Deterministic 1-block-per-token (0 atomics, 0 memsets). Falls back cleanly if alignment / backend unsupported.
 bool gr_write_norm_rs_inject(float* R, const float* bo, const float* inj, int64_t inj_ld, const float* w_norm_next,
                              const uint16_t* w_inj_next, float eps, float* rs, uint16_t* xn16, float* inj_next_out,
-                             int64_t T, void* stream, uint16_t* xn16_lo = nullptr, int64_t ldx = 0,
+                             int64_t T, int64_t k, void* stream, uint16_t* xn16_lo = nullptr, int64_t ldx = 0,
                              bool f16img = false, bool r16 = false);
 /// CUDA (STRATA_PF_FUSE_COMBINE_WRITE): fused FP32 moe_combine + gr_write_norm_rs (eliminates bo DRAM round-trip,
 /// 100% bit-exact vs moe_combine4_kernel + gr_write_norm_rs_kernel). Returns false if alignment / backend unsupported.
 bool gr_combine_f32_write_norm_rs(float* R, const float* Dm, const int32_t* slot, const float* w, const float* shared,
                                   const float* sg, const float* inj, int64_t inj_ld, const float* w_norm_next,
-                                  float eps, float* rs, uint16_t* xn16, int64_t T, void* stream,
+                                  float eps, float* rs, uint16_t* xn16, int64_t T, int64_t k, void* stream,
                                   uint16_t* xn16_lo = nullptr, int64_t ldx = 0, bool f16img = false, bool dm16 = false, bool r16 = false);
-/// CUDA/HIP: gr_combine_f32_write_norm_rs + fused next-half HC inject dot product into inj_next_out [T, HC].
+/// CUDA: gr_combine_f32_write_norm_rs + fused next-half HC inject dot product into inj_next_out [T, HC].
 bool gr_combine_f32_write_norm_rs_inject(float* R, const float* Dm, const int32_t* slot, const float* w,
                                          const float* shared, const float* sg, const float* inj, int64_t inj_ld,
                                          const float* w_norm_next, const uint16_t* w_inj_next, float eps, float* rs,
-                                         uint16_t* xn16, float* inj_next_out, int64_t T, void* stream,
+                                         uint16_t* xn16, float* inj_next_out, int64_t T, int64_t k, void* stream,
                                          uint16_t* xn16_lo = nullptr, int64_t ldx = 0, bool f16img = false, bool dm16 = false, bool r16 = false);
 /// CUDA (STRATA_PF_DM16): fused FP16-Dm moe_combine + gr_write_norm_rs [+ next-half HC inject].
 bool gr_combine_f16_write_norm_rs(float* R, const uint16_t* Dm16, const int32_t* slot, const float* w, const float* shared,
                                   const float* sg, const float* inj, int64_t inj_ld, const float* w_norm_next,
-                                  float eps, float* rs, uint16_t* xn16, int64_t T, void* stream,
+                                  float eps, float* rs, uint16_t* xn16, int64_t T, int64_t k, void* stream,
                                   uint16_t* xn16_lo = nullptr, int64_t ldx = 0, bool f16img = false);
 bool gr_combine_f16_write_norm_rs_inject(float* R, const uint16_t* Dm16, const int32_t* slot, const float* w,
                                          const float* shared, const float* sg, const float* inj, int64_t inj_ld,
                                          const float* w_norm_next, const uint16_t* w_inj_next, float eps, float* rs,
-                                         uint16_t* xn16, float* inj_next_out, int64_t T, void* stream,
+                                         uint16_t* xn16, float* inj_next_out, int64_t T, int64_t k, void* stream,
                                          uint16_t* xn16_lo = nullptr, int64_t ldx = 0, bool f16img = false);
 /// CUDA (STRATA_PF_R16): Scaled-FP16 hyper-connection residual R16 = fp16(R * 0.25f) (10-bit mantissa, halves all R DRAM).
 void gr_f32_to_r16(const float* R, uint16_t* R16, int64_t n, void* stream);
@@ -174,8 +174,8 @@ void gdn_recurrence_state_only(float* state, const float* h, const float* gate, 
                                int64_t T, void* stream);
 
 // ---- MoE
-/// softmax over 512, top-10 (ties to the lower id), weights renormalised over the ten (the native router).
-void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, void* stream, int64_t ld = 0);
+/// softmax over the experts, top-k (k the --active-experts runtime value; ties to the lower id), weights
+void route(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, int64_t k, void* stream, int64_t ld = 0);
 /// Expert blob (Strata pack layout, Q2_0) -> BF16 matrices: gate/up interleaved [1280, 2560], down [2560, 640].
 void blob_dequant(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* stream);
 /// h16[n, r] = fp16(silu(gu[n, 2r]) * gu[n, 2r + 1])   (the interleaved expert gate/up)
@@ -201,10 +201,10 @@ void fewrows_record(void* rec, const void* blob, int ne, int o0, void* stream);
 void gather_rows16(const uint16_t* x16, const int32_t* src, uint16_t* dst16, int64_t n, int64_t width, void* stream);
 /// bo[t, :] = shared[t, :] * sigmoid(sg[t]) + sum_k w[t, k] * D[slot[t, k], :]
 void moe_combine(const float* D, const int32_t* slot, const float* w, const float* shared, const float* sg, float* bo,
-                 int64_t T, void* stream, const float* row_sd = nullptr);
+                 int64_t T, int64_t k, void* stream, const float* row_sd = nullptr);
 /// moe_combine with the expert rows as FP16 (2,560 halves a row, fused::dm_f16_used()); shared and bo 16-byte aligned.
 void moe_combine16(const uint16_t* Dm16, const int32_t* slot, const float* w, const float* shared, const float* sg, float* bo, int64_t T,
-                   void* stream);
+                   int64_t k, void* stream);
 /// Layer-major prefill (STRATA_PREFILL_LAYER_MAJOR=1): acc[t, :] = shared[t, :] * sigmoid(sg[t]) - the shared expert's
 /// part of moe_combine, written before the routed experts are known.
 void moe_shared_init(const float* shared, const float* sg, float* acc, int64_t T, void* stream);
@@ -217,11 +217,12 @@ void moe_scatter_add(const float* Dm, const int32_t* u_tok, const int32_t* u_off
 /// D[slot[t, k], :], in k order) + peer[t, :] + shared[t, :] * sigmoid(sg[t]).  `peer` (the peer's per-token sums)
 /// may be mapped host memory.
 void moe_combine_peer(const float* D, const int32_t* slot, const float* w, const float* shared, const float* sg,
-                      const float* peer, int64_t rows_local, float* bo, int64_t T, void* stream);
-/// sum[t, :] += wk[p] * rows[r, :] with p = pair[r], t = p / 10 (the routed pair's token), for n rows of ONE expert
+                      const float* peer, int64_t rows_local, float* bo, int64_t T, int64_t k, void* stream);
+/// sum[t, :] += wk[p] * rows[r, :] with p = pair[r], t = p / k (the routed pair's token), for n rows of ONE expert
 /// (no token twice: launches in a fixed expert order make the sums repeatable).  After eddoursul/Strata's
 /// moe_scatter_add (f8de703).
-void peer_scatter_add(float* sum, const float* rows, const float* wk, const int32_t* pair, int64_t n, void* stream);
+void peer_scatter_add(float* sum, const float* rows, const float* wk, const int32_t* pair, int64_t n, int64_t k,
+                      void* stream);
 /// The same for a group of experts in one launch (a token may recur): token tok[b] adds its rows list[start[b] ..
 /// start[b + 1]) in that order (the experts' order), row r at rows[r - r0]: bitwise the per-expert launches'.
 /// eddoursul/Strata's moe_gather_add, with the weight looked up through the row's pair.
@@ -229,7 +230,7 @@ void peer_gather_add(float* sum, const float* rows, int64_t r0, const float* wk,
                      const int32_t* start, const int32_t* list, int64_t n_tok, void* stream);
 /// moe_combine_peer with the peer's sums in FP16 (`peer16`, may be mapped host memory)
 void moe_combine_peer16(const float* D, const int32_t* slot, const float* w, const float* shared, const float* sg,
-                        const uint16_t* peer16, int64_t rows_local, float* bo, int64_t T, void* stream);
+                        const uint16_t* peer16, int64_t rows_local, float* bo, int64_t T, int64_t k, void* stream);
 /// y = FP16 bits of x, saturated at +-65504 (the peer's sums on their way back; eddoursul/Strata 2acfac4)
 void sums_to_f16(const float* x, uint16_t* y, int64_t n, void* stream);
 /// dst[0, n) = FP32 of the FP16 src[0, n) (n a multiple of 8, 16-byte aligned; src may be mapped host memory)

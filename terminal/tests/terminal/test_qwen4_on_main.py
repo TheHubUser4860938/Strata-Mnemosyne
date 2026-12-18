@@ -131,10 +131,10 @@ class TestQwen4OnMainSwitchAndRouting(unittest.TestCase):
             # With Loop on Compact -> compact coda; on Balanced -> universal coda
             args_loop = F.main_engine_args(mp, "/m/PLE.gguf", loop="/m/Loop.safetensors", build="Compact", backend="cuda")
             i = args_loop.index("--loop-adapter")
-            self.assertEqual(args_loop[i:i + 6], ["--loop-adapter", "/m/Loop.safetensors", "--loop-passes", "2", "--loop-coda", "compact"])
+            self.assertEqual(args_loop[i:i + 6], ["--loop-adapter", "/m/Loop.safetensors", "--loop-passes", str(F.LOOP_STEPS), "--loop-coda", "compact"])
             args_loop_b = F.main_engine_args(mp, "/m/PLE.gguf", loop="/m/Loop.safetensors", build="Balanced", backend="cuda")
             j = args_loop_b.index("--loop-adapter")
-            self.assertEqual(args_loop_b[j:j + 6], ["--loop-adapter", "/m/Loop.safetensors", "--loop-passes", "2", "--loop-coda", "universal"])
+            self.assertEqual(args_loop_b[j:j + 6], ["--loop-adapter", "/m/Loop.safetensors", "--loop-passes", str(F.LOOP_STEPS), "--loop-coda", "universal"])
 
             # write_main_profile prefers calibrated profile (81,944 B) and falls back to uniform when absent
             prof_cal = root / "prof_cal.bin"
@@ -377,7 +377,7 @@ class TestServeMainDialectAndHealth(unittest.TestCase):
                 args_loop = server.engine_args(cfg_loop, "C:/eng/strata.exe", announce=False)
             self.assertNotIn("--mtp", args_loop)
             i = args_loop.index("--loop-adapter")
-            self.assertEqual(args_loop[i:i + 6], ["--loop-adapter", str(loop_file), "--loop-passes", "2", "--loop-coda", "compact"])
+            self.assertEqual(args_loop[i:i + 6], ["--loop-adapter", str(loop_file), "--loop-passes", str(F.LOOP_STEPS), "--loop-coda", "compact"])
             self.assertTrue(K.loop_direct_default(cfg_loop))
 
             # If MTP.strata referenced by experts.txt is deleted, MTP degrades cleanly without blocking start

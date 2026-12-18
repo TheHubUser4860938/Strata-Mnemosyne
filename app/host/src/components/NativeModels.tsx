@@ -74,11 +74,11 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const selectedFamily = families.find(f => f.family === family || f.sizes.some(size => size.sourceFamily === family)) ?? families[0], selectedSize = selectedFamily?.sizes.find(s => s.id === size) ?? selectedFamily?.sizes[0];
     const isHy4Selected = isNativeStrataFamily(selectedFamily?.family);        // Hy4-Flash, Inkling-2-Mini or Ling-3.2-Air: a native program, none of the Flash-Next options
     const isLingSelected = selectedFamily?.family === LING_FAMILY, ling = isLingSelected ? selectedSize?.ling32 ?? null : null;
-    const isQ4Selected = selectedFamily?.family === QWEN4_FAMILY, q4 = isQ4Selected ? selectedSize?.qwen4 ?? null : null, q4Own = isQ4Selected && !selectedSize?.custom, q4LoopReady = q4Own && qwen4LoopReady(selectedSize?.model, q4?.backend), q4Kv = isQ4Selected ? qwen4KvPick(selectedSize?.model, q4?.backend, kv, q4?.kv_choices, q4?.kv) : kv;        // Qwen4-35B-A3B: Loop (2 steps) is for Strata's own quantization only
+    const isQ4Selected = selectedFamily?.family === QWEN4_FAMILY, q4 = isQ4Selected ? selectedSize?.qwen4 ?? null : null, q4Own = isQ4Selected && !selectedSize?.custom, q4LoopReady = q4Own && qwen4LoopReady(selectedSize?.model, q4?.backend), q4Kv = isQ4Selected ? qwen4KvPick(selectedSize?.model, q4?.backend, kv, q4?.kv_choices, q4?.kv) : kv;        // Qwen4-35B-A3B: Loop (3 steps) is for Strata's own quantization only
     const q4NoEngine = !!q4 && q4.engine_exists === false;
     // The word table (PLE) choice of a kquants build or GSQ-RCO-IQ3_S (Control's ple_options; none elsewhere): Standard (the default) or Full precision (BF16). A change goes through setup, which downloads only the missing table.
     const q4PleOptions = q4Own && isQwen4GgufBuild(selectedSize?.model) ? q4?.ple_options ?? [] : [];
-    // Drafting for Qwen4 and Ling: their draft layer (MTP). Qwen4: off while the engine has none for this build, or while Loop (2 steps) is on (qwen4_family.loop_drops_mtp: a Mac tier keeps it)
+    // Drafting for Qwen4 and Ling: their draft layer (MTP). Qwen4: off while the engine has none for this build, or while Loop (3 steps) is on (qwen4_family.loop_drops_mtp: a Mac tier keeps it)
     const q4MtpReady = !!q4 && qwen4MtpReady(selectedSize?.model, undefined, q4.backend), q4MtpPaused = q4MtpReady && q4Own && q4LoopReady && q4Loop === 'on' && (isQwen4GgufBuild(selectedSize?.model) || q4?.backend !== 'metal');
     const draftLayerShown = (!!q4 && q4.engine_exists !== false) || (!!ling && ling.engine_exists !== false && !ling.mac), draftLayerLocked = !!q4 && (!q4MtpReady || q4MtpPaused);
     // 0.2.33 (owner: "make sure everyone can select DFlash2 if they want"): every Qwen4 build lists DFlash2; where this PC cannot run it the entry is disabled with Control's one line why (q4.dflash2_note), never hidden
@@ -425,9 +425,9 @@ export function NativeProgress({ job, label }: {
         {error ? <ErrorNotice message={error}/> : null}
     </section>;
 }
-/** Qwen Qwen4-35B-A3B on the Models page: the one choice no other model has, Loop (2 steps), with an info icon after its label.  Nothing else is written under the model (no memory plan, fit or format notes);
+/** Qwen Qwen4-35B-A3B on the Models page: the one choice no other model has, Loop (3 steps), with an info icon after its label.  Nothing else is written under the model (no memory plan, fit or format notes);
  *  the draft layer is the Drafting dropdown above.  Loop is offered for Strata's own quantization only and is off unless chosen. */
-export const LOOP_INFO = "Looped transformer loops over each word twice. Performance will be slower but the quality of response will be higher with much less thinking.";
+export const LOOP_INFO = "Looped transformer loops over each word three times. Performance will be slower but the quality of response will be higher with much less thinking.";
 function LoopInfo() {
     const [anchor, setAnchor] = useState<HTMLElement | null>(null);
     const close = () => setAnchor(null);
@@ -437,13 +437,13 @@ function LoopInfo() {
     </>;
 }
 function Qwen4Plan({ selectedModel, q4, loop, onLoop, loopOffered, pleOptions, ple, onPle, pleBaseGb, disabled }: { q4: NonNullable<CatalogVersion['qwen4']>; loop: string; onLoop: (v: string) => void; loopOffered: boolean; pleOptions: NonNullable<NonNullable<CatalogVersion['qwen4']>['ple_options']>; ple: string; onPle: (v: string) => void; pleBaseGb?: number | null; selectedModel?: string; disabled: boolean }) {
-    const loopReady = qwen4LoopReady(selectedModel, q4.backend);        // Loop (2 steps) per build and backend: qwen4_family.LOOP_READY, mirrored in lib/qwen4.ts
+    const loopReady = qwen4LoopReady(selectedModel, q4.backend);        // Loop (3 steps) per build and backend: qwen4_family.LOOP_READY, mirrored in lib/qwen4.ts
     // The word table (PLE) of a kquants build or GSQ-RCO-IQ3_S: Standard by default, Full precision (BF16) on request. No paragraph under the card (owner rule): the size is in the option, and the one
     // line when this computer reads the table from the drive is the option's own text and tooltip (Control's ple_options[].note); what the table is goes in the tooltip (ple_hint).
     const picked = pleOptions.find(o => o.id === ple) ?? pleOptions[0];
     // The option says what choosing it really adds to the download (Control's download_extra_gb: the chosen table INSTEAD of the build's own, lib/qwen4.ts wordTableExtraGb; the same figure as the total),
     // and with Full precision chosen its one line is under the select (the coordinator, 12-15: a tooltip alone is not enough), with the PC's disk line where the table is read from the disk.
     const pleRow = pleOptions.length ? <div className="native-choice__col"><span className="native-choice__label" title={q4.ple_hint ? tr(q4.ple_hint) : undefined}>{tr("Word table")}</span><Select ariaLabel={tr("Word table")} value={picked?.id ?? 'default'} disabled={disabled} options={pleOptions.map(o => ({ value: o.id, label: o.id === 'default' ? tr(o.label) : o.note ? tr("{0} · +{1} GB download · read from the disk here", [tr(o.label), String(wordTableShownExtra(pleBaseGb, o))]) : tr("{0} · +{1} GB download", [tr(o.label), String(wordTableShownExtra(pleBaseGb, o))]), title: o.note ? tr(o.note) : q4.ple_hint ? tr(q4.ple_hint) : undefined }))} onChange={v => onPle(String(v))}/>{tr(picked && picked.id !== 'default' && q4.ple_hint ? <small className="muted native-ple-hint">{tr(q4.ple_hint)}{picked.note ? <> {tr(picked.note)}</> : null}</small> : null)}</div> : null;
-    const loopRow = <div className="native-choice__col"><span className="native-choice__label">{tr("Loop (2 steps)")}<LoopInfo/></span><Select ariaLabel={tr("Loop (2 steps)")} value={loopReady ? loop : 'off'} disabled={disabled || !loopReady} options={[{ value: 'off', label: tr("Off") }, { value: 'on', label: tr("On") }]} onChange={v => onLoop(String(v))}/></div>;
+    const loopRow = <div className="native-choice__col"><span className="native-choice__label">{tr("Loop (3 steps)")}<LoopInfo/></span><Select ariaLabel={tr("Loop (3 steps)")} value={loopReady ? loop : 'off'} disabled={disabled || !loopReady} options={[{ value: 'off', label: tr("Off") }, { value: 'on', label: tr("On") }]} onChange={v => onLoop(String(v))}/></div>;
     return loopOffered && q4.engine_exists !== false ? <div className="native-qwen4-plan"><div className="native-choice__row native-choice__row--top">{loopRow}{pleRow}</div></div> : null;
 }

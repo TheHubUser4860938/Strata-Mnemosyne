@@ -505,7 +505,15 @@ class ControlMode(unittest.TestCase):
 
     def test_other_platforms_and_the_terminal_still_use_their_own_setup(self):
         src = (ROOT / "setup.py").read_text(encoding="utf-8")
-        self.assertIn('if sys.platform == "darwin" and not CONTROL and not _hy4_ask and not _ink_ask and not _ling_ask:', src)   # Ling-3.2-Air has its own Mac path (mac_ling32_setup)
+        # 0.2.18 collapsed the two Mac branches into one and 0.2.19 restored the Control arm, so all three
+        # lines are in setup.py now: the Terminal delegates to metal/setup_mac.py, and the app (Control
+        # mode), a Hy4-Flash pack, an Inkling-2-Mini pack and a Ling-3.2-Air pack go on below in setup.py's
+        # own path.
+        # The condition is pinned WITHOUT its trailing colon: 0.2.19 appended `and not _ink_ask` to a line
+        # 0.2.18 wrote, and a pin that ends at the colon breaks on every new shape engine (red 1 of 47 on
+        # upstream's own v0.2.19). What this test is about is who delegates and who does not.
+        self.assertIn('if sys.platform == "darwin" and not CONTROL and not _hy4_ask and not _ink_ask and not _ling_ask', src)
+        self.assertIn("return mac_setup(sys.argv[1:])", src)
         self.assertIn('return mac_control_setup(a)', src)
 
 

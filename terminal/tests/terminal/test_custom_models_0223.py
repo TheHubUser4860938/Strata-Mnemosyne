@@ -465,7 +465,7 @@ class SetupRunConfig(Base):
         self.assertEqual(official.read_bytes(), before)                                        # the official install is untouched
         self.assertTrue(weights.is_file())
 
-    def test_drafting_stays_auto_for_a_custom_inkling_and_off_without_the_sidecar(self):
+    def test_drafting_stays_auto_for_a_custom_inkling_with_and_without_the_sidecar(self):
         folder = self.folder("mine2")
         weights = folder / "tune.strata"
         weights.write_bytes(inkling_strata())

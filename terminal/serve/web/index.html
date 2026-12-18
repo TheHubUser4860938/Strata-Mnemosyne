@@ -29,6 +29,8 @@
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-activity"/></svg><span data-i18n="tab.monitor">Monitor</span></button>
     <button class="st-tab" role="tab" id="tab-btn-experts" aria-controls="view-experts" aria-selected="false" data-tab="experts" hidden>
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-experts"/></svg><span>Experts</span></button>
+    <a class="st-tab" role="tab" id="tab-btn-memory" href="/memory-ui" aria-selected="false" data-tab="memory" hidden>
+      <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-memory"/></svg>Memory</a>
     <button class="st-tab" role="tab" id="tab-btn-about" aria-controls="view-about" aria-selected="false" data-tab="about">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-info"/></svg><span data-i18n="tab.about">About</span></button>
   </nav>
@@ -194,6 +196,13 @@
           <div><div class="bar-row"><span>Their memory (RAM)</span><span class="muted" id="cc-mem-text">&ndash;</span></div>
             <div class="st-progress"><div class="st-progress__bar" id="cc-mem-bar" style="width:0%"></div></div></div>
         </div>
+        <!-- memory-core (the owner's ask 2026-10-28): the cart ledger, its own row and its own cap.
+             The engine's parked slots count CONVERSATIONS and know nothing of carts, so the two
+             counts ride this card side by side and are never added together. -->
+        <div class="cc-bars cc-carts" id="cc-carts" hidden>
+          <div><div class="bar-row"><span>Cart sets and their slots</span><span class="muted" id="cc-carts-text">&ndash;</span></div>
+            <div class="st-progress"><div class="st-progress__bar" id="cc-carts-bar" style="width:0%"></div></div></div>
+        </div>
         <dl class="facts" id="cc-facts"></dl>
         <p class="muted small cc-note" id="cc-note"></p>
       </div>
@@ -298,6 +307,14 @@
     <div class="st-field">
       <label class="st-label" for="s-seed"><span data-i18n="drawer.seed">Seed</span> <output data-i18n="drawer.seedNote">empty = random</output></label>
       <input class="st-input" id="s-seed" type="number" min="1" step="1" placeholder="Random" data-i18n-placeholder="drawer.random">
+    </div>
+    <div class="st-field">
+      <label class="st-label" for="s-graft">Graft a cartridge <output>empty = none</output></label>
+      <input class="st-input" id="s-graft" type="text" placeholder="standing" spellcheck="false"
+             list="graft-names">
+      <datalist id="graft-names"></datalist>
+      <output class="muted small">the answer starts on that cart's saved state, not on its text;
+        the name is the ledger's (Memory &gt; Cartridges)</output>
     </div>
     <div class="toggle-row" id="show-thinking-row"><span><span data-i18n="drawer.showThinking">Show thinking</span><br><span class="muted small" data-i18n="drawer.showThinkingNote">expanded while it streams</span></span>
       <button class="st-toggle" id="s-show" role="switch" aria-checked="true" aria-label="Show thinking" data-i18n-label="drawer.showThinking"></button></div>

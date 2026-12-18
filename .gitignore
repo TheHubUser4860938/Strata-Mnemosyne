@@ -86,6 +86,34 @@ build-vision-cuda12.bat
 /terminal/.rocm-win/
 /.rocm-win/
 
+# memory-core fork: shared model-data symlink and the dev-cycle console logs
+/Strata-data
+/memory
+/dev-server.out
+/dev-cycle-server.out
+/venue-server.out
+strata-dev.json.stockbak
+spikes/window/state/telemetry_*.json
+tools/state/curate_*.jsonl
+tools/state/curate_*.review.txt
+tools/state/curate_*.log
+curate-sweep.out
+*.bak
+tools/state/retro_*.jsonl
+# 2026-10-18: the whole dir is box-local ops state and can carry personal conversation
+# text (the retro labeling sheet is a .txt); nothing in it is tracked - ignore it all.
+tools/state/
+# 2026-11-28: the 0.2.16 layout move (4058aa782) put this tree under terminal/, and a
+# root-relative pattern does not reach it - so the curation state came back into the index
+# with the two Taliscale keys it carries.  Match it at any depth, and say the same for the
+# embedded Postgres cluster (the store's rows are the personal data, not the prose about it).
+**/tools/state/
+**/tools/state/curate_*.jsonl
+**/tools/state/curate_*.review.txt
+**/tools/state/curate_*.log
+**/tools/state/retro_*.jsonl
+**/memory/pgdata/
+
 # Optional MCP raster cache
 *.tool-media/
 /terminal/.tool-media/
@@ -115,6 +143,17 @@ node_modules/
 /app/host/docs/evidence/
 /app/host/docs/checkpoints/
 
+# persona/ — the standing texts. Git carries the PII-free defaults: README.md and one
+# .example template per standing text (soul, agent, skill, user, always), each written
+# for "the user" rather than for one person. Every box keeps its own filled copies
+# box-local, since they name the user and the machine.
+/terminal/persona/soul.md
+/terminal/persona/agent.md
+/terminal/persona/skill.md
+/terminal/persona/user.md
+/terminal/persona/always.md
+/terminal/persona/owner-voice.md
+
 # DGX Spark build outputs and local venv (docs/DGX_SPARK_LINUX.md)
 /terminal/out-spark/
 /out-spark/
@@ -125,5 +164,40 @@ node_modules/
 /terminal/.venv-build/
 /.venv-build/
 
+# The unpacked engine feed is a cache, not a source (33f775ef builds the fork's own
+# engine). GitHub takes blobs up to 100 MB, so these three live local only, and each
+# `git add -A` was re-staging them and costing a rejected push.
+engine-feed/engine/*/strata
+engine-feed/engine/*/strata-vision
+engine-feed/engine/*/libcublasLt.so.*
+
+# Rust build artifacts (5.5 GB of object files; the sources are what is tracked)
+rust/target/
+
+# Box-local: Clio's Moltbook heartbeat - the social client, not the store. The scripts live in
+# this checkout untracked (the shape persona/user.md and persona/always.md use), and the systemd
+# user units in ~/.config/systemd/user/strata-molt.* point at them.
+tools/molt_loop.py
+tools/molt_cron.sh
+tools/molt_open.sh
+tools/molt_focus.sh
+tools/state/molt-state.json
+tools/state/molt.log
+graphify-out/
+bench/p1/graphify-corpus/
+bench/p1/slice/
+
+# app build output (0.2.21 restructure)
+apps/
+
 # scratch folder of local audit scripts (never committed)
 _tmp_audit/
+
+# benchmark output: strata_bench.py and cli.py write ./bench/results by design
+/bench/
+
+# research notes: on the box, not in git (owner, 2026-12-12)
+/terminal/spikes/memory_systems/*.md
+
+# spike run-state: ops state on the box, carries conversation facts (owner, 2026-12-12: PII)
+/terminal/spikes/cartridge/state/

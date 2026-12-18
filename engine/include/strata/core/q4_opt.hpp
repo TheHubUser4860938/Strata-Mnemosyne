@@ -62,8 +62,9 @@ inline bool q4_opt_lossy() { return q4_opt_enabled() && !r9700_q4_exact() && !(q
 inline bool q4_opt_lossy() { return q4_opt_enabled() && !(q4_arch_enabled() && q4_arch_exact()); }
 #endif
 
-/// the 256 experts / top-8 router shape of Qwen4-35B-A3B (the fused router and plan kernels exist for this shape only).  The router on the logits
-/// picks the same experts as router_top10 but its weights are within fp32 rounding of it: a lossy part.
-inline bool q4_router_fast(long long n_expert, long long k) { return q4_opt_lossy() && n_expert == 256 && k == 8; }
+/// the 256 experts router shape of Qwen4-35B-A3B: --active-experts admits any k in 4..16 and the logits router is
+/// instantiated for the whole range (the fused route_and_plan_256x8's plan stays at the model's 8).  The router on
+/// the logits picks the same experts as router_top10 but its weights are within fp32 rounding of it: a lossy part.
+inline bool q4_router_fast(long long n_expert, long long k) { return q4_opt_lossy() && n_expert == 256 && k >= 4 && k <= 16; }
 
 }  // namespace strata::core

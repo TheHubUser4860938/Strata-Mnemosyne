@@ -24,7 +24,7 @@ class ClockedThinkingEngine(ThinkingEngine):
         self.fail_continuation = False
         self.cancel_continuation = False
 
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
         self.attempts += 1
         if self.fail_continuation and self.attempts == 2:
             raise EngineDied("the continuation ended without a DONE line")
@@ -88,7 +88,7 @@ class RequestAccounting(unittest.TestCase):
         self.engine.model_path = "fixture.gguf"
         prompt = "  example\n"
 
-        def generate(ids, count, sampling, cancel):
+        def generate(ids, count, sampling, cancel, **kw):     # **kw: the stub survives the next engine keyword (see test_inkling_serve_detect_6984)
             self.assertEqual(ids, self.svc.tok.encode(prompt))
             self.assertEqual(sampling["_hy4_flash_raw"], (False, True))
             for _ in range(count):

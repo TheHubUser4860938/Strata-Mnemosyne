@@ -398,7 +398,59 @@ top-k per verify row, where vLLM's `index_share_for_mtp_iteration` reuses the an
 need serial windows (`--batch-groups 1`), where a draft-carrying window holds 8 rows: at 16 slots every row is a
 slot's token, so nothing is left to draft with - the reason `--batch-mtp` reads the same there.
 
-## 14. ISTA-DAS GSQ-RCO files (IQ2_S, IQ3_XXS, IQ3_S)
+## 14. The nine GGUF quants and the n-gram table you pick (owner, 2026-12-04)
+
+`strata launch --family qwen4-35b-a3b` offers three `.strata` builds (Compact, Balanced, Ultra, Strata's own
+quantization on `strata-q4-lite`) and nine GGUF quants on `strata`, all through the same install flow: the experts
+shard, one n-gram table, the picture reader, and a trunk view plus pack prepared at install.
+
+| quant | who publishes it | experts shard | ships with this table | the card that holds the trunk |
+| --- | --- | ---: | --- | ---: |
+| UD-Q4_K_XL | Unsloth | 24.7 GB | IQ4_NL | 22 GB |
+| UD-IQ4_XS | Unsloth | 20.5 GB | IQ4_NL | 20 GB |
+| UD-IQ3_XXS | Unsloth | 17.2 GB | IQ4_NL | 16 GB |
+| UD-Q2_K_XL | SC117 (abliterated) | 16.2 GB | IQ4_NL | 15 GB |
+| UD-Q3_K_XL | SC117 (abliterated) | 19.4 GB | IQ4_NL | 18 GB |
+| UD-Q4_K_M | SC117 (abliterated) | 23.7 GB | IQ4_NL | 22 GB |
+| UD-Q5_K_XL | SC117 (abliterated) | 27.8 GB | Q5_1 | 26 GB |
+| UD-Q6_K_XL | Unsloth | 30.5 GB | Q8_0 | 48 GB |
+| UD-Q8_K_XL | SC117 (abliterated) | 40.5 GB | Q8_0 | 38 GB |
+
+SC117's files are a tensor transplant of the abliterated model onto Unsloth's quants (Unsloth's imatrix, Apache 2.0,
+the same `mmproj-BF16.gguf`), so they read on the same engine with the same flags. The abliterated range is a second
+set of picks, not a new engine: same trunk view, same pack, same MTP draft layer, same Loop, int8 K/V by default,
+1M context.
+
+### The table is a choice, and a swap downloads two files
+
+The model's per-layer n-gram embedding (`per_layer_token_embd.weight`, 128 x 160,003,584 = 20.5B values) is the
+second file of every quant, and Unsloth publishes the same table at four precisions in its `engram/` folder. Setup
+names the table it will fetch, and a table that is not the quant's own is the only table downloaded:
+
+```
+IQ4_NL   11.52 GB   0.0758 relative RMSE against BF16   (the table from UD-IQ1_S through UD-Q4_K_M)
+Q5_1     15.36 GB   0.0377                              (the table of UD-Q5_K_*)
+Q8_0     21.76 GB   0.0053                              (the table of UD-Q6_K and UD-Q8_K_XL)
+BF16     40.96 GB   0                                   (lossless, the checkpoint's own rows)
+```
+
+```sh
+strata launch --family qwen4-35b-a3b --model UD-Q4_K_M --ple q8_0      # the experts shard + the Q8_0 engram file, and nothing else
+```
+
+Nothing named asks the fit rule (`qwen4_fit.gguf_ple_for`), which takes the most precise rung the PC's RAM keeps
+beside the experts that spill: on a 24 GB card with 125 GB of RAM that is BF16, on a 16 GB RAM PC it is IQ4_NL. The
+table lives in RAM, so a bigger one costs RAM, not video memory (`--ple-gguf` is the engine's flag; the run config
+carries the path). The rung's file is Unsloth's, so a swap on an SC117 quant fetches the shard from SC117's repo and
+the table from Unsloth's, each at its own pinned commit.
+
+Sizes, hashes and the RMSE column were fetched from the two repos on 2026-12-04 (Unsloth's `engram/README.md`
+measures the RMSE as the dequantized row divided by the BF16 row's RMS, median over 3,000 random rows). The
+`trunk_view`, `pack` and `extra_gb` figures of the five abliterated rows are derived from the shard size - the same
+ratio the two measured Unsloth quants give (0.974 of shard 1) - and are not measured yet; the golden probe
+(`top1` / `kl`) has not been run on a re-quant, so those rows carry no quality claim.
+
+## 15. ISTA-DAS GSQ-RCO files (IQ2_S, IQ3_XXS, IQ3_S)
 
 [ISTA-DASLab's](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) GSQ-RCO GGUFs of Qwen4-35B-A3B (Apache-2.0, IST Austria) are
 ordinary GGUFs that give every tensor its own type: GSQ quantizes each tensor, RCO picks the type per tensor under a size budget.  The files
@@ -484,7 +536,6 @@ which are worth turning on for these files:
 - Not taken from open PRs, see the lane notes: #8517 (SWAR sign decode and sub-16 / sub-8 kernels: int-0176 already carries the sub-16 kernels and it touches every build's default
   kernels), #7353 (HIP wave32 decode: 10 conflicts, default HIP path), #8518 / #8473 / #8401 (CUDA prefill kernels: conflicts, or already in as `iq_down_format`).
 
-### Abliterated (uncensored) versions by SC117
 
 [SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF) (Apache-2.0) is
 ISTA-DASLab's IQ3_XXS and IQ2_S with fewer refusals. Only 78 tensors in layers 8 to 33 are changed. Every other tensor, the draft layer `blk.40`
@@ -506,7 +557,7 @@ strata launch --family qwen4-35b-a3b --model GSQ-RCO-IQ3_XXS-abliterated
 **Measured** by a community tester, not by us (issue #9237, RTX 4080 SUPER, IQ3_XXS, set up as a custom build): refusals on 24 gray-area
 prompts went from 14 to 1 with thinking off, a 45-task quality check scored 135/135 like ISTA's file, and the speed was the same.
 
-## 15. EXACT by default on a Strix Halo and an RX 7900 (the .strata builds)
+## 16. EXACT by default on a Strix Halo and an RX 7900 (the .strata builds)
 
 The Compact, Balanced and Ultra builds (strata-q4-lite, HIP, engine 0.1.76 or newer) start with the engine's EXACT form on two cards. The Control sets the switches in the engine's environment at every start; the engine itself stays opt-in for a bare command line.
 

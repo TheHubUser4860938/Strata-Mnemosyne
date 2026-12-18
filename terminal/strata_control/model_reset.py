@@ -25,7 +25,8 @@ EXPERT_KEYS = ("parallel", "drafting", "mtp", "ling_mtp", "ling_skip", "q4_mtp",
 
 
 #: keys setup writes itself that are not in setup.SETUP_KEYS (they are not carried over, they are made again): not "extra" in the plan
-SETUP_ALSO = frozenset({"arch", "open_browser", "cuda", "images", "state_epoch"})
+SETUP_ALSO = frozenset({"arch", "open_browser", "cuda", "images", "state_epoch",
+                        "embedder", "decision_model"})
 
 
 def sidecars(config_path: Path) -> list[Path]:
