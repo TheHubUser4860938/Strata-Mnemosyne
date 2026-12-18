@@ -948,7 +948,7 @@ struct NcEngine::Impl {
         }
     }
 
-    static constexpr size_t kMaxCheckpoints = 4;
+    static constexpr size_t kMaxCheckpoints = 8;
     std::vector<PrefixCheckpoint> checkpoints;
     NcPrefixKvTracker prefix_kv;
     std::unique_ptr<strata::spec::SuffixDrafter> suffix_drafter;
@@ -4299,6 +4299,326 @@ bool NcEngine::save_prefix_checkpoint() {
     return true;
 }
 
+// ---- Session serialization (SAVE/RESTORE + conversation cache) ----
+// Blob layout (all little-endian native pods, definition order): fixed header, active tokens,
+// prefix-tracker token vectors, per-GDP-layer conv/ssm bytes, saved_last_h, then per-DSA-cache
+// K/V/indexer rows for [0,pos), then the MTP cache rows for [0,mtp_pos). Sizes of every section
+// derive from the header + cfg, so a truncated or foreign blob is refused before state is touched.
+
+namespace {
+struct NcSessionHeader {
+    char magic[8];
+    uint32_t version;
+    int32_t pos;
+    int32_t mtp_pos;
+    int32_t kv_type;
+    int32_t dim;
+    int32_t vocab;
+    int32_t num_gdp;
+    int32_t num_dsa;
+    int32_t n_blocks;
+    int64_t kv_tokens_len;
+    int64_t mtp_kv_tokens_len;
+};
+constexpr uint32_t kNcSessionVersion = 1;
+
+struct NcBlobReader {
+    const uint8_t* p = nullptr;
+    size_t n = 0;
+    size_t off = 0;
+    bool take(void* dst, size_t bytes) {
+        if (bytes > n - off) return false;
+        std::memcpy(dst, p + off, bytes);
+        off += bytes;
+        return true;
+    }
+    bool skip(size_t bytes) {
+        if (bytes > n - off) return false;
+        off += bytes;
+        return true;
+    }
+};
+}  // namespace
+
+bool NcEngine::serialize_state(std::vector<uint8_t>& out, std::string& err) {
+    const size_t q_bytes = (size_t)cfg_.gdp_q_dim() * 3 * 2;
+    const size_t k_bytes = (size_t)cfg_.gdp_k_dim() * 3 * 2;
+    const size_t v_bytes = (size_t)cfg_.gdp_v_dim() * 3 * 2;
+    const size_t s_bytes = (size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim * sizeof(float);
+    const size_t kv_row_b = nc_kv_row_bytes(cfg_.head_dim, opts_.kv_type);
+    const size_t idx_row_b = (size_t)cfg_.dsa_head_dim * 2;
+    const int pos = cur_pos_;
+    const int mtp_pos = impl_->mtp.loaded ? impl_->mtp.pos : 0;
+    if (pos < 0 || mtp_pos < 0) { err = "session snapshot: negative position"; return false; }
+    if ((int)active_tokens_.size() != pos) { err = "session snapshot: active token count does not match position"; return false; }
+
+    std::vector<int> gdp_gpu((size_t)std::max(0, cfg_.num_gdp_layers), -1);
+    std::vector<int> dsa_gpu((size_t)std::max(0, cfg_.num_dsa_layers), -1);
+    for (const auto& bw : impl_->blocks) {
+        if (bw.spec.mixer == MixerKind::GDP && bw.spec.gdp_idx >= 0) gdp_gpu[(size_t)bw.spec.gdp_idx] = bw.gpu_slot;
+        if (bw.spec.mixer == MixerKind::DSA_MQA && bw.spec.dsa_idx >= 0) dsa_gpu[(size_t)bw.spec.dsa_idx] = bw.gpu_slot;
+    }
+
+    auto put = [&](const void* src, size_t bytes) { out.insert(out.end(), (const uint8_t*)src, (const uint8_t*)src + bytes); };
+    auto put_pod = [&](const auto& v) { put(&v, sizeof(v)); };
+    std::vector<uint8_t> tmp;
+    auto copy_out = [&](const void* dev_ptr, size_t bytes, int gpu_slot) -> bool {
+        if (bytes == 0) return true;
+        if (dev_ptr == nullptr) { err = "session snapshot: missing device buffer"; return false; }
+        auto& g = impl_->gpus[(size_t)std::max(0, gpu_slot)];
+        cudaSetDevice(g.dev_id);
+        tmp.assign(bytes, 0);
+        if (cudaMemcpyAsync(tmp.data(), dev_ptr, bytes, cudaMemcpyDeviceToHost, g.stream) != cudaSuccess) {
+            err = std::string("session snapshot: D2H copy failed: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+        if (cudaStreamSynchronize(g.stream) != cudaSuccess) {
+            err = std::string("session snapshot: stream sync failed: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+        put(tmp.data(), bytes);
+        return true;
+    };
+
+    NcSessionHeader h{};
+    std::memcpy(h.magic, "NCSESS01", 8);
+    h.version = kNcSessionVersion;
+    h.pos = pos;
+    h.mtp_pos = mtp_pos;
+    h.kv_type = (int32_t)opts_.kv_type;
+    h.dim = cfg_.dim;
+    h.vocab = cfg_.vocab_size;
+    h.num_gdp = cfg_.num_gdp_layers;
+    h.num_dsa = cfg_.num_dsa_layers;
+    h.n_blocks = cfg_.num_blocks();
+    h.kv_tokens_len = (int64_t)impl_->prefix_kv.kv_tokens.size();
+    h.mtp_kv_tokens_len = (int64_t)impl_->prefix_kv.mtp_kv_tokens.size();
+    put_pod(h);
+    put(active_tokens_.data(), (size_t)pos * sizeof(int));
+    put(impl_->prefix_kv.kv_tokens.data(), impl_->prefix_kv.kv_tokens.size() * sizeof(int));
+    put(impl_->prefix_kv.mtp_kv_tokens.data(), impl_->prefix_kv.mtp_kv_tokens.size() * sizeof(int));
+    for (int gi = 0; gi < cfg_.num_gdp_layers; ++gi) {
+        const auto& gs = impl_->gdp_states[(size_t)gi];
+        const int slot = gdp_gpu[(size_t)gi];
+        if (!copy_out(gs.q_conv, q_bytes, slot) || !copy_out(gs.k_conv, k_bytes, slot) ||
+            !copy_out(gs.v_conv, v_bytes, slot) || !copy_out(gs.ssm, s_bytes, slot)) return false;
+    }
+    {
+        auto& gl = impl_->gpus.back();
+        std::vector<uint8_t> zeros((size_t)cfg_.dim * 2, 0);
+        if (gl.d_saved_last_h != nullptr) {
+            if (!copy_out(gl.d_saved_last_h, (size_t)cfg_.dim * 2, (int)impl_->gpus.size() - 1)) return false;
+        } else {
+            put(zeros.data(), zeros.size());
+        }
+    }
+    for (int di = 0; di < cfg_.num_dsa_layers; ++di) {
+        const auto& dc = impl_->dsa_caches[(size_t)di];
+        const int slot = dsa_gpu[(size_t)di];
+        if (!copy_out(dc.k_cache, (size_t)pos * kv_row_b, slot) ||
+            !copy_out(dc.v_cache, (size_t)pos * kv_row_b, slot) ||
+            !copy_out(dc.idx_k_cache, (size_t)pos * idx_row_b, slot)) return false;
+    }
+    if (impl_->mtp.loaded) {
+        const auto& dc = impl_->mtp.cache;
+        const int slot = impl_->mtp.gpu_slot;
+        if (!copy_out(dc.k_cache, (size_t)mtp_pos * kv_row_b, slot) ||
+            !copy_out(dc.v_cache, (size_t)mtp_pos * kv_row_b, slot) ||
+            !copy_out(dc.idx_k_cache, (size_t)mtp_pos * idx_row_b, slot)) return false;
+    }
+    // Checkpoint ring (host-side GDP snapshots + token vectors): restoring these brings back the
+    // standing-prefix checkpoint, so a fresh conversation reuses the standing KV after a restart
+    // exactly as it does in-process.
+    put_pod((uint32_t)impl_->checkpoints.size());
+    for (const auto& cp : impl_->checkpoints) {
+        put_pod((int32_t)cp.pos);
+        put_pod((int32_t)cp.mtp_pos);
+        put_pod((uint32_t)cp.tokens.size());
+        put_pod((uint32_t)cp.mtp_tokens.size());
+        put(cp.tokens.data(), cp.tokens.size() * sizeof(int));
+        put(cp.mtp_tokens.data(), cp.mtp_tokens.size() * sizeof(int));
+        for (const auto& snap : cp.gdp) {
+            put(snap.q_conv.data(), snap.q_conv.size());
+            put(snap.k_conv.data(), snap.k_conv.size());
+            put(snap.v_conv.data(), snap.v_conv.size());
+            put(snap.ssm.data(), snap.ssm.size());
+        }
+        put(cp.saved_last_h.data(), cp.saved_last_h.size() * sizeof(uint16_t));
+    }
+    return true;
+}
+
+bool NcEngine::deserialize_state(const uint8_t* data, size_t size, std::string& err) {
+    NcBlobReader r{data, size, 0};
+    NcSessionHeader h{};
+    if (!r.take(&h, sizeof(h))) { err = "session restore: truncated header"; return false; }
+    if (std::memcmp(h.magic, "NCSESS01", 8) != 0 || h.version != kNcSessionVersion) {
+        err = "session restore: not an nc session file (bad magic/version)"; return false;
+    }
+    if (h.dim != cfg_.dim || h.vocab != cfg_.vocab_size || h.num_gdp != cfg_.num_gdp_layers ||
+        h.num_dsa != cfg_.num_dsa_layers || h.n_blocks != cfg_.num_blocks() || h.kv_type != (int32_t)opts_.kv_type) {
+        err = "session restore: session was saved for a different model/configuration";
+        return false;
+    }
+    if (h.pos < 0 || h.pos > opts_.max_ctx || h.mtp_pos < 0 || h.mtp_pos > opts_.max_ctx ||
+        h.kv_tokens_len < 0 || h.kv_tokens_len > 2 * (int64_t)opts_.max_ctx ||
+        h.mtp_kv_tokens_len < 0 || h.mtp_kv_tokens_len > 2 * (int64_t)opts_.max_ctx) {
+        err = "session restore: implausible lengths in header";
+        return false;
+    }
+    const size_t q_bytes = (size_t)cfg_.gdp_q_dim() * 3 * 2;
+    const size_t k_bytes = (size_t)cfg_.gdp_k_dim() * 3 * 2;
+    const size_t v_bytes = (size_t)cfg_.gdp_v_dim() * 3 * 2;
+    const size_t s_bytes = (size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim * sizeof(float);
+    const size_t kv_row_b = nc_kv_row_bytes(cfg_.head_dim, opts_.kv_type);
+    const size_t idx_row_b = (size_t)cfg_.dsa_head_dim * 2;
+    const size_t gdp_each = q_bytes + k_bytes + v_bytes + s_bytes;
+    // Exact size is verified by the bounds-checked reader plus the final offset==size check
+    // after the checkpoint section (its length is data-dependent, so no upfront total).}
+
+    std::vector<int> active((size_t)h.pos), kv_tokens((size_t)h.kv_tokens_len), mtp_tokens((size_t)h.mtp_kv_tokens_len);
+    if (!r.take(active.data(), active.size() * sizeof(int)) ||
+        !r.take(kv_tokens.data(), kv_tokens.size() * sizeof(int)) ||
+        !r.take(mtp_tokens.data(), mtp_tokens.size() * sizeof(int))) { err = "session restore: truncated token vectors"; return false; }
+    struct Span { size_t off = 0; size_t bytes = 0; };
+    struct GdpSpan { Span q, k, v, s; };
+    std::vector<GdpSpan> gdp_spans((size_t)std::max(0, h.num_gdp));
+    for (auto& sp : gdp_spans) {
+        sp.q.bytes = q_bytes; sp.k.bytes = k_bytes; sp.v.bytes = v_bytes; sp.s.bytes = s_bytes;
+        size_t cur = r.off;
+        sp.q.off = cur; cur += sp.q.bytes;
+        sp.k.off = cur; cur += sp.k.bytes;
+        sp.v.off = cur; cur += sp.v.bytes;
+        sp.s.off = cur; cur += sp.s.bytes;
+        if (!r.skip(gdp_each)) { err = "session restore: truncated GDP state"; return false; }
+    }
+    const size_t h_off = r.off;
+    if (!r.skip((size_t)cfg_.dim * 2)) { err = "session restore: truncated hidden state"; return false; }
+    struct DsaSpan { size_t k, v, idx; };
+    std::vector<DsaSpan> dsa_spans;
+    for (int di = 0; di < h.num_dsa; ++di) {
+        DsaSpan sp{r.off, r.off + (size_t)h.pos * kv_row_b, r.off + (size_t)h.pos * (2 * kv_row_b)};
+        if (!r.skip((size_t)h.pos * (2 * kv_row_b + idx_row_b))) { err = "session restore: truncated DSA KV"; return false; }
+        dsa_spans.push_back(sp);
+    }
+    DsaSpan mtp_span{0, 0, 0};
+    if (impl_->mtp.loaded) {
+        mtp_span = {r.off, r.off + (size_t)h.mtp_pos * kv_row_b, r.off + (size_t)h.mtp_pos * (2 * kv_row_b)};
+        if (!r.skip((size_t)h.mtp_pos * (2 * kv_row_b + idx_row_b))) { err = "session restore: truncated MTP KV"; return false; }
+    }
+    uint32_t cp_count = 0;
+    if (!r.take(&cp_count, sizeof(cp_count)) || cp_count > 64) { err = "session restore: truncated checkpoint ring"; return false; }
+    std::vector<Impl::PrefixCheckpoint> parsed_cps;
+    parsed_cps.reserve(cp_count);
+    for (uint32_t ci = 0; ci < cp_count; ++ci) {
+        Impl::PrefixCheckpoint cp;
+        int32_t cp_pos = 0, cp_mtp_pos = 0;
+        uint32_t tok_len = 0, mtp_tok_len = 0;
+        if (!r.take(&cp_pos, sizeof(cp_pos)) || !r.take(&cp_mtp_pos, sizeof(cp_mtp_pos)) ||
+            !r.take(&tok_len, sizeof(tok_len)) || !r.take(&mtp_tok_len, sizeof(mtp_tok_len))) {
+            err = "session restore: truncated checkpoint header"; return false;
+        }
+        if (cp_pos < 0 || cp_pos > opts_.max_ctx || tok_len != (uint32_t)cp_pos ||
+            cp_mtp_pos < 0 || mtp_tok_len > (uint32_t)opts_.max_ctx) {
+            err = "session restore: implausible checkpoint lengths"; return false;
+        }
+        cp.pos = cp_pos;
+        cp.mtp_pos = cp_mtp_pos;
+        cp.tokens.assign(tok_len, 0);
+        cp.mtp_tokens.assign(mtp_tok_len, 0);
+        if (!r.take(cp.tokens.data(), cp.tokens.size() * sizeof(int)) ||
+            !r.take(cp.mtp_tokens.data(), cp.mtp_tokens.size() * sizeof(int))) {
+            err = "session restore: truncated checkpoint tokens"; return false;
+        }
+        cp.gdp.resize((size_t)cfg_.num_gdp_layers);
+        for (auto& snap : cp.gdp) {
+            snap.q_conv.assign(q_bytes, 0);
+            snap.k_conv.assign(k_bytes, 0);
+            snap.v_conv.assign(v_bytes, 0);
+            snap.ssm.assign(s_bytes, 0);
+            if (!r.take(snap.q_conv.data(), q_bytes) || !r.take(snap.k_conv.data(), k_bytes) ||
+                !r.take(snap.v_conv.data(), v_bytes) || !r.take(snap.ssm.data(), s_bytes)) {
+                err = "session restore: truncated checkpoint GDP state"; return false;
+            }
+        }
+        cp.saved_last_h.assign((size_t)cfg_.dim, 0);
+        if (!r.take(cp.saved_last_h.data(), (size_t)cfg_.dim * 2)) { err = "session restore: truncated checkpoint hidden state"; return false; }
+        parsed_cps.push_back(std::move(cp));
+    }
+    if (r.off != size) { err = "session restore: trailing bytes"; return false; }
+
+    std::vector<int> gdp_gpu((size_t)std::max(0, cfg_.num_gdp_layers), -1);
+    std::vector<int> dsa_gpu((size_t)std::max(0, cfg_.num_dsa_layers), -1);
+    for (const auto& bw : impl_->blocks) {
+        if (bw.spec.mixer == MixerKind::GDP && bw.spec.gdp_idx >= 0) gdp_gpu[(size_t)bw.spec.gdp_idx] = bw.gpu_slot;
+        if (bw.spec.mixer == MixerKind::DSA_MQA && bw.spec.dsa_idx >= 0) dsa_gpu[(size_t)bw.spec.dsa_idx] = bw.gpu_slot;
+    }
+
+    reset_state();
+    impl_->checkpoints.clear();   // replaced from the blob below
+    if (!impl_->ensure_kv_mapped(std::max(h.pos, h.mtp_pos), cfg_, opts_, stats_, err)) return false;
+
+    auto copy_in = [&](const uint8_t* src, void* dev_ptr, size_t bytes, int gpu_slot) -> bool {
+        if (bytes == 0) return true;
+        if (dev_ptr == nullptr) { err = "session restore: missing device buffer"; return false; }
+        auto& g = impl_->gpus[(size_t)std::max(0, gpu_slot)];
+        cudaSetDevice(g.dev_id);
+        if (cudaMemcpyAsync(dev_ptr, src, bytes, cudaMemcpyHostToDevice, g.stream) != cudaSuccess) {
+            err = std::string("session restore: H2D copy failed: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+        return true;
+    };
+    for (int gi = 0; gi < h.num_gdp; ++gi) {
+        auto& gs = impl_->gdp_states[(size_t)gi];
+        const int slot = gdp_gpu[(size_t)gi];
+        const auto& sp = gdp_spans[(size_t)gi];
+        if (!copy_in(data + sp.q.off, gs.q_conv, sp.q.bytes, slot) ||
+            !copy_in(data + sp.k.off, gs.k_conv, sp.k.bytes, slot) ||
+            !copy_in(data + sp.v.off, gs.v_conv, sp.v.bytes, slot) ||
+            !copy_in(data + sp.s.off, gs.ssm, sp.s.bytes, slot)) return false;
+    }
+    {
+        auto& gl = impl_->gpus.back();
+        if (gl.d_saved_last_h != nullptr &&
+            !copy_in(data + h_off, gl.d_saved_last_h, (size_t)cfg_.dim * 2, (int)impl_->gpus.size() - 1)) return false;
+    }
+    for (int di = 0; di < h.num_dsa; ++di) {
+        const auto& dc = impl_->dsa_caches[(size_t)di];
+        const int slot = dsa_gpu[(size_t)di];
+        const auto& sp = dsa_spans[(size_t)di];
+        if (!copy_in(data + sp.k, dc.k_cache, (size_t)h.pos * kv_row_b, slot) ||
+            !copy_in(data + sp.v, dc.v_cache, (size_t)h.pos * kv_row_b, slot) ||
+            !copy_in(data + sp.idx, dc.idx_k_cache, (size_t)h.pos * idx_row_b, slot)) return false;
+    }
+    if (impl_->mtp.loaded) {
+        const auto& dc = impl_->mtp.cache;
+        const int slot = impl_->mtp.gpu_slot;
+        if (!copy_in(data + mtp_span.k, dc.k_cache, (size_t)h.mtp_pos * kv_row_b, slot) ||
+            !copy_in(data + mtp_span.v, dc.v_cache, (size_t)h.mtp_pos * kv_row_b, slot) ||
+            !copy_in(data + mtp_span.idx, dc.idx_k_cache, (size_t)h.mtp_pos * idx_row_b, slot)) return false;
+    }
+    for (auto& g : impl_->gpus) {
+        cudaSetDevice(g.dev_id);
+        if (cudaStreamSynchronize(g.stream) != cudaSuccess) {
+            err = std::string("session restore: stream sync failed: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+    }
+    cur_pos_ = h.pos;
+    active_tokens_ = std::move(active);
+    impl_->prefix_kv.kv_tokens = std::move(kv_tokens);
+    impl_->prefix_kv.mtp_kv_tokens = std::move(mtp_tokens);
+    if (impl_->mtp.loaded) impl_->mtp.pos = h.mtp_pos;
+    impl_->checkpoints = std::move(parsed_cps);
+    if (impl_->suffix_drafter) {
+        impl_->suffix_drafter->reset();
+        impl_->suffix_synced_len = 0;
+        impl_->sync_suffix_and_append(active_tokens_, -1);
+    }
+    return true;
+}
+
 int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& err) {
     (void)err;
     if (!token_ids || prompt_len <= 1) {
@@ -4327,6 +4647,19 @@ int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& er
     // Search saved checkpoints for longest matching prefix <= max_match whose physical DSA & MTP KV is intact
     const int best_idx = impl_->prefix_kv.find_best_checkpoint_idx(
         token_ids, max_match, impl_->mtp.loaded, impl_->checkpoints);
+    if (std::getenv("NC_DEBUG_REUSE")) {
+        std::fprintf(stderr, "[nc-reuse] cur_pos=%d checkpoints=%zu best_idx=%d best_pos=%d kv_tok=%zu mtp_tok=%zu mtp_pos=%d\n",
+                     cur_pos_, impl_->checkpoints.size(), best_idx,
+                     best_idx >= 0 ? impl_->checkpoints[(size_t)best_idx].pos : -1,
+                     impl_->prefix_kv.kv_tokens.size(), impl_->prefix_kv.mtp_kv_tokens.size(),
+                     impl_->mtp.loaded ? impl_->mtp.pos : -1);
+        for (size_t ci = 0; ci < impl_->checkpoints.size(); ++ci) {
+            const auto& cp = impl_->checkpoints[ci];
+            std::fprintf(stderr, "[nc-reuse] cp%zu pos=%d mtp_pos=%d valid=%d match=%d\n", ci, cp.pos, cp.mtp_pos,
+                         (int)impl_->prefix_kv.checkpoint_valid(cp, impl_->mtp.loaded),
+                         (int)(cp.pos <= max_match && std::equal(cp.tokens.begin(), cp.tokens.end(), token_ids)));
+        }
+    }
     const Impl::PrefixCheckpoint* best = (best_idx >= 0) ? &impl_->checkpoints[(size_t)best_idx] : nullptr;
 
     if (!best) {

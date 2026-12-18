@@ -917,8 +917,27 @@ inline int run_openai_http_server(NcEngine& eng,
         const int split_pos = nc_prefix_split_pos(
             prompt_ids.data(), (int)prompt_ids.size(), cache_n,
             TekkenTokenizer::ID_EOS, TekkenTokenizer::ID_INST_END);
-        if (split_pos > cache_n && split_pos < (int)prompt_ids.size()) {
-            if (!eng.forward_tokens(prompt_ids.data() + cache_n, split_pos - cache_n, false, nullptr, nullptr, err)) {
+        int cur_n = cache_n;
+        if (image_urls.empty()) {
+            // Standing-prefix checkpoint just after [/SYSTEM_PROMPT]: shared by every
+            // conversation carrying the same system/standing text (see nc_main --serve).
+            int sys_end_pos = 0;
+            for (int i = cache_n; i < (int)prompt_ids.size(); ++i) {
+                if (prompt_ids[(size_t)i] == TekkenTokenizer::ID_SYS_END) { sys_end_pos = i + 1; break; }
+            }
+            if (sys_end_pos > cur_n && sys_end_pos < (int)prompt_ids.size() &&
+                (split_pos <= cur_n || sys_end_pos < split_pos)) {
+                if (!eng.forward_tokens(prompt_ids.data() + cur_n, sys_end_pos - cur_n, false, nullptr, nullptr, err)) {
+                    send_json_response(cli, 500, "Internal Server Error", "{\"error\":{\"message\":\"" + json_escape(err) + "\",\"type\":\"server_error\"}}", cors_hdrs);
+                    nc_close_sock(cli);
+                    continue;
+                }
+                eng.save_prefix_checkpoint();
+                cur_n = sys_end_pos;
+            }
+        }
+        if (split_pos > cur_n && split_pos < (int)prompt_ids.size()) {
+            if (!eng.forward_tokens(prompt_ids.data() + cur_n, split_pos - cur_n, false, nullptr, nullptr, err)) {
                 send_json_response(cli, 500, "Internal Server Error", "{\"error\":{\"message\":\"" + json_escape(err) + "\",\"type\":\"server_error\"}}", cors_hdrs);
                 nc_close_sock(cli);
                 continue;
@@ -957,7 +976,7 @@ inline int run_openai_http_server(NcEngine& eng,
                     nc_close_sock(cli);
                     continue;
                 }
-            } else if (!eng.forward_and_sample(prompt_ids.data() + cache_n, delta_n,
+            } else if (!eng.forward_and_sample(prompt_ids.data() + cur_n, (int)prompt_ids.size() - cur_n,
                                                temp, top_p, min_p, top_k, rng(), &next_id, err)) {
                 send_json_response(cli, 500, "Internal Server Error", "{\"error\":{\"message\":\"" + json_escape(err) + "\",\"type\":\"server_error\"}}", cors_hdrs);
                 nc_close_sock(cli);

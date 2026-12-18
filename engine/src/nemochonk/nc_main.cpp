@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <mutex>
@@ -125,6 +126,10 @@ void print_usage() {
         "  --elastic 0|1          Enable CUDA VMM elastic KV <-> experts VRAM borrowing (default: 0)\n"
         "  --kv-init N            Initial mapped KV tokens when --elastic 1 (default: 4096)\n"
         "  --kv-resident N        KV streaming: first N tokens K/V stay device-resident, beyond N host-backed pinned RAM; combine with --elastic 1 to also borrow expert VRAM for the resident slice (default: 0 = all device)\n"
+        "  --conversation-cache-mib N  Park finished conversations (full state snapshot) in RAM up to N MiB (0 = off)\n"
+        "  --conversation-cache-slots N  Parked snapshots kept (default: 4)\n"
+        "  --conversation-cache-min-tokens N  Shortest conversation worth parking (default: 1024)\n"
+        "  --conversation-cache-spill-mib N  Disk budget for evicted snapshots beside the model (0 = none)\n"
         "  --kv bf16|q8_0|q4_0    DSA K/V cache quantization format (default: bf16)\n"
         "  --promote N            Dynamic LRU expert promotion threshold in decode (default: 3, 0 = off)\n"
         "  --expert-profile P     Hot-expert preload profile: auto | off | PATH (default: auto)\n"
@@ -215,11 +220,13 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
     for (double g : pl.expert_vram_gib) total_expert_vram_gib += g;
     const int expert_cache_mib = (int)std::llround(total_expert_vram_gib * 1024.0);
     std::printf("INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus=%d blocks=%d vocab=%d chunk=%d "
-                "vram_experts=%d/%d expert_slots=%d experts=%d expert_cache_mib=%d mtp=%d images=%d\n",
+                "vram_experts=%d/%d expert_slots=%d experts=%d expert_cache_mib=%d mtp=%d images=%d "
+                "conversation_cache_mib=%lld conversation_cache_slots=%d\n",
                 pl.num_gpus, cfg.num_blocks(), cfg.vocab_size, eng.max_chunk(),
                 total_gpu_experts, pl.total_moe_experts,
                 total_gpu_experts, pl.total_moe_experts, expert_cache_mib,
-                (int)pl.mtp_loaded, (int)eng.has_mmproj());
+                (int)pl.mtp_loaded, (int)eng.has_mmproj(),
+                (long long)opts.conv_cache_mib, opts.conv_cache_slots);
     std::printf("READY %d stop\n", eng.max_ctx());
     std::fflush(stdout);
 
@@ -278,6 +285,102 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
         sq.cv.notify_all();
     });
 
+    // Conversation cache: parked full-state snapshots (RAM ring + optional disk spill), restored
+    // when a later GEN's prompt starts with a parked conversation's tokens. SAVE/RESTORE (the serve
+    // slot commands) serialize the same bytes to/from a file.
+    struct ParkedSnap { std::vector<int> tokens; std::vector<uint8_t> bytes; };
+    struct SpillEntry { std::filesystem::path path; std::vector<int> tokens; size_t bytes = 0; };
+    std::deque<ParkedSnap> conv_ring;
+    size_t conv_ring_bytes = 0;
+    std::deque<SpillEntry> spill_index;
+    size_t spill_bytes = 0;
+    const size_t conv_budget = (size_t)std::max<int64_t>(0, opts.conv_cache_mib) * 1024 * 1024;
+    const size_t spill_budget = (size_t)std::max<int64_t>(0, opts.conv_cache_spill_mib) * 1024 * 1024;
+    std::filesystem::path spill_dir;
+    if (spill_budget > 0) {
+        std::error_code ec;
+        std::filesystem::path base = std::filesystem::path(opts.model_dir).parent_path();
+        spill_dir = (base.empty() ? std::filesystem::path(".") : base) / ".nc-conv-spill";
+        std::filesystem::create_directories(spill_dir, ec);
+    }
+    auto serr_line = [&](const char* kind, const std::string& msg) {
+        std::string m = msg;
+        for (char& ch : m) if (ch == '\n' || ch == '\r') ch = ' ';
+        std::printf("SERR %s 0 %s\n", kind, m.c_str());
+        std::fflush(stdout);
+    };
+    auto write_spill = [&](ParkedSnap& snap) {
+        if (spill_budget == 0 || spill_dir.empty() || snap.bytes.size() > spill_budget) return;
+        uint64_t h = 1469598103934665603ull;
+        for (int t : snap.tokens) { h ^= (uint64_t)(uint32_t)t + 0x9e3779b97f4a7c15ull; h *= 1099511628211ull; }
+        char name[64];
+        std::snprintf(name, sizeof(name), "spill-%llu-%zu.bin", (unsigned long long)h, snap.bytes.size());
+        std::filesystem::path fp = spill_dir / name;
+        FILE* f = std::fopen(fp.c_str(), "wb");
+        if (!f) return;
+        const bool ok = std::fwrite(snap.bytes.data(), 1, snap.bytes.size(), f) == snap.bytes.size();
+        std::fclose(f);
+        if (!ok) { std::error_code ec; std::filesystem::remove(fp, ec); return; }
+        spill_index.push_back({fp, snap.tokens, snap.bytes.size()});
+        spill_bytes += snap.bytes.size();
+        while (spill_bytes > spill_budget && !spill_index.empty()) {
+            auto old = spill_index.front();
+            spill_index.pop_front();
+            std::error_code ec;
+            std::filesystem::remove(old.path, ec);
+            spill_bytes -= old.bytes;
+        }
+    };
+    auto park_current = [&]() {
+        if (conv_budget == 0 || opts.conv_cache_slots <= 0) return;
+        if (eng.cur_pos() < opts.conv_cache_min_tokens || eng.cur_pos() <= 0) return;
+        std::vector<uint8_t> bytes;
+        std::string perr;
+        if (!eng.serialize_state(bytes, perr) || bytes.size() > conv_budget) return;
+        while (!conv_ring.empty() &&
+               ((int)conv_ring.size() >= opts.conv_cache_slots || conv_ring_bytes + bytes.size() > conv_budget)) {
+            auto& old = conv_ring.front();
+            conv_ring_bytes -= old.bytes.size();
+            write_spill(old);
+            conv_ring.pop_front();
+        }
+        if ((int)conv_ring.size() >= opts.conv_cache_slots || conv_ring_bytes + bytes.size() > conv_budget) return;
+        conv_ring_bytes += bytes.size();
+        conv_ring.push_back({eng.active_tokens(), std::move(bytes)});
+    };
+    auto tokens_prefix_of = [](const std::vector<int>& pre, const std::vector<int>& ids) -> bool {
+        return pre.size() <= ids.size() && std::equal(pre.begin(), pre.end(), ids.begin());
+    };
+    auto restore_for = [&](const std::vector<int>& ids) -> bool {
+        std::string rerr;
+        for (size_t i = conv_ring.size(); i-- > 0;) {
+            if (!tokens_prefix_of(conv_ring[i].tokens, ids)) continue;
+            if (eng.deserialize_state(conv_ring[i].bytes.data(), conv_ring[i].bytes.size(), rerr)) {
+                conv_ring_bytes -= conv_ring[i].bytes.size();
+                conv_ring.erase(conv_ring.begin() + (long)i);
+                return true;
+            }
+        }
+        for (size_t i = spill_index.size(); i-- > 0;) {
+            auto& e = spill_index[i];
+            if (!tokens_prefix_of(e.tokens, ids)) continue;
+            std::ifstream in(e.path, std::ios::binary | std::ios::ate);
+            if (!in) continue;
+            std::streamsize sz = in.tellg();
+            std::vector<uint8_t> bytes((size_t)std::max<std::streamsize>(0, sz));
+            in.seekg(0);
+            if (sz > 0 && !in.read((char*)bytes.data(), sz)) continue;
+            if (eng.deserialize_state(bytes.data(), bytes.size(), rerr)) {
+                std::error_code ec;
+                std::filesystem::remove(e.path, ec);
+                spill_bytes -= e.bytes;
+                spill_index.erase(spill_index.begin() + (long)i);
+                return true;
+            }
+        }
+        return false;
+    };
+
     for (;;) {
         ServeCmd cmd;
         {
@@ -291,6 +394,61 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
         const std::string& line = cmd.line;
         if (line.empty()) continue;
         if (line == "QUIT" || line == "EXIT") break;
+
+        if (line.rfind("SAVE ", 0) == 0 || line.rfind("RESTORE ", 0) == 0) {
+            const bool is_save = line.rfind("SAVE ", 0) == 0;
+            std::string path = line.substr(is_save ? 5 : 8);
+            while (!path.empty() && (path.front() == ' ' || path.front() == '\t')) path.erase(path.begin());
+            while (!path.empty() && (path.back() == ' ' || path.back() == '\t' || path.back() == '\r')) path.pop_back();
+            const auto t0 = std::chrono::steady_clock::now();
+            std::string serr;
+            if (path.empty()) {
+                serr_line("invalid", "empty session path");
+            } else if (is_save) {
+                std::vector<uint8_t> bytes;
+                if (!eng.serialize_state(bytes, serr)) {
+                    serr_line("io", serr);
+                } else {
+                    FILE* f = std::fopen(path.c_str(), "wb");
+                    if (!f) {
+                        serr_line("storage", "cannot open session file for writing");
+                    } else {
+                        bool wok = true;
+                        size_t done_b = 0;
+                        while (done_b < bytes.size()) {
+                            const size_t chunk = std::min<size_t>(bytes.size() - done_b, 64ull << 20);
+                            if (std::fwrite(bytes.data() + done_b, 1, chunk, f) != chunk) { wok = false; break; }
+                            done_b += chunk;
+                            if (done_b < bytes.size()) { std::printf("SESSION %zu %zu\n", done_b, bytes.size()); std::fflush(stdout); }
+                        }
+                        if (std::fclose(f) != 0) wok = false;
+                        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                        if (wok) { std::printf("SAVED %d %zu %.2f\n", eng.cur_pos(), bytes.size(), ms); std::fflush(stdout); }
+                        else serr_line("io", "session write failed");
+                    }
+                }
+            } else {
+                std::ifstream in(path, std::ios::binary | std::ios::ate);
+                if (!in) {
+                    serr_line("invalid", "session file not found");
+                } else {
+                    std::streamsize sz = in.tellg();
+                    std::vector<uint8_t> bytes((size_t)std::max<std::streamsize>(0, sz));
+                    in.seekg(0);
+                    const bool rok = sz == 0 || (bool)in.read((char*)bytes.data(), sz);
+                    if (!rok) {
+                        serr_line("io", "session read failed");
+                    } else if (!eng.deserialize_state(bytes.data(), bytes.size(), serr)) {
+                        serr_line("invalid", serr);
+                    } else {
+                        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                        std::printf("RESTORED %d %zu %.2f\n", eng.cur_pos(), bytes.size(), ms);
+                        std::fflush(stdout);
+                    }
+                }
+            }
+            continue;
+        }
 
         if (line.rfind("GEN ", 0) == 0) {
             const uint64_t my_seq = cmd.seq;
@@ -547,6 +705,15 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                 pp_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0).count();
             } else {
+                {
+                    const auto& at = eng.active_tokens();
+                    const bool live_matches = eng.cur_pos() > 0 && at.size() == (size_t)eng.cur_pos() &&
+                                              ids.size() >= at.size() && std::equal(at.begin(), at.end(), ids.begin());
+                    if (!live_matches && !ids.empty()) {
+                        park_current();
+                        restore_for(ids);
+                    }
+                }
                 reused = eng.reuse_prefix(ids.data(), (int)ids.size(), err);
                 if (reused < 0) {
                     std::printf("ERR %s\n", err.c_str());
@@ -562,6 +729,20 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                 const int split_pos = nc_prefix_split_pos(
                     ids.data(), (int)ids.size(), reused,
                     TekkenTokenizer::ID_EOS, TekkenTokenizer::ID_INST_END);
+                // Standing-prefix boundary: state just before the first [INST] (system + standing
+                // cartridge text). Checkpointing there lets later conversations reuse the standing
+                // prefix even though their user turns differ (the cartridge ride).
+                int inst_pos = 0;
+                for (int i = reused; i < (int)ids.size(); ++i) {
+                    if (ids[(size_t)i] == TekkenTokenizer::ID_INST) { inst_pos = i; break; }
+                }
+                // Standing-text boundary: just after [/SYSTEM_PROMPT] (system + standing cartridge
+                // text, before MODEL_SETTINGS/tools diverge between seed and served prompts).
+                // Checkpointing there is what lets a restored cartridge reuse its standing KV.
+                int sys_end_pos = 0;
+                for (int i = reused; i < (int)ids.size(); ++i) {
+                    if (ids[(size_t)i] == TekkenTokenizer::ID_SYS_END) { sys_end_pos = i + 1; break; }
+                }
 
                 eng.reset_stats();
                 auto t0 = std::chrono::steady_clock::now();
@@ -575,6 +756,12 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                     if (split_pos > reused + off && reused + off + chunk > split_pos) {
                         chunk = split_pos - (reused + off);
                     }
+                    if (inst_pos > reused + off && reused + off + chunk > inst_pos) {
+                        chunk = inst_pos - (reused + off);
+                    }
+                    if (sys_end_pos > reused + off && reused + off + chunk > sys_end_pos) {
+                        chunk = sys_end_pos - (reused + off);
+                    }
                     const bool is_last = (off + chunk == delta);
                     const bool want_logits = is_last && (max_new > 0) && (temp > 0.0f);
                     int* greedy_ptr = (is_last && max_new > 0) ? &next_id : nullptr;
@@ -587,6 +774,18 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                     }
                     off += chunk;
                     if (split_pos > 0 && reused + off == split_pos && eng.cur_pos() >= 16) {
+                        eng.save_prefix_checkpoint();
+                    }
+                    if (inst_pos > 16 && reused + off == inst_pos && eng.cur_pos() >= 16) {
+                        eng.save_prefix_checkpoint();
+                    }
+                    if (sys_end_pos > 16 && reused + off == sys_end_pos && eng.cur_pos() >= 16) {
+                        eng.save_prefix_checkpoint();
+                    }
+                    // Chunk-boundary checkpoints: a later prompt whose prefix diverges from this
+                    // one (tools/recall sections differ between seed and served chats) can still
+                    // reuse everything before the divergence point.
+                    if (eng.cur_pos() >= 8192 && eng.cur_pos() % 8192 == 0) {
                         eng.save_prefix_checkpoint();
                     }
                     const double cur_pp_ms = std::chrono::duration<double, std::milli>(
@@ -783,6 +982,10 @@ int main(int argc, char** argv) {
         }
         else if (a == "--kv-init") opts.kv_init_tokens = std::max(256, std::atoi(nx().c_str()));
         else if (a == "--kv-resident") opts.kv_resident_tokens = std::max(0, std::atoi(nx().c_str()));
+        else if (a == "--conversation-cache-mib") opts.conv_cache_mib = std::max<int64_t>(0, std::atoll(nx().c_str()));
+        else if (a == "--conversation-cache-slots") opts.conv_cache_slots = std::max(0, std::atoi(nx().c_str()));
+        else if (a == "--conversation-cache-min-tokens") opts.conv_cache_min_tokens = std::max(0, std::atoi(nx().c_str()));
+        else if (a == "--conversation-cache-spill-mib") opts.conv_cache_spill_mib = std::max<int64_t>(0, std::atoll(nx().c_str()));
         else if (a == "--kv") {
             std::string v = nx();
             for (char& ch : v) ch = (char)std::tolower((unsigned char)ch);

@@ -5945,11 +5945,8 @@ class Service:
                                     "type": "invalid_request_error" if code < 500 else "server_error"}}
         if self.model_arch == "hy4-flash":
             return error(501, "hy4-flash does not support session files")
-        if getattr(self.engine, "nemochonk_engine", False):
-            # strata-nemochonk --serve answers GEN/STOP/QUIT only: a SAVE/RESTORE line is queued
-            # and never answered, so the silence watchdog would end the engine (measured: the
-            # cartridge seed hang + engine -9). Refuse here, before anything is sent.
-            return error(501, "nemochonk does not support session files (cartridges ride as text every request)")
+        # nemochonk: SAVE/RESTORE are implemented in strata-nemochonk --serve (NCSESS01 blobs);
+        # slot_action flows through like any other engine.
         if not self.slot_save_path or not hasattr(self.engine, "session_file"):
             return error(501, "slot save/restore is disabled (start the server with --slot-save-path DIR)")
         if getattr(self.engine, "batch", 0):
@@ -9039,16 +9036,6 @@ class Cartridges:
                 print(f"[strata] cartridge: engine gen {self.applied_gen} -> {gen}, the slot is empty "
                       f"- re-installing {self.file}", flush=True)
             svc = self.svc
-            if getattr(svc.engine, "nemochonk_engine", False):
-                # No session files on this engine (see slot_action): never seed/save. The standing
-                # text still rides every prompt as text (prepend), and the engine's own prefix
-                # reuse absorbs it -- the text-only ride, one log line per engine generation.
-                self.state = "text-only"
-                self.applied = self.file
-                self.applied_at = time.time()
-                self.applied_gen = gen
-                print("[strata] cartridge: nemochonk engine has no session files - standing text rides as text every request (no seed/save)", flush=True)
-                return
             if getattr(svc.engine, "batch", 0):
                 self.state = "failed: slot save is off with parallel requests"
                 return

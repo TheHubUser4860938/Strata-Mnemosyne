@@ -46,6 +46,10 @@ struct NcEngineOpts {
     int lookup_max_t = 5;               // --lookup-max-t N: max suffix-lookup draft tokens (1..5)
     bool elastic = false;               // --elastic: CUDA VMM dynamic KV <-> experts borrowing
     int kv_init_tokens = 4096;          // --kv-init: initial mapped KV tokens when elastic=true
+    int64_t conv_cache_mib = 0;         // --conversation-cache-mib: RAM budget for parked conversation snapshots (0 = off)
+    int conv_cache_slots = 4;           // --conversation-cache-slots: parked snapshots kept
+    int conv_cache_min_tokens = 1024;   // --conversation-cache-min-tokens: shortest conversation worth parking
+    int64_t conv_cache_spill_mib = 0;   // --conversation-cache-spill-mib: disk budget for evicted snapshots (0 = none)
     int kv_resident_tokens = 0;         // --kv-resident N (elastic only): K/V tokens [0,N) stay device-backed; beyond N they are host-backed pinned-RAM VMM chunks (streamed over PCIe), so VRAM keeps the experts. 0 = all device-backed. The DSA indexer K cache always stays device-backed.
     NcKvType kv_type = NcKvType::BF16;  // --kv: DSA K/V cache format (bf16 | q8_0 | q4_0)
     std::string mmproj_path;            // --mmproj PATH: optional GGUF Pixtral vision projector
@@ -291,6 +295,14 @@ public:
     // token to evaluate for logits). Restores GDP state from a checkpoint if needed, or resets to 0.
     // Returns the number of reused prefix tokens P in [0, max(0, prompt_len - 1)].
     int reuse_prefix(const int* token_ids, int prompt_len, std::string& err);
+
+    // Full conversation-state snapshot (GDP conv/ssm, DSA+MTP KV, saved hidden, token trackers)
+    // for the serve protocol's SAVE/RESTORE session files and the conversation-cache ring.
+    // deserialize validates the whole blob (magic, version, geometry fingerprint, exact size)
+    // before touching live state, so a refusal leaves the current conversation intact.
+    bool serialize_state(std::vector<uint8_t>& out, std::string& err);
+    bool deserialize_state(const uint8_t* data, size_t size, std::string& err);
+    const std::vector<int>& active_tokens() const { return active_tokens_; }
 
     // Process a batch of tokens (prefill chunk or single decode token).
     // Returns host pointer to FP32 logits for the LAST token in the batch (size vocab_size) if need_logits=true,
