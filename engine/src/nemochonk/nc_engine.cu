@@ -791,8 +791,12 @@ struct NcEngine::Impl {
         return h;
     }
 
-    static bool map_dsa_to_tokens(GpuCtx& g, DsaCache& dc, const NcConfig& cfg, int tokens,
-                                  NcStats* stats, std::string& err) {
+    // Maps K/V/idx chunks for `tokens` positions. With resident_tokens > 0 (--kv-resident), K/V
+    // chunks covering positions < resident_tokens are device-backed (borrowable above) and the
+    // rest are host-backed pinned-RAM chunks, so VRAM stays with the experts; the indexer K
+    // cache always stays device-backed (the indexer reads every position each token).
+    static bool map_dsa_to_tokens(GpuCtx& g, DsaCache& dc, const NcConfig& cfg, int tokens, int resident_tokens,
+                                  NcStats* stats, bool borrow_experts, std::string& err) {
         const uint64_t gran = dc.k_vmm.granularity();
         const size_t kv_row_b = nc_kv_row_bytes(cfg.head_dim, dc.kv_type);
         const int64_t ck = kv_chunks_for_bytes(tokens, kv_row_b, gran);
@@ -801,11 +805,26 @@ struct NcEngine::Impl {
         auto take_fn = [&]() -> uint64_t {
             uint64_t h = nc_vmm_chunk_new(g.dev_id, gran);
             if (h != 0) return h;
-            return stats ? borrow_expert_chunk(g, *stats) : 0;
+            return (borrow_experts && stats) ? borrow_expert_chunk(g, *stats) : 0;
         };
-        if (!dc.k_vmm.map_range(0, ck, take_fn) ||
-            !dc.v_vmm.map_range(0, cv, take_fn) ||
-            !dc.idx_vmm.map_range(0, ci, take_fn)) {
+        const int resident = resident_tokens > 0 ? std::min(tokens, resident_tokens) : tokens;
+        auto map_kv = [&](NcVmmRange& r, int64_t call) -> int {   // 0 ok, 1 device OOM, 2 host-backed failed
+            const int64_t dev_ck = kv_chunks_for_bytes(resident, kv_row_b, gran);
+            if (!r.map_range(0, std::min(call, dev_ck), take_fn)) return 1;
+            if (call > dev_ck && !r.map_range_host(dev_ck, call)) return 2;
+            return 0;
+        };
+        const int kr = map_kv(dc.k_vmm, ck);
+        const int vr = kr == 0 ? map_kv(dc.v_vmm, cv) : kr;
+        if (kr != 0 || vr != 0) {
+            err = (kr == 2 || vr == 2)
+                ? "Host-backed KV (--kv-resident) allocation failed on GPU " + std::to_string(g.dev_id) +
+                  " at " + std::to_string(tokens) + " tokens (host VMM allocations unsupported here?)"
+                : "Elastic KV out of VRAM on GPU " + std::to_string(g.dev_id) +
+                  " at " + std::to_string(tokens) + " tokens";
+            return false;
+        }
+        if (!dc.idx_vmm.map_range(0, ci, take_fn)) {
             err = "Elastic KV out of VRAM on GPU " + std::to_string(g.dev_id) +
                   " at " + std::to_string(tokens) + " tokens";
             return false;
@@ -816,7 +835,7 @@ struct NcEngine::Impl {
     bool alloc_dsa_cache(GpuCtx& g, DsaCache& dc, const NcConfig& cfg, const NcEngineOpts& opts, std::string& err) {
         dc.kv_type = opts.kv_type;
         const size_t kv_row_b = nc_kv_row_bytes(cfg.head_dim, dc.kv_type);
-        if (!opts.elastic) {
+        if (!opts.elastic && opts.kv_resident_tokens <= 0) {
             if (!(dc.k_cache     = g.dev_alloc<uint8_t>((size_t)opts.max_ctx * kv_row_b, err))) return false;
             if (!(dc.v_cache     = g.dev_alloc<uint8_t>((size_t)opts.max_ctx * kv_row_b, err))) return false;
             if (!(dc.idx_k_cache = g.dev_alloc<__nv_bfloat16>((size_t)opts.max_ctx * cfg.dsa_head_dim, err))) return false;
@@ -836,7 +855,7 @@ struct NcEngine::Impl {
         dc.v_cache     = reinterpret_cast<void*>(dc.v_vmm.base());
         dc.idx_k_cache = reinterpret_cast<__nv_bfloat16*>(dc.idx_vmm.base());
         const int init_tok = std::min(opts.max_ctx, std::max(256, opts.kv_init_tokens));
-        if (!map_dsa_to_tokens(g, dc, cfg, init_tok, nullptr, err)) return false;
+        if (!map_dsa_to_tokens(g, dc, cfg, init_tok, opts.kv_resident_tokens, nullptr, false, err)) return false;
         g.elastic_dsas.push_back(&dc);
         g.kv_mapped_tokens = std::max(g.kv_mapped_tokens, init_tok);
         return true;
@@ -864,14 +883,14 @@ struct NcEngine::Impl {
     }
 
     bool ensure_kv_mapped(int need_tokens, const NcConfig& cfg, const NcEngineOpts& opts, NcStats& stats, std::string& err) {
-        if (!opts.elastic) return true;
+        if (!opts.elastic && opts.kv_resident_tokens <= 0) return true;
         const int step = std::max(1024, opts.kv_init_tokens);
         const int target = std::min(opts.max_ctx, ((need_tokens + step - 1) / step) * step);
         for (auto& g : gpus) {
             if (g.elastic_dsas.empty() || target <= g.kv_mapped_tokens) continue;
             drain_elastic_gpu(g);
             for (DsaCache* dc : g.elastic_dsas) {
-                if (!map_dsa_to_tokens(g, *dc, cfg, target, &stats, err)) return false;
+                if (!map_dsa_to_tokens(g, *dc, cfg, target, opts.kv_resident_tokens, &stats, opts.elastic, err)) return false;
             }
             g.kv_mapped_tokens = target;
         }
@@ -879,7 +898,7 @@ struct NcEngine::Impl {
     }
 
     void shrink_kv_to_init(const NcConfig& cfg, const NcEngineOpts& opts, NcStats& stats) {
-        if (!opts.elastic) return;
+        if (!opts.elastic && opts.kv_resident_tokens <= 0) return;
         const int init_tok = std::min(opts.max_ctx, std::max(256, opts.kv_init_tokens));
         bool any_shrunk = false;
         for (auto& g : gpus) {
@@ -893,8 +912,10 @@ struct NcEngine::Impl {
                 auto shrink_one = [&](NcVmmRange& r, size_t row_bytes) {
                     const int64_t keep = kv_chunks_for_bytes(init_tok, row_bytes, gran);
                     for (int64_t c = r.chunks() - 1; c >= keep; --c) {
+                        const bool host = r.is_host_chunk(c);   // host-backed chunks are freed, never returned to the expert pool
                         uint64_t h = r.unmap(c);
-                        if (h != 0) freed.push_back(h);
+                        if (h != 0 && host) nc_vmm_chunk_free(h);
+                        else if (h != 0) freed.push_back(h);
                     }
                 };
                 shrink_one(dc->k_vmm, kv_row_b);
@@ -3428,8 +3449,11 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             for (const auto& kv : impl_->st.tensors) model_bytes += kv.second.nbytes;
         }
         const size_t kv_row_b = nc_kv_row_bytes(cfg_.head_dim, opts.kv_type);
-        const size_t kv_est = (size_t)opts.max_ctx * (size_t)cfg_.num_dsa_layers *
-                              (2u * kv_row_b + (size_t)cfg_.dsa_head_dim * 2u);
+        const size_t kv_tok_b = opts.kv_resident_tokens > 0
+            ? (size_t)std::min(opts.max_ctx, opts.kv_resident_tokens) * 2u * kv_row_b +
+              (size_t)opts.max_ctx * (size_t)cfg_.dsa_head_dim * 2u   // --kv-resident: K/V device bytes are the resident slice; indexer stays device-resident full-length
+            : (size_t)opts.max_ctx * (2u * kv_row_b + (size_t)cfg_.dsa_head_dim * 2u);
+        const size_t kv_est = kv_tok_b * (size_t)cfg_.num_dsa_layers;
         const size_t need_b = model_bytes + kv_est;
         const size_t headroom = (sum_free_b > need_b) ? (sum_free_b - need_b) : 0;
         const bool allow_1024 = (opts.peer_device >= 0 || n_gpus > 1 || sum_free_b >= (20ULL << 30));
@@ -4147,6 +4171,9 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                      impl_->fp8_linear_count, impl_->kquant_linear_count, impl_->kquant_expert_count, impl_->sk_expert_count,
                      (int)impl_->p2p_ok, (int)opts.shortcut_overlap, opts.promote_thresh, (int)impl_->mtp.loaded,
                      (int)placement_.eprof_loaded, nc_kv_type_name(opts.kv_type), opts_.max_chunk);
+        if (opts.kv_resident_tokens > 0)
+            std::fprintf(stderr, "[nc] DSA KV: first %d tokens K/V device-resident, beyond host-backed pinned RAM (--kv-resident); indexer K device-resident\n",
+                         opts.kv_resident_tokens);
         for (int gi = 0; gi < n_gpus; ++gi) {
             const auto& g = impl_->gpus[(size_t)gi];
             const char* pf_tag = nc_use_fp32_prefill(g.dev_id) ? "FP32-SIMT"

@@ -46,6 +46,7 @@ struct NcEngineOpts {
     int lookup_max_t = 5;               // --lookup-max-t N: max suffix-lookup draft tokens (1..5)
     bool elastic = false;               // --elastic: CUDA VMM dynamic KV <-> experts borrowing
     int kv_init_tokens = 4096;          // --kv-init: initial mapped KV tokens when elastic=true
+    int kv_resident_tokens = 0;         // --kv-resident N (elastic only): K/V tokens [0,N) stay device-backed; beyond N they are host-backed pinned-RAM VMM chunks (streamed over PCIe), so VRAM keeps the experts. 0 = all device-backed. The DSA indexer K cache always stays device-backed.
     NcKvType kv_type = NcKvType::BF16;  // --kv: DSA K/V cache format (bf16 | q8_0 | q4_0)
     std::string mmproj_path;            // --mmproj PATH: optional GGUF Pixtral vision projector
     std::string dump_taps_dir;          // optional directory to dump FP32 layer taps for parity checks

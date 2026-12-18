@@ -13,6 +13,7 @@ namespace strata::nemochonk {
 // CUDA VMM (--elastic) is not yet wired for HIP; return unsupported cleanly so HIP builds do not require <cuda.h>.
 inline uint64_t nc_vmm_granularity(int) { return 0; }
 inline uint64_t nc_vmm_chunk_new(int, uint64_t) { return 0; }
+inline uint64_t nc_vmm_chunk_new_host(int, uint64_t) { return 0; }
 inline void nc_vmm_chunk_free(uint64_t) {}
 
 class NcVmmRange {
@@ -32,8 +33,10 @@ public:
     int64_t mapped_prefix() const { return 0; }
     uint64_t mapped_bytes() const { return 0; }
     uint64_t unmap(int64_t) { return 0; }
+    bool is_host_chunk(int64_t) const { return false; }
     template <class TakeFn>
     bool map_range(int64_t, int64_t, TakeFn&&) { return false; }
+    bool map_range_host(int64_t, int64_t) { return false; }
 };
 
 }  // namespace strata::nemochonk
@@ -126,6 +129,21 @@ inline uint64_t nc_vmm_chunk_new(int dev_id, uint64_t gran) {
     return (uint64_t)h;
 }
 
+// Host-backed chunk (--kv-resident): a pinned host allocation mapped into a reserved VA range.
+// The GPU reads/writes it over PCIe (zero-copy); the physical pages live in system RAM, so these
+// chunks cost no VRAM. Returns 0 where the driver/platform does not support host VMM allocations.
+inline uint64_t nc_vmm_chunk_new_host(int, uint64_t gran) {
+    const auto& a = NcVmmApi::get();
+    if (!a.ok || gran == 0) return 0;
+    CUmemAllocationProp prop{};
+    prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
+    prop.location.type = CU_MEM_LOCATION_TYPE_HOST;
+    prop.location.id = 0;
+    CUmemGenericAllocationHandle h = 0;
+    if (a.create(&h, (size_t)gran, &prop, 0) != CUDA_SUCCESS) return 0;
+    return (uint64_t)h;
+}
+
 inline void nc_vmm_chunk_free(uint64_t h) {
     if (h != 0 && NcVmmApi::get().ok) {
         NcVmmApi::get().release((CUmemGenericAllocationHandle)h);
@@ -139,13 +157,13 @@ public:
     NcVmmRange(const NcVmmRange&) = delete;
     NcVmmRange& operator=(const NcVmmRange&) = delete;
     NcVmmRange(NcVmmRange&& o) noexcept
-        : dev_id_(o.dev_id_), gran_(o.gran_), base_(o.base_), h_(std::move(o.h_)) {
+        : dev_id_(o.dev_id_), gran_(o.gran_), base_(o.base_), h_(std::move(o.h_)), host_(std::move(o.host_)) {
         o.dev_id_ = -1; o.gran_ = 0; o.base_ = 0;
     }
     NcVmmRange& operator=(NcVmmRange&& o) noexcept {
         if (this != &o) {
             release();
-            dev_id_ = o.dev_id_; gran_ = o.gran_; base_ = o.base_; h_ = std::move(o.h_);
+            dev_id_ = o.dev_id_; gran_ = o.gran_; base_ = o.base_; h_ = std::move(o.h_); host_ = std::move(o.host_);
             o.dev_id_ = -1; o.gran_ = 0; o.base_ = 0;
         }
         return *this;
@@ -163,6 +181,7 @@ public:
         gran_ = g;
         base_ = (uint64_t)p;
         h_.assign((size_t)n, 0);
+        host_.assign((size_t)n, 0);
         return true;
     }
 
@@ -175,7 +194,12 @@ public:
         gran_ = 0;
         dev_id_ = -1;
         h_.clear();
+        host_.clear();
     }
+
+    // True when chunk i is host-backed (pinned RAM mapped into this VA range): its handle must be
+    // freed with nc_vmm_chunk_free, never recycled as a device chunk (expert pool / borrow).
+    bool is_host_chunk(int64_t i) const { return i >= 0 && i < chunks() && i < (int64_t)host_.size() && host_[(size_t)i] != 0; }
 
     uint8_t* base() const { return reinterpret_cast<uint8_t*>((uintptr_t)base_); }
     uint64_t granularity() const { return gran_; }
@@ -196,11 +220,24 @@ public:
         const uint64_t h = h_[(size_t)i];
         if (a.unmap((CUdeviceptr)(base_ + (uint64_t)i * gran_), (size_t)gran_) != CUDA_SUCCESS) return 0;
         h_[(size_t)i] = 0;
+        if (i < (int64_t)host_.size()) host_[(size_t)i] = 0;
         return h;
     }
 
     template <class TakeFn>
     bool map_range(int64_t lo, int64_t hi, TakeFn&& take) {
+        return map_range_impl(lo, hi, take, false, true);
+    }
+
+    // Host-backed chunks for [lo, hi): pinned system RAM mapped into this VA range (see
+    // nc_vmm_chunk_new_host). No device fallback: a failed host allocation fails the range.
+    bool map_range_host(int64_t lo, int64_t hi) {
+        return map_range_impl(lo, hi, [&]() { return nc_vmm_chunk_new_host(dev_id_, gran_); }, true, false);
+    }
+
+private:
+    template <class TakeFn>
+    bool map_range_impl(int64_t lo, int64_t hi, TakeFn&& take, bool host, bool device_fallback) {
         lo = lo < 0 ? 0 : lo;
         hi = hi > chunks() ? chunks() : hi;
         int64_t run = -1;
@@ -211,8 +248,8 @@ public:
                 continue;
             }
             uint64_t h = take();
-            if (h == 0) h = nc_vmm_chunk_new(dev_id_, gran_);
-            if (h == 0 || !map_one(i, h)) {
+            if (h == 0 && device_fallback) h = nc_vmm_chunk_new(dev_id_, gran_);
+            if (h == 0 || !map_one(i, h, host)) {
                 if (h != 0) nc_vmm_chunk_free(h);
                 if (run >= 0) commit_run(run, i);
                 return false;
@@ -222,12 +259,12 @@ public:
         return run < 0 || commit_run(run, hi);
     }
 
-private:
-    bool map_one(int64_t i, uint64_t h) {
+    bool map_one(int64_t i, uint64_t h, bool host) {
         const auto& a = NcVmmApi::get();
         if (a.map((CUdeviceptr)(base_ + (uint64_t)i * gran_), (size_t)gran_, 0, (CUmemGenericAllocationHandle)h, 0) != CUDA_SUCCESS)
             return false;
         h_[(size_t)i] = h;
+        if (i < (int64_t)host_.size()) host_[(size_t)i] = host ? 1 : 0;
         return true;
     }
 
@@ -248,6 +285,7 @@ private:
     uint64_t gran_ = 0;
     uint64_t base_ = 0;
     std::vector<uint64_t> h_;
+    std::vector<char> host_;
 };
 
 }  // namespace strata::nemochonk

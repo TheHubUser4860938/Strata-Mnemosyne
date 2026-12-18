@@ -95,11 +95,28 @@ def plan_nemochonk(
     expert_profile: str | None = None,
     mtp_gguf: str | None = None,
     mmproj: str | None = None,
+    kv: str = "q8_0",
+    kv_resident: int = 32768,
+    chunk: int | None = None,
 ) -> dict:
-    """Build recommended `strata-nemochonk` launch plan & CLI args for the detected hardware."""
+    """Build recommended `strata-nemochonk` launch plan & CLI args for the detected hardware.
+
+    KV defaults (measured on a single RTX 4090, 2026-12-18): int8 (q8_0) DSA KV with only the
+    first `kv_resident` tokens device-resident and the rest host-backed pinned RAM
+    (--kv-resident/--kv-init), so VRAM stays with the expert cache -- the same small-resident
+    shape the Qwen engines use with --kv int8 --kv-resident. Prefill chunk is baked in by VRAM
+    tier (scratch buffers are load-time allocations): >=20 GiB -> 8192, >=12 GiB -> 4096,
+    smaller -> engine auto (256..4096 by headroom). 16384/32768 chunks measured faster prefill
+    still but starve expert slots (69/512 and 0/512 on a 24 GiB card), so they are not baked in.
+    """
     asym = asymmetric_pair(gpus)
     use_mtp = bool(mtp and (not gguf or gguf_has_mtp or mtp_gguf))
-    args: list[str] = ["--ctx", str(ctx), "--promote", str(promote)]
+    args: list[str] = ["--ctx", str(ctx), "--promote", str(promote),
+                       "--kv", kv, "--kv-resident", str(kv_resident), "--kv-init", str(kv_resident)]
+    min_vram = min((_vram_gib(g) for g in gpus), default=0.0)
+    chunk_choice = chunk if chunk is not None else (8192 if min_vram >= 20 else 4096 if min_vram >= 12 else 0)
+    if chunk_choice:
+        args += ["--chunk", str(int(chunk_choice))]
     if use_mtp:
         args += ["--mtp", "1", "--mtp-depth", str(mtp_depth)]
         if mtp_gguf:

@@ -62,6 +62,33 @@ bool nc_cpu_has_avx2() noexcept {
 #endif
 }
 
+bool nc_cpu_has_avx512() noexcept {
+#if defined(NC_HAVE_AVX2_TU)
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+    int regs[4] = {0, 0, 0, 0};
+    __cpuid(regs, 0);
+    if (regs[0] < 7) return false;
+    __cpuid(regs, 1);
+    const bool osxsave = (regs[2] & (1 << 27)) != 0;
+    if (!osxsave) return false;
+    const unsigned long long xcr0 = _xgetbv(0);
+    if ((xcr0 & 0xE6ULL) != 0xE6ULL) return false;   // ymm + zmm state must be OS-enabled
+    __cpuidex(regs, 7, 0);
+    const bool f_dq_bw_vl = (regs[1] & (1 << 16)) && (regs[1] & (1 << 17)) && (regs[1] & (1 << 30)) && (regs[1] & (1 << 31));
+    const bool vnni = (regs[2] & (1 << 11)) != 0;
+    return f_dq_bw_vl && vnni && nc_cpu_has_avx2();
+#elif defined(__GNUC__) || defined(__clang__)
+    return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+           __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512dq") &&
+           __builtin_cpu_supports("avx512vnni") && nc_cpu_has_avx2();
+#else
+    return false;
+#endif
+#else
+    return false;
+#endif
+}
+
 const char* active_mxfp4_cpu_isa() noexcept {
     if (nc_cpu_has_avx2()) return "avx2-fma";
 #if defined(__aarch64__) || defined(_M_ARM64)

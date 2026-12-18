@@ -56,6 +56,9 @@ struct CpuExpertTask {
 // Active CPU ISA name ("avx2-fma", "neon", or "scalar")
 const char* active_mxfp4_cpu_isa() noexcept;
 bool nc_cpu_has_avx2() noexcept;
+// AVX-512F/BW/VL/DQ + VNNI with OS zmm state (the sk_codecs avx512 tier's requirement; the MXFP4
+// CPU kernels themselves stay on the AVX2 tier -- there is no 512-bit mxfp4 TU).
+bool nc_cpu_has_avx512() noexcept;
 
 // Logical CPUs this process may run on: its affinity mask on Linux (a container cpuset, taskset, numactl),
 // std::thread::hardware_concurrency() elsewhere. Always >= 1.

@@ -1552,6 +1552,38 @@ static bool test_elastic_vmm() {
         return false;
     }
     bool pass = (exp_r.mapped_prefix() == 3 && kv_r.mapped_prefix() == 1);
+    if (!pass) {
+        std::printf("[FAIL] Elastic CUDA VMM (dev=%d, gran=%llu MiB): counts after return\n",
+                    dev, (unsigned long long)(gran >> 20));
+        return false;
+    }
+    // Host-backed chunks (--kv-resident): pinned RAM mapped into a VA range, written/read by memcpy
+    // through the VA pointer and flagged host so shrink frees them instead of recycling pool chunks.
+    {
+        const uint64_t probe_h = nc_vmm_chunk_new_host(dev, gran);
+        if (probe_h == 0) {
+            std::printf("[SKIP] Host-backed VMM chunks unsupported on device %d (elastic device path unaffected)\n", dev);
+        } else {
+            nc_vmm_chunk_free(probe_h);
+            NcVmmRange host_r;
+            bool ok = host_r.reserve(dev, 2 * gran) && host_r.map_range_host(0, 2) &&
+                      host_r.is_host_chunk(0) && host_r.is_host_chunk(1) && host_r.mapped_prefix() == 2;
+            uint32_t hw = 0x0BADF00Du, hr = 0;
+            if (ok) {
+                cudaMemcpy(host_r.base() + gran, &hw, 4, cudaMemcpyHostToDevice);
+                cudaMemcpy(&hr, host_r.base() + gran, 4, cudaMemcpyDeviceToHost);
+                ok = (hr == hw);
+            }
+            const bool was_host = ok && host_r.is_host_chunk(1);
+            const uint64_t hh = ok ? host_r.unmap(1) : 0;
+            if (hh != 0) {
+                nc_vmm_chunk_free(hh);
+                ok = was_host && !host_r.is_host_chunk(1) && !host_r.mapped(1);
+            } else ok = false;
+            std::printf("[%s] Host-backed VMM chunks (--kv-resident): pinned-RAM chunks map/RW/flag/free OK\n", ok ? "PASS/CHECK" : "FAIL");
+            if (!ok) return false;
+        }
+    }
     std::printf("[%s] Elastic CUDA VMM (dev=%d, gran=%llu MiB): borrow 2 chunks & return 1 OK\n",
                 pass ? "PASS/CHECK" : "FAIL", dev, (unsigned long long)(gran >> 20));
     return pass;
