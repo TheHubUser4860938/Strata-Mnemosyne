@@ -690,7 +690,8 @@ class Quants(unittest.TestCase):
                 self.assertEqual([p.kind for p in st.parts], ["weights", "mmproj"] if F.gguf_mtp_in_file(b) else ["weights", "mtp", "mmproj"], b)      # a draft layer in the file: nothing to download
                 (folder / F.gguf_files(b)["shard2"][0]).write_bytes(b"x")                              # the quant's own table file alone does not complete it (the shared IQ4_NL file for six of them, UD-Q5_K_XL and UD-Q8_K_XL carry a Q5_1 / Q8_0 table of their own)
                 (folder / F.GGUF_FILES["mmproj"][0]).write_bytes(b"x")
-                self.assertIn("weights", [p.kind for p in modelstate.assess(cat, FAM, b, vision="on", data_dir=td, rows=[], mtp="off", use_installed=False).parts], b)
+                if F.gguf_files(b)["shard1"][0] != F.gguf_files(b)["shard2"][0]:   # single-file builds (Deckard): the table write IS the weights write
+                    self.assertIn("weights", [p.kind for p in modelstate.assess(cat, FAM, b, vision="on", data_dir=td, rows=[], mtp="off", use_installed=False).parts], b)
                 (folder / F.gguf_files(b)["shard1"][0]).write_bytes(b"x")
                 self.assertNotIn("weights", [p.kind for p in modelstate.assess(cat, FAM, b, vision="on", data_dir=td, rows=[], mtp="off", use_installed=False).parts], b)
 
