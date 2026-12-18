@@ -5212,11 +5212,14 @@ class MemoryService:
         for h, line in zip(hits, lines[2:-1]):
             sc = h.get("score")
             if self.block_min_score > 0.0 and sc is not None and sc < self.block_min_score:
-                break       # CAP NOT QUOTA (m4_blockrule, 2026-10-16): the list is score-
-                # descending, so the first miss ends the block - everything after is further
-                # below. A hit without a score passes: the floor cannot gate what it cannot
-                # read, and silently emptying a pinned block would be a worse bug than the
-                # stuffing this replaces.
+                continue    # CAP NOT QUOTA (m4_blockrule, 2026-10-16): the shipped list is
+                # score-descending, so skipping a miss ends the block identically - everything
+                # after is further below. Arc rerank/temporal shaping may reorder the list
+                # (relevant order, chronological order), where break-at-first-miss rendered
+                # EMPTY blocks on the LoCoMo rescore (2026-12-18): a low-fusion first hit is
+                # not a verdict on the rest. A hit without a score passes: the floor cannot
+                # gate what it cannot read, and silently emptying a pinned block would be a
+                # worse bug than the stuffing this replaces.
             if proc_kind(h) and procedural_budget > 0:
                 if used_proc + len(line) + 1 > procedural_budget:
                     continue    # this procedure does not fit ITS budget; a shorter fact may

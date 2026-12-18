@@ -286,6 +286,17 @@ class TestMemoryArcWiring(unittest.TestCase):
         out = m.remember_case(task_intent="fix the fence", outcome="fence fixed")
         self.assertTrue(out.get("id"))   # no source: fail open, stored
 
+    def test_render_floor_skips_miss_instead_of_emptying_block(self):
+        # LoCoMo rescore scar (2026-12-18): rerank/temporal order is not fusion-
+        # descending, so break-at-first-below-floor rendered empty blocks even
+        # when a later hit cleared the floor. Descending lists are unaffected.
+        m = self.mem_with(StubArcDecision())
+        m.block_min_score = 0.15
+        hits = [{"id": 1, "scope": "user", "text": "low fusion hit", "score": 0.05},
+                {"id": 2, "scope": "user", "text": "high fusion hit", "score": 0.9}]
+        _block, shown = m._render_block(hits, 48000, "user", query="hit")
+        self.assertEqual([h["id"] for h in shown], [2])
+
     def test_idle_hygiene_skipped_when_flag_off(self):
         m = self.mem_with(StubArcDecision())
         self.assertEqual(m.idle_hygiene(), {"skipped": True})
