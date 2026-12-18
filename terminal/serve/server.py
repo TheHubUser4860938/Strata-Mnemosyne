@@ -928,6 +928,31 @@ def apply_reason_mode(kwargs: dict, mode: str | None) -> dict:
     return kw
 
 
+def apply_reason_mode_qwen4(kwargs: dict, mode: str | None) -> dict:
+    """The Qwen4 fixed-template contract (measured 2026-12-18 against
+    DavidAU-fixed-chattemplate/Qwen4-35B-A3B): `reasoning_effort` must stay a LEVEL
+    (xhigh/high/low/off - anything else raises), and the persona rides
+    `default_effort_override` as the RAW mode name. Prefix forms translate like the
+    template's own tag logic: x<mode> -> raw + xhigh, 0<mode> -> raw + low,
+    i<mode> -> raw + off with enable_thinking=false (instruct). A pair passes its
+    reasoning half; the answer half rides splice_reason_pair as elsewhere."""
+    if not mode:
+        return kwargs
+    kw = dict(kwargs)
+    m = mode.partition("+")[0]
+    raw, level = m, None
+    if m not in ("xhigh", "high", "low", "off", "medium") and len(m) > 1 \
+            and m[0] in "x0i" and m[1:] in REASON_MODE_SET and not m[1:].startswith("x"):
+        raw = m[1:]
+        level = {"x": "xhigh", "0": "low", "i": "off"}[m[0]]
+    kw["default_effort_override"] = raw
+    if level is not None:
+        kw["reasoning_effort"] = level
+        if level == "off":
+            kw["enable_thinking"] = False
+    return kw
+
+
 def reason_flavor(source: str) -> str:
     """What this chat template answers to: "dau" (the Turbo-Brilliance template - it carries the
     reason_mods set AND the {REASON:} tag machinery) or "plain" (every other template, the stock
@@ -6941,8 +6966,15 @@ class Service:
             probe = [{"role": "user", "content": "x"}]
             partner = "xhigh" if mode != "xhigh" else "medium"
             try:
-                a = self.template.render(probe, reasoning_effort=mode, add_generation_prompt=False)
-                o = self.template.render(probe, reasoning_effort=partner, add_generation_prompt=False)
+                if getattr(self, "family", None) == "qwen4":
+                    # fixed-template contract: persona rides default_effort_override, effort stays a level
+                    a = self.template.render(probe, add_generation_prompt=False,
+                                             **apply_reason_mode_qwen4({"reasoning_effort": "high"}, mode))
+                    o = self.template.render(probe, add_generation_prompt=False,
+                                             **apply_reason_mode_qwen4({"reasoning_effort": "high"}, partner))
+                else:
+                    a = self.template.render(probe, reasoning_effort=mode, add_generation_prompt=False)
+                    o = self.template.render(probe, reasoning_effort=partner, add_generation_prompt=False)
                 if a != o:
                     p = 0
                     while p < min(len(a), len(o)) and a[p] == o[p]:
@@ -7045,7 +7077,16 @@ class Service:
         if getattr(self, "ling32", False):            # Ling's template thinks when `enable_thinking` is missing: it is always passed (serve/ling32_dialect.py)
             return self.template.render(messages, tools=tools, **ling32_dialect.template_kwargs(kwargs))
         if getattr(self, "family", None) == "qwen4":   # Qwen4-35B-A3B: its own levels (serve/qwen4_dialect.py); the history is at the request's level, no effort-end rewrite
-            return self.template.render(messages, tools=tools, **qwen4_dialect.template_kwargs(kwargs))
+            # REASON MODES (2026-12-18 fix): this branch used to skip _reason_for entirely, so on a
+            # DavidAU-template Qwen4 the picker/sticky/tag never fired and the raw config effort
+            # (xhigh) reached the template as if it were a mode. Dialect mapping FIRST (it would
+            # erase a persona name to "high"), then the mode - persona names reach a dau template
+            # verbatim, and on a stock template _reason_for is always None (flavor gate).
+            _kw4 = qwen4_dialect.template_kwargs(kwargs)
+            _mode4 = self._reason_for(messages)
+            if _mode4:
+                _kw4 = apply_reason_mode_qwen4(_kw4, _mode4)
+            return self.splice_reason_pair(self.template.render(messages, tools=tools, **_kw4), _mode4)
         if self.inkling:                               # Inkling-2-Mini: the request's thinking level reaches the template; level 0 skips the thinking turn at the prompt boundary (#6612, #6620, #6627)
             tk = inkling_dialect.template_kwargs(kwargs)
             on = bool(tk["enable_thinking"])
@@ -7056,8 +7097,14 @@ class Service:
                 head, tail = inkling_dialect.effort_tail(kwargs)
                 if tail:                    # enable_thinking too: the frontend renders the history differently when it is false
                     tk = {**tk, "reasoning_effort": head, "enable_thinking": inkling_dialect.effort_of({"reasoning_effort": head})[1] > 0.0}
+            # REASON MODES (2026-12-18): a DavidAU Inkling template answers to modes - the picker
+            # must fire here too, not only in the stock-template branch below. Mode lands after
+            # the dialect kwargs (which would erase a persona name), pairs splice like elsewhere.
+            _mode_i = self._reason_for(messages)
+            if _mode_i:
+                tk = apply_reason_mode(tk, _mode_i)
             rendered = self.template.render(inkling_dialect.prepare_messages(messages, has_tools=bool(tools), thinking=on), tools=tools, **tk)
-            return inkling_dialect.finish_prompt(rendered + tail, has_tools=bool(tools), thinking=on)
+            return inkling_dialect.finish_prompt(self.splice_reason_pair(rendered, _mode_i) + tail, has_tools=bool(tools), thinking=on)
         mode = self._reason_for(messages)       # REASON MODES: the mode names the template's system block (the fork), on top of Inkling's thinking kwargs (upstream)
         effort = kwargs.get("reasoning_effort")
         off = not thinking_enabled(kwargs)
@@ -7447,14 +7494,21 @@ class Service:
             off = not thinking_enabled(kwargs)                # render_prompt's rule for #458's effort_end
             kw = ({k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "enable_thinking")}
                   if self.effort_end and (self.inkling or off or effort not in (None, "", "xhigh", "high")) else dict(kwargs))   # #7241: Inkling's history is always at the constant level
-            if mode:
-                kw["reasoning_effort"] = mode.partition("+")[0]     # pair: the reasoning half frames the head
             kw["add_generation_prompt"] = False
             if self.inkling:
                 marked = inkling_dialect.prepare_messages(marked)
                 kw = inkling_dialect.template_kwargs(kw)
             elif self.family == "qwen4":                      # (the template itself raises on medium / max and on a conflicting pair: render_prompt's rule)
                 kw = qwen4_dialect.template_kwargs(kw)
+            if mode:
+                # AFTER the dialect mapping (2026-12-18): template_kwargs would erase a persona
+                # name to "high" (qwen4 EFFORT.get default), so the head would disagree with the
+                # prompt render_prompt actually builds. Pair: the reasoning half frames the head.
+                # Qwen4's fixed template takes the persona via default_effort_override instead.
+                if self.family == "qwen4":
+                    kw = apply_reason_mode_qwen4(kw, mode)
+                else:
+                    kw["reasoning_effort"] = mode.partition("+")[0]
             text = self.splice_reason_pair(self.template.render(marked, tools=marked_tools, **kw),
                                            mode)                    # same splice as render_prompt: the head
             cut = text.find(self.PREFIX_END)                       #  bytes must match the prompt's exactly
