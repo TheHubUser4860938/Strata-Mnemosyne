@@ -812,6 +812,10 @@ def flags_text(s: LaunchSettings, *, preset: str | None = None) -> str:
             parts.append(f"--drafting {s.drafting}")
         if s.draft_vocab:
             parts.append(f"--draft-vocab {s.draft_vocab}")
+        if getattr(s, "memory", None):
+            parts.append(f"--memory {s.memory}")
+        if getattr(s, "engram", None):
+            parts.append(f"--engram {s.engram}")
         if s.split_engine:
             parts.append(f"--split-engine {s.split_engine}")
         if s.thinking:
