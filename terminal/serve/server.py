@@ -5945,6 +5945,11 @@ class Service:
                                     "type": "invalid_request_error" if code < 500 else "server_error"}}
         if self.model_arch == "hy4-flash":
             return error(501, "hy4-flash does not support session files")
+        if getattr(self.engine, "nemochonk_engine", False):
+            # strata-nemochonk --serve answers GEN/STOP/QUIT only: a SAVE/RESTORE line is queued
+            # and never answered, so the silence watchdog would end the engine (measured: the
+            # cartridge seed hang + engine -9). Refuse here, before anything is sent.
+            return error(501, "nemochonk does not support session files (cartridges ride as text every request)")
         if not self.slot_save_path or not hasattr(self.engine, "session_file"):
             return error(501, "slot save/restore is disabled (start the server with --slot-save-path DIR)")
         if getattr(self.engine, "batch", 0):
@@ -8962,7 +8967,7 @@ class Cartridges:
         slot-0 prepend must then be SKIPPED, or the soul bytes ride twice. Gated on the applied
         state - a cartridge that failed to stand never swallows the soul - and soul_chars only
         counts what build() actually read, so a box with the soul off keeps today's bytes."""
-        return self.state in ("loaded", "seeded") and self.soul_chars > 0
+        return self.state in ("loaded", "seeded", "text-only") and self.soul_chars > 0
 
     def prepend(self, messages, att=None):
         """The standing text rides at the very front; behind it the cart index line and (S4,
@@ -9014,7 +9019,7 @@ class Cartridges:
         engine: the applied bytes keep serving, the store keeps growing, one seed catches up."""
         with self.lock:
             gen = int(getattr(self.svc.engine, "gen", 0) or 0)     # which engine process we'd be riding
-            if (self.state in ("loaded", "seeded") and self.file == self.applied
+            if (self.state in ("loaded", "seeded", "text-only") and self.file == self.applied
                     and gen == self.applied_gen
                     and time.time() - self.applied_at < self.min_reseed_s):
                 return
@@ -9023,7 +9028,7 @@ class Cartridges:
                 self.state = ("failed: no shelved facts to stand" if self.facts
                               else "failed: nothing to stand - soul off and no readable files")
                 return
-            if (self.state in ("loaded", "seeded") and self.file == self.applied
+            if (self.state in ("loaded", "seeded", "text-only") and self.file == self.applied
                     and gen == self.applied_gen):
                 # the text came back to, or stayed at, what stands: extend the window, ask the
                 # engine NOTHING. (Before the window this was the per-request fast path; keeping
@@ -9034,6 +9039,16 @@ class Cartridges:
                 print(f"[strata] cartridge: engine gen {self.applied_gen} -> {gen}, the slot is empty "
                       f"- re-installing {self.file}", flush=True)
             svc = self.svc
+            if getattr(svc.engine, "nemochonk_engine", False):
+                # No session files on this engine (see slot_action): never seed/save. The standing
+                # text still rides every prompt as text (prepend), and the engine's own prefix
+                # reuse absorbs it -- the text-only ride, one log line per engine generation.
+                self.state = "text-only"
+                self.applied = self.file
+                self.applied_at = time.time()
+                self.applied_gen = gen
+                print("[strata] cartridge: nemochonk engine has no session files - standing text rides as text every request (no seed/save)", flush=True)
+                return
             if getattr(svc.engine, "batch", 0):
                 self.state = "failed: slot save is off with parallel requests"
                 return
@@ -12510,7 +12525,7 @@ def make_handler(svc: Service):
             if svc.cartridges is not None:                        # M3b: standing text first, recall block after
                 if mem_live:
                     svc.cartridges.ensure()                       # seed once or restore ~0.1 s; best-effort
-                    if svc.cartridges.state in ("loaded", "seeded"):
+                    if svc.cartridges.state in ("loaded", "seeded", "text-only"):
                         messages = stand_on(svc, messages, self.headers, req)   # S4: standing + index + carts
                 else:
                     svc.cartridges.invalidate()                   # muted or no memory: the slot is not this
@@ -12836,7 +12851,7 @@ def make_handler(svc: Service):
             if svc.cartridges is not None:                        # M3b parity, same law as the other routes
                 if mem_live:
                     svc.cartridges.ensure()
-                    if svc.cartridges.state in ("loaded", "seeded"):
+                    if svc.cartridges.state in ("loaded", "seeded", "text-only"):
                         messages = stand_on(svc, messages, self.headers, req)   # S4 parity: same prefix, Codex too
                 else:
                     svc.cartridges.invalidate()
@@ -12957,7 +12972,7 @@ def make_handler(svc: Service):
             if svc.cartridges is not None:
                 if mem_live_ct:
                     svc.cartridges.ensure()
-                    if svc.cartridges.state in ("loaded", "seeded"):
+                    if svc.cartridges.state in ("loaded", "seeded", "text-only"):
                         messages = stand_on(svc, messages, self.headers, req)   # S4: the count must ride the SAME
                                                                             # bytes as the route it mirrors -
                                                                             # standing, index, attached carts,
@@ -12997,7 +13012,7 @@ def make_handler(svc: Service):
             if svc.cartridges is not None:                        # M3b parity: Claude Code conversations stand on
                 if mem_live:                                      # the same cartridge prefix (one slot is shared
                     svc.cartridges.ensure()                       # by every dialect, so the prefix law is too)
-                    if svc.cartridges.state in ("loaded", "seeded"):
+                    if svc.cartridges.state in ("loaded", "seeded", "text-only"):
                         messages = stand_on(svc, messages, self.headers, req)   # S4 parity: same bytes, Claude Code too
                 else:
                     svc.cartridges.invalidate()
