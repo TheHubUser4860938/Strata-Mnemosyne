@@ -61,12 +61,24 @@ def is_nemochonk_model_path(path) -> bool:
     return "nemochonk" in name
 
 
+#: main-engine (Qwen) flags this engine does not take: unknown arguments are fatal to
+#: strata-nemochonk (exit 2), and a config copied or tuned by the generic serve path can
+#: carry them (the conversation-cache budget injection stamps them into args). Drop the
+#: whole group; the NemoChonk equivalents are --promote/--expert-profile (cache adaptation),
+#: --chunk (prefill sizing) and STRATA_PCIE_COLD_PREFILL (cold-expert staging), not these.
+_DROP_FLAGS = frozenset({"--conversation-cache-mib", "--conversation-cache-slots",
+                         "--conversation-cache-min-tokens", "--conversation-cache-min-free-mib",
+                         "--pcie-frac", "--adapt-every", "--adapt-swaps", "--adapt-decay"})
+
+
 def engine_args(cfg: dict | None, exe: str | None = None, *, announce: bool = True) -> list[str]:
     """Arguments for `strata-nemochonk` without `--serve` (`server.py` prepends `--serve` on spawn)."""
     from strata_control import user_args
 
     cfg = cfg or {}
     args = [str(a) for a in (cfg.get("args") or []) if str(a) != "--serve"]
+    if any(a in _DROP_FLAGS for a in args):
+        args = user_args.flat([g for g in user_args.groups(args) if user_args.flag_of(g) not in _DROP_FLAGS])
     mine = user_args.capture(cfg)
     if mine:
         args = [str(a) for a in user_args.merge(args, mine) if str(a) != "--serve"]
