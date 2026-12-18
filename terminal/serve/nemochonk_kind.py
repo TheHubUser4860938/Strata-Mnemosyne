@@ -67,7 +67,10 @@ def is_nemochonk_model_path(path) -> bool:
 #: --promote/--expert-profile (cache adaptation), --chunk (prefill sizing) and
 #: STRATA_PCIE_COLD_PREFILL (cold-expert staging). The conversation-cache flags ARE
 #: implemented (NCSESS01 snapshots + parking ring) and pass through.
-_DROP_FLAGS = frozenset({"--pcie-frac", "--adapt-every", "--adapt-swaps", "--adapt-decay"})
+_DROP_FLAGS = frozenset({"--pcie-frac", "--adapt-every", "--adapt-swaps", "--adapt-decay",
+                         "--expert-cache", "--prefill",
+                         "--spec", "--draft", "--draft-model", "--draft-conf", "--draft-fallback",
+                         "--draft-cap", "--coupled-draft", "--mtp-draft-vocab", "--draft-vocab"})
 
 
 def engine_args(cfg: dict | None, exe: str | None = None, *, announce: bool = True) -> list[str]:
@@ -78,6 +81,18 @@ def engine_args(cfg: dict | None, exe: str | None = None, *, announce: bool = Tr
     args = [str(a) for a in (cfg.get("args") or []) if str(a) != "--serve"]
     if any(a in _DROP_FLAGS for a in args):
         args = user_args.flat([g for g in user_args.groups(args) if user_args.flag_of(g) not in _DROP_FLAGS])
+    # Qwen spellings with direct NemoChonk equivalents: translate instead of dropping.
+    if "--vram-reserve-mib" in args and "--vram-reserve-gb" not in args:
+        i = args.index("--vram-reserve-mib")
+        try:
+            mib = float(args[i + 1])
+            args[i:i + 2] = ["--vram-reserve-gb", repr(mib / 1024.0)]
+        except (ValueError, IndexError):
+            args = [a for a in args if a != "--vram-reserve-mib"]
+    if "--kv" in args:
+        i = args.index("--kv")
+        if i + 1 < len(args) and args[i + 1].lower() in ("int8", "q8"):
+            args[i + 1] = "q8_0"
     mine = user_args.capture(cfg)
     if mine:
         args = [str(a) for a in user_args.merge(args, mine) if str(a) != "--serve"]
