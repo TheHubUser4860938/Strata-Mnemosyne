@@ -11,6 +11,13 @@ Records, against the local model:
   * profiler status: nsys presence, ncu counter attempt (records the exact
     failure; never fakes metrics it could not collect).
 
+GPU-clock note: standalone test binaries (test_sm89_kernels, nc_unit_test)
+sit at idle clocks (mem 405 MHz, ~12 GB/s) unless they have NVIDIA
+application-profile rules in ~/.nv/nvidia-application-profiles-rc
+("LLM full boost", 0x166c5e=0; include the 15-char truncated comm form for
+names >15 chars). strata-nemochonk already has one, so engine benches here
+are unaffected. See tests/test_sm89_kernels.cu test_2a for details.
+
 Subcommands:
     bench_eval_sm89.py oracle [--force]
     bench_eval_sm89.py bench  [--force] [--include-128k] [--quick]

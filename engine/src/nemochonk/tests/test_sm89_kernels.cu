@@ -168,12 +168,18 @@ static int test_2a()
     std::printf("[2A] NOTE measured vs claimed ~1400 GB/s OC: ldg=%.0f ldcs=%.0f\n",
                 gbs_ldg, gbs_ldcs);
     if (gbs_ldg < 100.0) {
-        // DVFS-blocked on this machine (evidence: cudaMemcpy D2D also ~9 GB/s,
-        // mem clock polled at 405 MHz under pure-load kernels vs 12001 MHz
-        // under the engine). Re-measure after locking clocks (sudo, user-run):
-        //   sudo nvidia-smi -lgc 2520 && sudo nvidia-smi -lmc 12001,12001
+        // DVFS-blocked: pure-load kernels pin mem clock at 405 MHz unless the
+        // binary has an NVIDIA application-profile rule (the engine binary
+        // strata-nemochonk already does). Preferred fix (no sudo): add rules
+        // for procname "test_sm89_kernels" AND "test_sm89_kerne" (15-char comm
+        // truncation) AND cmdline "test_sm89_kernels", plus "nc_unit_test",
+        // to ~/.nv/nvidia-application-profiles-rc with the "LLM full boost"
+        // profile (0x166c5e=0). Verified live: 11 -> 1118 GB/s stream,
+        // 143 -> 751 FP8 TFLOPS. Fallback: sudo nvidia-smi -lgc 2520 /
+        // -lmc 12001,12001 (unlock: -rgc / -rmc).
         std::printf("[2A] FAIL/DVFS-BLOCKED: streaming < 100 GB/s implies idle "
-                    "clocks; lock clocks (see comment) and re-run\n");
+                    "clocks; add an NVIDIA application-profile rule for this "
+                    "binary (see source comment) and re-run\n");
         ++fails;
     } else if (gbs_ldg < 900.0) {
         std::printf("[2A] FAIL: streaming < 900 GB/s floor\n");
@@ -890,7 +896,8 @@ static int test_2c()
         CUDA_CHECK(cudaFree(dP));
         CUDA_CHECK(cudaFree(dC));
     }
-    std::printf("[2C] %s (GB/s clock-limited: DVFS idle, see 2A)\n", fails ? "FAIL" : "PASS");
+    std::printf("[2C] %s (GB/s is launch/compute-bound at these tiny sizes; "
+                "correctness is the gate)\n", fails ? "FAIL" : "PASS");
     return fails;
 }
 
