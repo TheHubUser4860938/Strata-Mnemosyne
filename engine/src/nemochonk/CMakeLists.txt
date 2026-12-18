@@ -210,3 +210,24 @@ endif()
 if(_nc_standalone OR STRATA_BUILD_TESTS)
   add_test(NAME nc_unit_test COMMAND nc_unit_test)
 endif()
+
+# Phase 2 standalone sm_89 sandbox tests (not linked into the engine; the
+# winning kernels are integrated in Phase 3 behind STRATA_SM89_FAST).
+if(_nc_standalone AND NOT NEMOCHONK_HIP)
+  add_executable(test_sm89_kernels tests/test_sm89_kernels.cu)
+  target_link_libraries(test_sm89_kernels PRIVATE CUDA::cudart)
+  target_compile_options(test_sm89_kernels PRIVATE
+    $<$<COMPILE_LANGUAGE:CUDA>:-O3 --use_fast_math --expt-relaxed-constexpr>
+    $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<BOOL:${NEMOCHONK_PTXAS_VERBOSE}>>:--ptxas-options=-v>
+  )
+  add_executable(test_cpu_avx512 tests/test_cpu_avx512.cpp nc_cpu_mxfp4_avx512.cpp nc_cpu_mxfp4_avx2.cpp)
+  set_source_files_properties(nc_cpu_mxfp4_avx2.cpp PROPERTIES
+    COMPILE_OPTIONS "-O3;-mavx2;-mfma;-mf16c;-ffp-contract=off")
+  target_include_directories(test_cpu_avx512 PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${_engine_root}/include ${_engine_root})
+  target_compile_definitions(test_cpu_avx512 PRIVATE NC_HAVE_AVX2_TU=1)
+  set_source_files_properties(nc_cpu_mxfp4_avx512.cpp PROPERTIES
+    COMPILE_OPTIONS "-O3;-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mfma;-ffp-contract=off")
+  add_test(NAME test_sm89_kernels COMMAND test_sm89_kernels correct)
+  add_test(NAME test_cpu_avx512 COMMAND test_cpu_avx512)
+endif()
