@@ -135,7 +135,7 @@ HF_REVISIONS = {
     # came back (the 0.2.16 layout move dropped them and the menu has been short of them since).  Each family's shard
     # table still pins every file by SHA-256, so a moved commit is checked against the bytes the box measured.
     "DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-V2.0-50x-GSQ-RCO-GGUF": "8dd9976e507dd2071eaeb09a27c0e1febcb5dcb7",   # 2026-12-14 (dau; the repo was renamed from ...-50x-Reasoning-Instruct-... and re-uploaded as Turbo-Brilliance V2.0: the tensors are the old build's, measured from the headers 2026-12-14, the template grew)
-    "DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF": "096fef2f967efa50c25529adda0c59637e2b4477",                           # 2026-11-09 (daureg)
+    "DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-2.0-50x-UnslothUD-GSQ-RCO-GGUF": "ced0fbbe00313a1fd8fe23444f96fd09bd3dfab5",                           # 2026-12-18 (daureg, Turbo-Brilliance 2.0)
     "huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF": "cbc7fba13f1939ac3fa42b18d77ccf43847d74ef",                                                   # 2026-11-09 (huihui)
     "jackjusko/Swift-1.5-Flash-Next-Heretic-ReverseEngineer": "bd3bca068a544d459cf42902bf21a0fac00ec853",                                                    # 2026-11-04 (heretic; the repo was trubisky/'s, the Hub redirects the old name)
     "onnx-community/embeddinggemma-2-ONNX": "daa72c51243991dfcaf9f9137d2c573d8f7790c0",   # 2026-12-17 verified vs box SHA256SUMS + LFS oids
@@ -981,7 +981,7 @@ FAMILIES = {
                "mmproj": "mmproj-Qwen3.8-Flash-Next-BF16.gguf", "name": "qwen3.8-flash-next-tb-regular",
                "sha256": DAUREG_IQ3_S_SHARDS,
                "license": "Apache-2.0 (DavidAU's release) on Qwen3.8-Flash-Next, Qwen Community License 1.0: "
-                          "https://huggingface.co/DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF"},
+                          "https://huggingface.co/DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-2.0-50x-UnslothUD-GSQ-RCO-GGUF"},
     # Unsloth's UD-IQ4_XS (three shards, #621), UD-Q4_K_XL (four), UD-Q5_K_XL, UD-Q6_K_XL and Q8_0 (six) of the original
     # model (docs/QUANTS.md): regular choices since f-quants; the shard count and "vision" are per model (MODELS)
     "unsloth": {"title": "Qwen3.8-Flash-Next (Unsloth)", "by": "Unsloth's 1- to 8-bit quantizations",
