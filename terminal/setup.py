@@ -17855,8 +17855,9 @@ def fork_memory_cfg(root: Path, ram: float | None = None, model: str | None = No
     """The "memory" block setup writes: the shape the development store runs, with every budget at a
     measured value - 96 recall notes under a 48,000-char cap (m4_blockcov: the CHAR cap is what binds
     long rows, and at 96 notes the everyday block is ~15k chars, so the wider cap costs nothing and
-    recovers the +0.047 lexical coverage the 24k cap was cutting), per-turn fresh recall 12 notes <=
-    24,000 chars, the agentic tool with unlimited rounds, at-rest encryption, the self-growing
+    recovers the +0.047 lexical coverage the 24k cap was cutting), NO per-turn injection (owner law
+    2026-12-18: the model searches on demand via the tool; the soul persona rides the cartridge
+    prefix), the agentic tool with unlimited rounds, at-rest encryption, the self-growing
     taxonomy (auto-shelve), hybrid embeddings, and the Clio persona file (soul.md at the repo root,
     fail-closed: unreadable or over-budget just means no persona). The tier-2 cartridges ride only on
     a PC with CARTRIDGE_MIN_HEADROOM_GB of RAM free of the model's all-in need, and they need the
@@ -17872,9 +17873,11 @@ def fork_memory_cfg(root: Path, ram: float | None = None, model: str | None = No
     base = Path(data) if data else data_dir(root)         # the one data folder (strata_control.datafolder, 2026-10-23):
                                                           # remembered --data-dir first, else beside the install
     out = {"dir": str(base / "memory"), "recall_limit": 96,
-           "max_block_chars": 48000, "per_turn": True, "turn_recall_limit": 12,
+           "max_block_chars": 48000, "per_turn": False, "turn_recall_limit": 12,
            "turn_block_chars": 24000, "tool_rounds": 0, "encrypt": 1, "tool": True,
-           "auto_shelve": True, "soul": "soul.md",
+           "auto_shelve": True, "soul": "persona/soul.md", "inject": False,
+           "case_gate_enabled": True, "profile_max_lines": 120,
+           "idle_cooldown_sec": 45, "dedup_recall": True,
            "embedder": {"dir": str(base / "embeddings" / EMBEDDER_NAME),
                         "threads": 4}}
     need = (MODELS.get(model) or {}).get("ram_gb")

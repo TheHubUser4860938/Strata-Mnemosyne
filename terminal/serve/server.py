@@ -12101,10 +12101,13 @@ def make_handler(svc: Service):
                 # outranks the switch live too: on a plain-template box reason_modes stays off (its
                 # template raises on a construct name, measured at boot).
                 if "reason_modes" in changed:
-                    svc.reason_enabled = new.get("reason_modes") is True and svc.reason_flavor == "dau"
+                    svc.reason_enabled = new.get("reason_modes") is not False and svc.reason_flavor == "dau"
                 if "reason_mode" in changed:
                     rm = str(new.get("reason_mode") or "").strip().lower()
                     svc.reason_default = rm if rm and reason_mode_ok(rm) else None
+                    if svc.reason_default is None and svc.reason_enabled \
+                            and new.get("reason_mode") is None:
+                        svc.reason_default = "auto"   # dau template, no pin: picker default (boot law)
                 out["applies"] = "the reason keys take effect on the next request of any conversation " \
                                  "(no restart); they persist in the file for the next start"
             self._json(200, out)
@@ -14256,21 +14259,27 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     # REASON MODES, the master switch (2026-10-17, the user's law: "a simple toggle, true or false,
     # like the other things we built into Strata"): config "reason_modes": true turns the whole
     # feature on - the /reason routes, the mode tool, the render substitution - and setup writes it
-    # into the config when the family picked is DavidAU's.  Absent or false: the feature never runs,
-    # every render byte-identical.  True on a stock-template box is a no-op WITH a message: that
+    # into the config when the family picked is DavidAU's.  An explicit false keeps it off, every
+    # render byte-identical.  True on a stock-template box is a no-op WITH a message: that
     # template raises on a mode name (measured), so the flavor gate outranks even an explicit true.
-    if cfg.get("reason_modes") is True:
-        if svc.reason_flavor == "dau":
-            svc.reason_enabled = True
-            print(f"[strata] reason modes on: {len(REASON_MODES)} modes the template answers to, "
-                  f"reason+answer pairs (a+b: think like a, answer like b, e.g. 007+coder), and "
-                  f"auto (the construct picked per task from the author's use-case map); "
-                  f"GET|POST /reason and the reason_mode tool (a client's own {{REASON:}} tag "
-                  f"still outranks all of it)", flush=True)
-        else:
-            print("[strata] reason_modes: true in the config, but this chat template does not answer "
-                  "to modes (it raises on one, measured) - stays off; setup --family dau installs "
-                  "the model and template that do", flush=True)
+    # ABSENT toggle + a template that ANSWERS to modes (flavor dau): on, with the auto default
+    # below (owner law 2026-12-18 - a DavidAU install however it was assembled, family-picked or
+    # manually supplied file, gets the dynamic persona picker; the template content is the ground
+    # truth, the family name in setup is not). Setup still writes explicit true+auto for dau
+    # families, so this arm is the safety net, and it says so in the banner.
+    _rm_toggle = cfg.get("reason_modes")
+    if _rm_toggle is not False and svc.reason_flavor == "dau":
+        svc.reason_enabled = True
+        _auto_from_template = _rm_toggle is not True
+        print(f"[strata] reason modes on{' (from the DavidAU template; no explicit toggle in the config)' if _auto_from_template else ''}: {len(REASON_MODES)} modes the template answers to, "
+              f"reason+answer pairs (a+b: think like a, answer like b, e.g. 007+coder), and "
+              f"auto (the construct picked per task from the author's use-case map); "
+              f"GET|POST /reason and the reason_mode tool (a client's own {{REASON:}} tag "
+              f"still outranks all of it)", flush=True)
+    elif _rm_toggle is True:
+        print("[strata] reason_modes: true in the config, but this chat template does not answer "
+              "to modes (it raises on one, measured) - stays off; setup --family dau installs "
+              "the model and template that do", flush=True)
     # the config's "reason_mode" = a session default on top of the switch (the profile-level pin:
     # "coding box, always coder").  A name the template would not answer to is refused at boot,
     # loudly, and left off: the fail-closed law, applied before any request can carry the mistake.
@@ -14286,6 +14295,13 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             svc.reason_default = rm
             print(f"[strata] reason mode default: {rm} (per-conversation stickies and a client's own "
                   f"{{REASON:}} tag outrank it; GET /reason)", flush=True)
+    elif svc.reason_enabled and cfg.get("reason_mode") is None:
+        # dau template, modes on, no pinned default in the config: the dynamic
+        # persona picker IS the default (owner law 2026-12-18). An explicit
+        # clear-word ("off"/"default"/"none") still means no default.
+        svc.reason_default = "auto"
+        print("[strata] reason mode default: auto (the construct is picked per task; "
+              "set \"reason_mode\" in the config to pin one, GET /reason)", flush=True)
     # SOUL.MD, SLOT 0 (soul plan 06 sec 6): runs AFTER the reason master switch so the Part
     # B gate reads the final verdict, and before the first request can be served. soul_boot
     # composes once; nothing recomposes until the next boot (the owner's reboot law).

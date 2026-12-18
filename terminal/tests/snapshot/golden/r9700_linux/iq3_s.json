@@ -73,10 +73,14 @@
      "tool": true,
      "auto_shelve": true,
      "soul": "persona/soul.md",
+     "inject": false,
+     "case_gate_enabled": true,
+     "profile_max_lines": 120,
+     "idle_cooldown_sec": 45,
+     "dedup_recall": true,
      "embedder": {
-      "name": "embeddinggemma-2",
-      "dir": "/home/eugene/Strata-data/embeddings/embeddinggemma-2",
-      "threads": 7
+      "dir": "<ROOT>/data/embeddings/embeddinggemma-2",
+      "threads": 4
      },
      "cartridges": {
       "enabled": true,
@@ -96,8 +100,6 @@
       ],
       "minted": true
      },
-     "inject": false,
-     "block_position": "head",
      "block_cover_terms": 3,
      "cover_weight": 0.15,
      "proof_weight": 0.15,
@@ -123,7 +125,13 @@
      "stale_demote": 0.15,
      "fusion": "interleave",
      "payload_style": "compact",
-     "procedural": true
+     "procedural": true,
+     "vault_watch": true,
+     "max_facts": 2000,
+     "procedural_limit": 2,
+     "procedural_chars": 4000,
+     "skill_weight": 0.8,
+     "case_weight": 0.5
     },
     "slot_save_path": "<ROOT>/data/sessions",
     "slot_retain": 6,
@@ -143,7 +151,7 @@
      "onnx_file": "onnx/model.onnx",
      "questions_file": "questions.json",
      "low_memory": true,
-     "intra_op_num_threads": 4,
+     "intra_op_num_threads": 0,
      "inter_op_num_threads": 1,
      "max_foreground_tokens": 512,
      "injection_threshold": 0.9,
