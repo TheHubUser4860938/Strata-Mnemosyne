@@ -6494,8 +6494,13 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
                                   "model": req.get("model"), "query": last_user,
                                   "classes": classes, "hits": [], "semantic": semantic,
                                   "pre_recall_gate": _p}
+        # track_for (needs_code) fed ONLY the rust sidecar's wire track - with no
+        # sidecar attached it was a decision call per turn for nothing. Owner law
+        # 2026-12-18: no decision call in the retrieval path unless the batch
+        # (above) asked for it or the sidecar actually consumes the track.
         _track = "text"
-        if _dec is not None and not count_only and hasattr(_dec, "track_for"):
+        if _dec is not None and not count_only and hasattr(_dec, "track_for") \
+                and getattr(mem, "rust", None) is not None:
             try:
                 _track = _dec.track_for(last_user[:800])
             except Exception:  # noqa: BLE001
