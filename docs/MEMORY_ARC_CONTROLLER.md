@@ -29,12 +29,17 @@ multi-model `model_tier` routing and no two-model escalation.
    returns None and the old path runs byte-identical. Token-count mirror
    routes (`count_only`) ask nothing. The CPU coordinator lock is untouched.
 6. **Every behaviour is flag-gated in `decision_model` config**
-   (`strata_control/helper_config.DECISION_DEFAULTS`). The memory layer
-   (pre-turn batch, standalone expansion, rerank/abstention, temporal
-   shaping, shelf routing, session diversity, write grounding, idle
-   hygiene) is **on by default** in the shipped schema (owner decision
-   2026-12-18); the Phase 2/3 executive features are opt-in. Every flag is
-   a plain bool/number in the block - see "Flipping flags" below.
+   (`strata_control/helper_config.DECISION_DEFAULTS`). Owner law
+   (2026-12-18): the decision model runs at **idle/write time like the
+   embedder** — curation dedup/grounding in the background, `memory_remember`
+   guards on demand when the LLM writes — and **not in the per-turn retrieval
+   path**. Retrieval is the LLM's own `memory_search` tool over the hybrid
+   store (the persona law); the pre-turn batch and rerank ship **off** (they
+   cost seconds per turn) and flip on with one bool for A/B. Cheap shaping
+   with no model call (temporal order/timestamps, session diversity) and
+   idle hygiene ship on. The Phase 2/3 executive features are opt-in. The
+   decision model is CPU-only ONNX (`CPUExecutionProvider`) — never GPU, so
+   VRAM stays with the engine's hot experts.
 
 ## Phases
 
@@ -119,11 +124,14 @@ older config lacks, so flipping in the file is the only step (restart the
 server to apply). Set a memory flag `false` and that arm returns to the
 Phase-7 path byte-identical; set an opt-in feature `true` to try it.
 
-On by default (memory layer): `pre_turn_batch_enabled`,
-`standalone_expansion_enabled`, `temporal_order_enabled`,
-`shelf_route_decision_enabled`, `recall_rerank_enabled`,
+On by default (idle/write-time + free shaping): `temporal_order_enabled`,
 `temporal_timestamps_enabled`, `session_diversity_cap` (4),
-`remember_supported_enabled`, `idle_hygiene_enabled`.
+`remember_supported_enabled`, `idle_hygiene_enabled` (plus the Phase-7
+curation toggles `claim_grounding`/`ome_noise_filter`/`dedup_prefilter`,
+which run in the background sweep).
+Opt-in (retrieval-path decision calls — seconds per turn, flip on only to
+A/B them): `pre_turn_batch_enabled`, `standalone_expansion_enabled`,
+`shelf_route_decision_enabled`, `recall_rerank_enabled`.
 Opt-in (executive features): `effort_routing_enabled`,
 `draft_verify_enabled`, `tool_preflight_enabled`,
 `dynamic_tool_loading_enabled`, `satisfaction_loop_enabled`,

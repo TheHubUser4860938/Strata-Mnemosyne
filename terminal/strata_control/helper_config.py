@@ -46,19 +46,20 @@ DECISION_DEFAULTS = {
     "dedup_prefilter": True, "inter_turn_loop_detector": True,
     "systemone_endpoint": True, "scan_tool_outputs": False,
     "background_idle_only": True,
-    # arc-controller (arc-decide executive around the primary LLM). The MEMORY
-    # layer is on by default (owner decision 2026-12-18): pre-turn batch,
-    # standalone expansion, rerank+abstention, temporal shaping, shelf routing,
-    # session diversity, write grounding and idle hygiene ship enabled in the
-    # merged decision_model block. The Phase 2/3 executive features (effort
-    # routing, draft verify, tool pre-flight, dynamic tool picks, satisfaction
-    # loop, selective scan) stay opt-in. Every key is a plain bool/number in
-    # the config block: set any of them false (or the cap back to 0) and that
-    # arm returns to the Phase-7 path byte-identical - no restart-time code
-    # change, just edit the block (docs/MEMORY_ARC_CONTROLLER.md).
-    "pre_turn_batch_enabled": True, "standalone_expansion_enabled": True,
-    "temporal_order_enabled": True, "shelf_route_decision_enabled": True,
-    "recall_rerank_enabled": True, "recall_min_relevant": 0.35,
+    # arc-controller (arc-decide executive around the primary LLM). The owner's
+    # law (2026-12-18): the decision model runs at IDLE/WRITE time like the
+    # embedder - curation dedup/grounding (background), memory_remember guards
+    # (on demand, when the LLM writes a memory), idle hygiene - NOT in the
+    # per-turn retrieval path. Retrieval is the LLM's own memory_search tool
+    # over the hybrid store; the pre-turn batch and rerank ship OFF (each is
+    # one-more-decision-call per turn/candidate - measured seconds per turn at
+    # 32 candidates) and flip on with one bool for A/B testing. Cheap shaping
+    # that costs no model call (temporal order/timestamps, session diversity)
+    # stays on. Every key is a plain bool/number in the config block
+    # (docs/MEMORY_ARC_CONTROLLER.md).
+    "pre_turn_batch_enabled": False, "standalone_expansion_enabled": False,
+    "temporal_order_enabled": True, "shelf_route_decision_enabled": False,
+    "recall_rerank_enabled": False, "recall_min_relevant": 0.35,
     "recall_candidate_k": 32, "recall_rerank_top_n": 0,
     "dedup_contradiction_sim": 0.70, "temporal_timestamps_enabled": True,
     "session_diversity_cap": 4, "effort_routing_enabled": False,

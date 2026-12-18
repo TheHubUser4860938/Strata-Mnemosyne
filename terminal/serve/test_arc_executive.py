@@ -303,20 +303,21 @@ class TestMemoryArcWiring(unittest.TestCase):
 
 
 class TestShippedDefaults(unittest.TestCase):
-    """Owner decision 2026-12-18: the memory layer ships ON in the merged
-    decision_model block; executive features stay opt-in; an explicit false
-    in a user config always wins over the shipped default."""
+    """Owner law 2026-12-18: the decision model runs at idle/write time like
+    the embedder - retrieval-path calls (pre-turn batch, rerank) ship OFF;
+    cheap no-model shaping and write-time grounding ship ON; executive
+    features stay opt-in; an explicit false always wins."""
 
-    def test_memory_layer_on_executive_off_by_default(self):
+    def test_idle_write_on_retrieval_off_by_default(self):
         from strata_control.helper_config import merge_defaults
         dm = merge_defaults({"decision_model": {"enabled": True}})["decision_model"]
-        for k in ("pre_turn_batch_enabled", "standalone_expansion_enabled",
-                  "temporal_order_enabled", "shelf_route_decision_enabled",
-                  "recall_rerank_enabled", "temporal_timestamps_enabled",
+        for k in ("temporal_order_enabled", "temporal_timestamps_enabled",
                   "remember_supported_enabled", "idle_hygiene_enabled"):
             self.assertIs(dm[k], True, k)
         self.assertEqual(dm["session_diversity_cap"], 4)
-        for k in ("effort_routing_enabled", "draft_verify_enabled",
+        for k in ("pre_turn_batch_enabled", "standalone_expansion_enabled",
+                  "shelf_route_decision_enabled", "recall_rerank_enabled",
+                  "effort_routing_enabled", "draft_verify_enabled",
                   "tool_preflight_enabled", "dynamic_tool_loading_enabled",
                   "satisfaction_loop_enabled", "selective_tool_scan_enabled"):
             self.assertIs(dm[k], False, k)
