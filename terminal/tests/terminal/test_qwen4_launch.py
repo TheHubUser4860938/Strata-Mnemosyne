@@ -406,8 +406,9 @@ class Flags(unittest.TestCase):
 
     def test_the_setting_words_match_the_family_module(self):
         self.assertEqual(S.EFFORT_MODES, F.EFFORTS)
-        _want = tuple(dict.fromkeys(k.lower() for k in (*F.PLE_KINDS, *F.GGUF_PLE_KINDS, *F.PLE_CHOICES)))
-        self.assertEqual(S.PLE_MODES, _want)   # two vocabularies, one flag: Q4/Q8_0 for the .strata tiers, the engram rungs for the GGUF quants (choices now name the same rungs: deduped, order kept)
+        _want = {k.lower() for k in (*F.PLE_KINDS, *F.GGUF_PLE_KINDS, *F.PLE_CHOICES)}
+        self.assertEqual(set(S.PLE_MODES), _want)   # two vocabularies, one flag: Q4/Q8_0 for the .strata tiers, the engram rungs for the GGUF quants (choices now name the same rungs)
+        self.assertEqual(len(S.PLE_MODES), len(set(S.PLE_MODES)), "no duplicate words")   # menu order is settings.py's; the vocabulary must match exactly
         self.assertEqual(S.QWEN4_FAMILY, F.FAMILY)
         self.assertEqual(S.MTP_MODES, ("on", "off", "auto"))
 
