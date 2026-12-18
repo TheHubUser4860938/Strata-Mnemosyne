@@ -50912,6 +50912,72 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_NC_CUDA_GRAPH",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 3175,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "0aad1b8b45",
+   "first_date": "2026-12-18",
+   "since": null,
+   "last_commit": "0aad1b8b45",
+   "last_date": "2026-12-18",
+   "status": "opt-in",
+   "owner": "nemochonk",
+   "note": "strata-nemochonk (engine/src/nemochonk/nc_engine.cu:3175): =1 replays each GDP decode/verify segment as a CUDA graph when --cuda-graph is not given; unset or 0 keeps the launch path. The --cuda-graph flag overrides it.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_GDP_WY_MIN_T",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 2194,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "-1",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "2800c85f4b",
+   "first_date": "2026-12-18",
+   "since": null,
+   "last_commit": "2800c85f4b",
+   "last_date": "2026-12-18",
+   "status": "opt-in",
+   "owner": "nemochonk",
+   "note": "strata-nemochonk (engine/src/nemochonk/nc_engine.cu:2194): chunked-WY prefill threshold in tokens; unset uses 512 on sm_90+ and 2048 below. Setting it overrides the per-arch default.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_NIB_GU_PROTO",
    "backends": [
     "cuda-hip"
@@ -53956,6 +54022,39 @@
    "status": "research",
    "owner": "program",
    "note": "[reviewed] Slower on a single card; multi-card tuning switch. [docs/DETAILS.md:1308]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_PCIE_COLD_PREFILL",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 3810,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "-1",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "da98c6128c",
+   "first_date": "2026-12-18",
+   "since": null,
+   "last_commit": "a31f10fdb4",
+   "last_date": "2026-12-18",
+   "status": "opt-in",
+   "owner": "nemochonk",
+   "note": "strata-nemochonk (engine/src/nemochonk/nc_engine.cu:3810): cold-expert PCIe staging mode: unset/-1 auto (16 MiB pinned H2D probe, >=22 GB/s stages on GPU), 0 off, 1 force on.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -88770,6 +88869,39 @@
    "status": "research",
    "owner": "core",
    "note": "[auto] not documented for users; code default not readable from the call",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_TEST_MMPROJ",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_unit_test.cpp",
+     "line": 1837,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "f47196d6c7",
+   "first_date": "2026-12-18",
+   "since": null,
+   "last_commit": "f47196d6c7",
+   "last_date": "2026-12-18",
+   "status": "research",
+   "owner": "nemochonk",
+   "note": "test hook (engine/src/nemochonk/nc_unit_test.cpp:1837): path of a Pixtral mmproj GGUF for nc_unit_test's live encode check; unset skips it.",
    "retire_after": "",
    "retired_in": ""
   },
