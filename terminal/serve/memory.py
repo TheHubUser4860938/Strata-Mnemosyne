@@ -51,6 +51,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from serve.codegraph import CodeGraph, default_graph   # the row↔code seam (2026-11-24, the merge)
+from serve.decision import ABSTAIN_MARKER, per_session_cap, resolve_query  # arc-controller Phase 1.2-1.4
 from serve import memory_gate   # the write-policy gate for memory_remember (everos-port 0.2)
 from serve import memory_proposals   # the proposals quarantine table (everos-port 0.4)
 from serve import memory_procedural   # the CASE/SKILL side table (everos-port 1.1)
@@ -1169,6 +1170,23 @@ def tool_remember(mem: "MemoryService", arguments, scope: str = "default",
         if _inj is not None and _inj >= float(getattr(_dec, "injection_threshold", 0.9)):
             return fail(f"refused to persist: text scored as injection ({_inj:.2f} >= "
                         f"{float(getattr(_dec, 'injection_threshold', 0.9)):.2f})")
+    # arc-controller Phase 1.5: supported grounding for ordinary writes too
+    # (mirrors curate_loop's claim grounding; the CASE gate below is separate).
+    # Opt-in (remember_supported_enabled, default off): judged against the
+    # user's own turns in THIS conversation; no user text = nothing to ground
+    # against = today's path. Fail-open on any decision error.
+    if structured is None and _dec is not None:
+        _dcfg = getattr(_dec, "cfg", None) or {}
+        if isinstance(_dcfg, dict) and _dcfg.get("remember_supported_enabled"):
+            _said = ctx.get("user_all") or ctx.get("user") or ""
+            if _said and hasattr(_dec, "supported"):
+                try:
+                    _sup = _dec.supported(_said, text)
+                except Exception:  # noqa: BLE001
+                    _sup = None
+                if _sup is not None and _sup < 0.5:
+                    return fail(f"refused to persist: fact not supported by the user's "
+                                f"own words in this conversation ({_sup:.2f})")
     # Phase 7 CASE gate (review finding): a CASE write must read goal-met AND
     # supported when the decision model is present and case_gate_enabled.
     if structured == "case" and getattr(mem, "case_gate_enabled", True):
@@ -2912,14 +2930,22 @@ class MemoryService:
                       key_insight: str = "", quality: float = 0.5, maturity: float = 0.6,
                       verified: bool = False, evidence: dict | None = None,
                       file_refs=(), git_sha: str = "", guard: bool = True,
-                      exact: bool = True) -> dict:
+                      exact: bool = True, gate_source: str = "") -> dict:
         """Store one worked case: a CASE memory row plus its procedural side row (Phase 1.2).
 
         task_intent + outcome are required and validated BEFORE anything is written. The
         searchable text is case_text()'s canonical shape; the side row carries the structured
         fields, the evidence, and the verified verdict (evidence-derived only - see
         memory_procedural.upsert). Think/tool noise is stripped from the FIELDS here; the
-        raw turns that evidence a case stay untouched in the journal."""
+        raw turns that evidence a case stay untouched in the journal.
+
+        arc-controller Phase 1.5: when case_gate_enabled and a decision model is
+        present AND the caller supplies gate_source (the conversation the case
+        claims to summarize), goal_status + supported gate the write HERE too -
+        direct remember_case callers (distillation lanes) no longer bypass the
+        gate tool_remember always had. No source / no model: fail open, exactly
+        as every other decision gate. tool_remember pre-gates itself and passes
+        no gate_source, so its writes are judged once, not twice."""
         clean = {k: self._proc_clean(v) for k, v in
                  (("task_intent", task_intent), ("outcome", outcome),
                   ("approach", approach), ("key_insight", key_insight))}
@@ -2927,6 +2953,21 @@ class MemoryService:
             raise ValueError("a case requires non-empty task_intent and outcome")
         text = memory_procedural.case_text(clean["task_intent"], clean["outcome"],
                                            clean["approach"], clean["key_insight"])
+        if self.case_gate_enabled and gate_source:
+            _dec = getattr(self, "decision", None)
+            if _dec is not None:
+                try:
+                    _sup = _dec.supported(gate_source, text) if hasattr(_dec, "supported") else None
+                    _gs = _dec.choice("goal_status", {"message": text}) if hasattr(_dec, "choice") else None
+                except Exception:  # noqa: BLE001 - fail open like every gate
+                    _sup, _gs = None, None
+                if _sup is not None and _sup < 0.5:
+                    raise ValueError(
+                        f"CASE gate: summary not supported by the conversation ({_sup:.2f})")
+                if _gs is not None and str(_gs.get("choice", "")).lower() \
+                        in ("not_met", "failed", "blocked", "not met"):
+                    raise ValueError(
+                        "CASE gate: goal_status reads not met - a CASE records met/partly-met work only")
         prov = dict(provenance or {})
         prov.setdefault("procedural_kind", "case")
         out = self.remember(text, scope=scope, source=source, confidence=confidence,
@@ -5135,6 +5176,12 @@ class MemoryService:
 
         def show(h: dict) -> str:     # the block shows a document row's head, not its 3,900
             t = h["text"]             # chars; the ellipsis says the passage is longer, and
+            if self._dec_cfg("temporal_timestamps_enabled", False) \
+                    and isinstance(h.get("updated_at"), (int, float)):
+                # Phase 1.4: explicit session dates so temporal questions can order
+                # what the block shows. Flag off = today's bytes exactly.
+                t = (f"[Session date: {time.strftime('%Y-%m-%d', time.localtime(float(h['updated_at'])))}] "
+                     + t)
             if self.block_doc_cap and str(h.get("class") or "").startswith("DOC/") \
                     and len(t) > self.block_doc_cap:      # the tool arm can reach the rest
                 t = t[:self.block_doc_cap].rsplit(" ", 1)[0] + " …"
@@ -5314,6 +5361,125 @@ class MemoryService:
                 hits = [h for h in hits if h["id"] not in exclude]
         return hits
 
+    # ---- arc-controller recall shaping (Phases 1.3/1.4; every arm opt-in) ----
+    @staticmethod
+    def _arc_pin_extra(query_override=None, route_pick=None) -> str:
+        """Pin-key fragment for arc query/route arms (absent arms: today's key)."""
+        extra = ""
+        if query_override:
+            extra += "|q:" + hashlib.sha1(norm_text(query_override).encode("utf-8", "replace")).hexdigest()[:8]
+        if route_pick:
+            extra += "|r:" + ",".join(route_pick if isinstance(route_pick, (list, tuple)) else [route_pick])
+        return extra
+
+    def _dec_cfg(self, key, default=None):
+        dec = getattr(self, "decision", None)
+        cfg = getattr(dec, "cfg", None) or {}
+        v = cfg.get(key) if isinstance(cfg, dict) else None
+        return default if v is None else v
+
+    def shelf_names(self, scope: str = DEFAULT_PROJECT) -> list[str]:
+        """The store's own shelf marks in scope - the route choice's options (Phase 1.4)."""
+        s = scope_name(scope)
+        with self.lock, _rollback_on_error(self.conn):
+            rows = self.conn.execute(
+                "select distinct class from memories where invalid_at is null"
+                " and scope in (%s, %s) and coalesce(class,'') <> '' order by 1 limit 200",
+                (USER_SCOPE, s)).fetchall()
+            self.conn.commit()
+        return [r[0] for r in rows if r[0]]
+
+    def _rerank_apply(self, hits, query):
+        """(hits, abstain) after arc-decide rerank (Phase 1.3). Flag off or model
+        down: the fusion order untouched, abstain False - byte-identical."""
+        if not self._dec_cfg("recall_rerank_enabled", False) or not hits:
+            return hits, False
+        dec = getattr(self, "decision", None)
+        if dec is None or not hasattr(dec, "rerank"):
+            return hits, False
+        try:
+            ranked = dec.rerank(query, hits)
+        except Exception:  # noqa: BLE001 - a rerank failure never loses recall
+            return hits, False
+        if not ranked:
+            return hits, False
+        floor = float(self._dec_cfg("recall_min_relevant", 0.35) or 0.0)
+        if max((h.get("relevant") or 0.0) for h in ranked) < floor:
+            return [], True
+        top_n = int(self._dec_cfg("recall_rerank_top_n", 0) or 0)
+        return (ranked[:top_n] if top_n > 0 else ranked), False
+
+    def _shape_hits(self, hits, query="", pre=None):
+        """Session diversity + temporal order shaping (Phase 1.4), both opt-in.
+
+        Diversity demotes (never drops) hits past the per-session cap. Temporal
+        cues in the query/pre-turn read re-order the SELECTED hits oldest-first
+        so before/after questions read chronologically; the render budget still
+        decides what fits. Either arm off: today's order byte-identical.
+        """
+        out = list(hits or [])
+        cap = int(self._dec_cfg("session_diversity_cap", 0) or 0)
+        if cap > 0:
+            out = per_session_cap(out, cap)
+        # Temporal reorder is its own opt-in (temporal_order_enabled): with it
+        # off this method returns the fusion order byte-identical.
+        if not self._dec_cfg("temporal_order_enabled", False):
+            return out
+        cues = re.search(r"\b(when|before|after|earlier|later|order|chronolog|timeline|date|first|then)\b",
+                         str(query or ""), re.I)
+        temporal = bool((pre or {}).get("question_type") in ("temporal",)) or cues
+        if temporal and out and all(isinstance(h.get("updated_at"), (int, float)) for h in out):
+            out = sorted(out, key=lambda h: float(h["updated_at"]))
+        return out
+
+    def idle_hygiene(self, limit: int = 50) -> dict:
+        """Idle store hygiene sweep (Phase 4.1), opt-in (idle_hygiene_enabled).
+
+        Walks the oldest, never-shown active facts: memory_worthy < 0.3 retires
+        the row through invalidate() (the scar stays, pins refuse), and
+        tag:<slug> over the row's own shelf parts stamps provenance tags.
+        Flag off or no decision model: {"skipped": True} and no writes - the
+        sweep caller's timer can fire blind and still change nothing.
+        """
+        if not self._dec_cfg("idle_hygiene_enabled", False):
+            return {"skipped": True}
+        dec = getattr(self, "decision", None)
+        if dec is None:
+            return {"skipped": True}
+        with self.lock, _rollback_on_error(self.conn):
+            rows = self.conn.execute(
+                "select id, text, coalesce(class,''), hits from memories"
+                " where invalid_at is null and not pinned and " + DOC_FACT_SQL
+                + " order by hits asc, created_at asc limit %s",
+                (max(1, int(limit)),)).fetchall()
+            self.conn.commit()
+        archived, tagged = 0, 0
+        for mid, text, klass, hits in rows:
+            try:
+                mw = dec.memory_worthy(text) if hasattr(dec, "memory_worthy") else None
+            except Exception:  # noqa: BLE001
+                mw = None
+            if mw is not None and mw < 0.3 and not hits:
+                if self.invalidate(int(mid)):
+                    archived += 1
+                continue
+            slugs = [p for p in re.split(r"[/.]", str(klass or "")) if p]
+            if slugs and hasattr(dec, "shelf_tags"):
+                try:
+                    tags = dec.shelf_tags(text, text, slugs)
+                except Exception:  # noqa: BLE001
+                    tags = []
+                if tags:
+                    with self.lock, _rollback_on_error(self.conn):
+                        self.conn.execute(
+                            "update memories set provenance=coalesce(provenance,'{}'::jsonb)||%s::jsonb"
+                            " where id=%s",
+                            (Jsonb({"tags": tags, "hygiene_ts": time.time()}), int(mid)))
+                        self._bump()
+                        self.conn.commit()
+                    tagged += 1
+        return {"skipped": False, "scanned": len(rows), "archived": archived, "tagged": tagged}
+
     def _pinned(self, key):
         """One block-LRU hit, taken under the store lock: the server gives every request its own
         thread (socketserver.process_request_thread), and get-then-touch is two operations."""
@@ -5333,7 +5499,8 @@ class MemoryService:
 
     def block_for(self, messages: list[dict], scope: str,
                   classes: list[str] | None = None,
-                  semantic: bool = True) -> tuple[str | None, list[dict], str]:
+                  semantic: bool = True, query_override: str | None = None,
+                  route_pick=None, pre=None) -> tuple[str | None, list[dict], str]:
         """The hidden system block for this conversation - or (None, [], "") when there is no user text to
         recall with. Pinned per (scope, classes, first user message): byte-stable while cached, fresh
         bytes for a new conversation or a different shelf request - a block pinned for a ["STR"]
@@ -5353,9 +5520,16 @@ class MemoryService:
         # embedder configured keep the old key byte-for-byte - the marker only exists where the choice
         # exists.
         arm = "" if self.embedder is None else ("|s" if semantic else "|l")
+        # arc-controller: a standalone-resolved query or a decision shelf pick is a
+        # DIFFERENT question than the raw last turn, so it rides the pin key when
+        # present (absent: today's key byte-for-byte, pin parity preserved).
+        extra = self._arc_pin_extra(query_override, route_pick)
         key = (scope, "h" + hashlib.sha1(
-            (norm_text(users[0]) + "|" + shelf + arm).encode("utf-8", "replace")).hexdigest()[:16])
-        query = users[-1][:400] if len(users[-1].strip()) > 3 else users[0][:400]
+            (norm_text(users[0]) + "|" + shelf + arm + extra).encode("utf-8", "replace")).hexdigest()[:16])
+        # override keeps its TAIL (the last message + newest priors): a head cut
+        # could silently drop the actual question from a long resolved query.
+        query = (str(query_override)[-400:] if query_override
+                 else (users[-1][:400] if len(users[-1].strip()) > 3 else users[0][:400]))
         pinned = self._pinned(key)
         if pinned is not None:
             block, ids = pinned
@@ -5367,7 +5541,15 @@ class MemoryService:
         # property of the block (computed once at miss, sticky like the facts themselves), not a
         # property of the request; two conversations with the same first message and no header can
         # never disagree on a pick within one store state.
-        hits = self._router_search(query, scope, classes, semantic)
+        _rk = int(self._dec_cfg("recall_candidate_k", 32) or 32) \
+            if self._dec_cfg("recall_rerank_enabled", False) else None
+        hits = self._router_search(query, scope, classes, semantic, pick=route_pick, limit=_rk)
+        hits, _abstain = self._rerank_apply(hits, query)
+        if _abstain:
+            # Phase 1.3 abstention: the marker is NOT pinned (a pinned "nothing
+            # found" would answer later turns of this conversation too).
+            return ABSTAIN_MARKER, [], query
+        hits = self._shape_hits(hits, query, pre)
         if not hits:
             return None, [], query
         block, shown = self._render_block(hits, self.max_block_chars, scope, query=query,
@@ -5379,7 +5561,8 @@ class MemoryService:
 
     def turn_block_for(self, messages: list[dict], scope: str,
                        exclude_ids: list[int] | tuple[int, ...] = (),
-                       classes: list[str] | None = None, semantic: bool = True):
+                       classes: list[str] | None = None, semantic: bool = True,
+                       query_override: str | None = None, route_pick=None, pre=None):
         """Fresh recall for the conversation's NEWEST user message, minus the facts the pinned head
         block already carries -> (block | None, shown hits). It is merged into that message rather than
         the system head (see request_state): a 184k-token agent session reuses ~99.9% of its prompt
@@ -5399,7 +5582,8 @@ class MemoryService:
         seen = sorted(set(int(i) for i in exclude_ids or ()))
         shelf = shelf_key(classes)      # see shelf_key: a bad address must not share the unscoped pin
         arm = "" if self.embedder is None else ("|s" if semantic else "|l")   # see block_for: the arm
-        material = f"{norm_text(users[-1][:400])}|{','.join(map(str, seen))}|{shelf}" + arm
+        material = (f"{norm_text(users[-1][:400])}|{','.join(map(str, seen))}|{shelf}"
+                    + arm + self._arc_pin_extra(query_override, route_pick))
         key = (scope, "t" + hashlib.sha1(material.encode("utf-8", "replace")).hexdigest()[:16])
         pinned = self._pinned(key)
         if pinned is not None:
@@ -5407,11 +5591,19 @@ class MemoryService:
             if ids and block:
                 self._seen(ids)       # re-shown this turn: see block_for's credit law
             return (block or None), [{"id": i} for i in ids]
-        q = users[-1][:400]
+        q = str(query_override)[-400:] if query_override else users[-1][:400]
         # The router's delivery, both arms in _router_search (see block_for): the seen set rides
         # INSIDE the helper so the tail's fail-open fires on "nothing NEW", exactly as the
         # 2026-10-17 law worded it.
-        hits = self._router_search(q, scope, classes, semantic, exclude=set(seen))
+        _rk = int(self._dec_cfg("recall_candidate_k", 32) or 32) \
+            if self._dec_cfg("recall_rerank_enabled", False) else None
+        hits = self._router_search(q, scope, classes, semantic, exclude=set(seen),
+                                   pick=route_pick, limit=_rk)
+        hits, _abstain = self._rerank_apply(hits, q)
+        if _abstain:
+            self._pin(key, (ABSTAIN_MARKER, []))
+            return ABSTAIN_MARKER, []
+        hits = self._shape_hits(hits, q, pre)
         cap = self.turn_recall_limit
         if self.turn_recall_agg > self.turn_recall_limit and AGG_RE.search(q or ""):
             cap = self.turn_recall_agg      # a counting question is shown more rows, not better ones
@@ -6211,31 +6403,100 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
     # and no embedder ask - the journal ctx is still built below via the
     # nothing-recalled arm. Never in count_only mirrors, never on failure.
     _dec = getattr(mem, "decision", None)
-    if _dec is not None and not count_only:
+    # arc-controller pre-turn batch (Phases 1.2/1.4/2.2): ONE decide() call asks
+    # needs_retrieval+pref_recall+standalone+needs_code+complexity+effort keys+
+    # route/tool/branch picks together. Flag off (default): the Phase-7 path
+    # below, byte-identical. Never in count_only mirrors (the token-count route
+    # must ask nothing - it mirrors the real route's bytes, not its model calls).
+    _pre, _query_override, _route_pick, _arc_ctx = None, None, None, {}
+    _dcfg = getattr(_dec, "cfg", None) if _dec is not None else None
+    _dcfg = _dcfg if isinstance(_dcfg, dict) else {}
+    if _dec is not None and not count_only and _dcfg.get("pre_turn_batch_enabled") \
+            and hasattr(_dec, "pre_turn"):
         try:
-            # LEAN STATE (the gate was dead): users[-3:] duplicated last_user into the
-            # context and carried ~3,035 chars against the decider's 512-token foreground
-            # cap, so every ask refused and the gate never fired. The message is the last
-            # user turn capped at 800 chars; the context is at most ~400 chars of PRIOR
-            # user turns (last_user excluded) - together well under the cap.
             _nz = [u for u in users if u.strip()]
-            _prev_ctx = "\n".join(_nz[:-1])[-400:] if len(_nz) > 1 else ""
-            _p = _dec.needs_retrieval(last_user[:800], _prev_ctx)
-        except Exception:  # noqa: BLE001 - the gate must never fail a turn
-            _p = None
-        if _p is not None and _p < float(getattr(_dec, "pre_recall_threshold", 0.3)):
-            if not last_user.strip():
-                return messages, None
-            return messages, {"scope": scope, "user": last_user, "user_all": user_all,
-                              "model": req.get("model"), "query": last_user,
-                              "classes": classes, "hits": [], "semantic": semantic,
-                              "pre_recall_gate": _p}
-    _track = "text"
-    if _dec is not None and not count_only and hasattr(_dec, "track_for"):
-        try:
-            _track = _dec.track_for(last_user[:800])
-        except Exception:  # noqa: BLE001
-            _track = "text"
+            _prev_turns = _nz[:-1]
+            _prev_ctx = "\n".join(_prev_turns)[-600:] if _prev_turns else ""
+            _shelves = None
+            if _dcfg.get("shelf_route_decision_enabled"):
+                try:
+                    _shelves = mem.shelf_names(scope)
+                except Exception:  # noqa: BLE001
+                    _shelves = None
+            _tool_names = None
+            if _dcfg.get("dynamic_tool_loading_enabled"):
+                _tool_names = []
+                for _t in (req.get("tools") or []):
+                    if isinstance(_t, dict):
+                        _fn = _t.get("function") if isinstance(_t.get("function"), dict) else _t
+                        if _fn.get("name"):
+                            _tool_names.append(str(_fn["name"]))
+            _pre = _dec.pre_turn(last_user[:800], _prev_ctx, shelves=_shelves,
+                                 tools=_tool_names)
+        except Exception:  # noqa: BLE001 - the batch must never fail a turn
+            _pre = None
+        if _pre is not None:
+            _track = _pre.get("track") or "text"
+            if _dcfg.get("standalone_expansion_enabled"):
+                _query_override = resolve_query(last_user, _prev_turns, _pre.get("standalone"))
+            # Additive boost only: the pick rides _router_search's DEMOTE arm.
+            # On the FILTER arm (route_demote 0) a pick would hard-exclude, so
+            # there the route read is recorded in ctx but search stays global
+            # (spec 1.4: "additive boost, not a blind hard exclusion").
+            if _pre.get("route") and 0.0 < float(getattr(mem, "route_demote", 0.0) or 0.0) < 1.0:
+                _route_pick = [_pre["route"]]
+            _arc_ctx = {"arc_pre_turn": {k: _pre.get(k) for k in
+                                         ("needs_retrieval", "pref_recall", "standalone",
+                                          "track", "complexity", "question_type",
+                                          "request_kind", "task_type", "effort", "route",
+                                          "branch", "tool_groups", "tools")}}
+            if _dcfg.get("effort_routing_enabled"):
+                _arc_ctx["effort"] = _pre.get("effort")
+            if _dcfg.get("satisfaction_loop_enabled") and hasattr(_dec, "satisfaction"):
+                try:
+                    _recent = "\n".join(text_of(m.get("content")) for m in messages
+                                        if isinstance(m, dict))[-1400:]
+                    _sat = _dec.satisfaction(_recent)
+                except Exception:  # noqa: BLE001
+                    _sat = None
+                if _sat:
+                    _arc_ctx["satisfaction"] = _sat
+                    if _sat.get("recovery") and _arc_ctx.get("effort"):
+                        _arc_ctx["effort"] = {"low": "high", "high": "max"}.get(
+                            _arc_ctx["effort"], _arc_ctx["effort"])
+            if _pre.get("retrieve") is False:
+                if not last_user.strip():
+                    return messages, None
+                return messages, {"scope": scope, "user": last_user, "user_all": user_all,
+                                  "model": req.get("model"), "query": last_user,
+                                  "classes": classes, "hits": [], "semantic": semantic,
+                                  "pre_recall_gate": _pre.get("needs_retrieval"), **_arc_ctx}
+    if _pre is None:
+        if _dec is not None and not count_only:
+            try:
+                # LEAN STATE (the gate was dead): users[-3:] duplicated last_user into the
+                # context and carried ~3,035 chars against the decider's 512-token foreground
+                # cap, so every ask refused and the gate never fired. The message is the last
+                # user turn capped at 800 chars; the context is at most ~400 chars of PRIOR
+                # user turns (last_user excluded) - together well under the cap.
+                _nz = [u for u in users if u.strip()]
+                _prev_ctx = "\n".join(_nz[:-1])[-400:] if len(_nz) > 1 else ""
+                _p = _dec.needs_retrieval(last_user[:800], _prev_ctx)
+            except Exception:  # noqa: BLE001 - the gate must never fail a turn
+                _p = None
+            if _p is not None and _p < float(getattr(_dec, "pre_recall_threshold", 0.3)):
+                if not last_user.strip():
+                    return messages, None
+                return messages, {"scope": scope, "user": last_user, "user_all": user_all,
+                                  "model": req.get("model"), "query": last_user,
+                                  "classes": classes, "hits": [], "semantic": semantic,
+                                  "pre_recall_gate": _p}
+        _track = "text"
+        if _dec is not None and not count_only and hasattr(_dec, "track_for"):
+            try:
+                _track = _dec.track_for(last_user[:800])
+            except Exception:  # noqa: BLE001
+                _track = "text"
     rust = getattr(mem, "rust", None)
     wire = {"messages": messages, "scope": scope, "semantic": semantic, "track": _track,
             "class": ",".join(classes) if classes else None}
@@ -6245,7 +6506,12 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
         if got is not None and got.get("block"):
             block, hits, query = got["block"], (got.get("hits") or []), (got.get("query") or "")
     if block is None:
-        block, hits, query = mem.block_for(messages, scope, classes, semantic=semantic)
+        block, hits, query = mem.block_for(messages, scope, classes, semantic=semantic,
+                                           query_override=_query_override, route_pick=_route_pick,
+                                           pre=_pre)
+    _abstained = block == ABSTAIN_MARKER
+    if _abstained:
+        block = None   # the marker rides the last user turn below, never the head
     if block is None:
         # journal even when nothing was recalled: a quiet turn today is tomorrow's curation source,
         # and a scope with no facts yet could never bootstrap otherwise. No bytes join the prompt -
@@ -6253,9 +6519,25 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
         # request with no user text journals an answer nobody asked for: skip it).
         if not last_user.strip():
             return messages, None
+        if _abstained:
+            # Phase 1.3 marker on the LAST user turn (late envelope): the model
+            # learns the store was searched and answered nothing, without one
+            # volatile byte entering the head/system prefix.
+            _out = list(messages)
+            _i = next((j for j in range(len(_out) - 1, -1, -1)
+                       if isinstance(_out[j], dict) and _out[j].get("role") == "user"), None)
+            if _i is not None:
+                _c = _out[_i].get("content")
+                if isinstance(_c, list):
+                    _out[_i] = dict(_out[_i], content=list(_c) + [{"type": "text", "text": ABSTAIN_MARKER}])
+                else:
+                    _out[_i] = dict(_out[_i], content=(f"{_c}\n\n{ABSTAIN_MARKER}" if _c else ABSTAIN_MARKER))
+                return _out, {"scope": scope, "user": last_user, "user_all": user_all,
+                              "model": req.get("model"), "query": query,
+                              "classes": classes, "hits": [], "semantic": semantic, **_arc_ctx}
         return messages, {"scope": scope, "user": last_user, "user_all": user_all,
                           "model": req.get("model"), "query": query,
-                          "classes": classes, "hits": [], "semantic": semantic}
+                          "classes": classes, "hits": [], "semantic": semantic, **_arc_ctx}
     tblock, thits = None, None
     if rust is not None:
         got = rust.call("POST", "/block", dict(wire, turn=True,
@@ -6266,11 +6548,12 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
             tblock, thits = got.get("block"), (got.get("hits") or [])
     if tblock is None and thits is None:
         tblock, thits = mem.turn_block_for(messages, scope, [h["id"] for h in hits], classes,
-                                           semantic=semantic)
+                                           semantic=semantic, query_override=_query_override,
+                                           route_pick=_route_pick, pre=_pre)
     ctx = {"scope": scope, "user": last_user, "user_all": user_all, "model": req.get("model"),
            "query": query,
            "classes": classes, "hits": [h["id"] for h in hits] + [h["id"] for h in thits],
-           "semantic": semantic}
+           "semantic": semantic, **_arc_ctx}
     # The Qwen chat template allows ONE system message, at index 0 ("System message must be at the
     # beginning"), and openai_to_messages has already folded "developer" into system and turned late
     # systems into user - so the block cannot ride as a second system turn. When the client sent its
@@ -6334,6 +6617,27 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
                     out[i] = dict(out[i], content=[{"type": "text", "text": tblock}] + list(c))
                 else:
                     out[i] = dict(out[i], content=f"{tblock}\n\n{c}")
+    # arc-controller Phase 2.2 verbosity: a short-output turn (long_output < 0.4,
+    # not code) gets one conciseness line in the LATE envelope (last user turn,
+    # after the question - never the system head, prefix bytes untouched) and a
+    # max_tokens cap when the client set none. Flag-gated; default off.
+    if _pre is not None and _dcfg.get("effort_routing_enabled") \
+            and (_pre.get("long_output") or 1.0) < 0.4 and _track != "code" \
+            and str(_pre.get("task_type") or "").lower() != "code":
+        _hint = "[Be concise: answer directly in a few sentences unless asked for more.]"
+        if tail and i_last is not None:
+            _tail_append(i_last, _hint)
+        else:
+            i = next((j for j in range(len(out) - 1, -1, -1)
+                      if isinstance(out[j], dict) and out[j].get("role") == "user"
+                      and text_of(out[j].get("content")).strip()), None)
+            if i is not None:
+                _tail_append(i, _hint)
+        if not req.get("max_tokens") and not req.get("max_completion_tokens"):
+            try:
+                req["max_tokens"] = int(_dcfg.get("concise_max_tokens") or 1024)
+            except (TypeError, ValueError):
+                pass
     return out, ctx
 
 

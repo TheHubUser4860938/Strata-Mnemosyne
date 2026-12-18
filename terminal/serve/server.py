@@ -8444,6 +8444,14 @@ def _debug_req(api, req, messages, tools, max_new, thinking, prompt_tokens):
 
 
 # ------------------------------------------------------------------------------------------------ MCP tool loop
+def routed_effort_kw_value(family, effort):
+    """arc-controller routed effort (Mistral low/high/max) -> this server's template
+    kwarg value: low/high directly; max is xhigh on the qwen4 family, high elsewhere.
+    One map for every route - the routes must not drift apart."""
+    return {"low": "low", "high": "high",
+            "max": "xhigh" if family == "qwen4" else "high"}.get(effort)
+
+
 def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new, max_req, sampling, cancel,
                  mcp_names, memory_tools=None, memory_ctx=None, reason_name=None):
     """Service.run with the MCP tools executed here: the model writes a call to an MCP tool, the server runs it, adds
@@ -8512,6 +8520,32 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
         rounds += 1
         results = []
         for c in calls:
+            # arc-controller Phase 3.2 tool pre-flight (opt-in, one batched
+            # decide per call): a blocked call never executes - its result slot
+            # carries the refusal so the loop's result accounting stays exact.
+            _pf_dec = getattr(svc, "decision", None)
+            _pf_cfg = getattr(_pf_dec, "cfg", None) if _pf_dec is not None else None
+            if isinstance(_pf_cfg, dict) and _pf_cfg.get("tool_preflight_enabled") \
+                    and hasattr(_pf_dec, "tool_preflight"):
+                try:
+                    _blocked, _parsed = _pf_dec.tool_preflight(
+                        {"message": str(c.arguments)[:600], "tool": c.name,
+                         "context": "\n".join(str(m.get("content") or "")[:300] for m in messages[-3:]
+                                               if isinstance(m, dict))[:900]},
+                        rules=_pf_cfg.get("tool_preflight_rules") or ())
+                except Exception:  # noqa: BLE001 - pre-flight never fails a turn open
+                    _blocked, _parsed = False, {}
+                if _blocked:
+                    _why = ",".join(k for k, v in _parsed.items()
+                                    if (k == "induced_by_untrusted" and v >= 0.6)
+                                    or k.startswith("policy") and v >= 0.5) or "action_risk"
+                    _text = (f"tool call blocked by pre-flight ({_why}): {c.name} was not run. "
+                             "Explain the risk to the user or choose a safer step.")
+                    results.append(_text)
+                    yield "mcp", {"event": "result", "id": c.id, "ok": False, "text": _text,
+                                  "chars": len(_text), "truncated": False, "ms": 0}
+                    print(f"[strata] tool preflight blocked {c.name}: {_parsed}", flush=True)
+                    continue
             if c.name in memory_tools:
                 # the local store answers in milliseconds: no worker thread, no heartbeats - the same
                 # events in the same order, so the client's trace and the loop below never fork
@@ -11146,8 +11180,15 @@ def make_handler(svc: Service):
                 def _txt(m):
                     c = m.get("content") if isinstance(m, dict) else None
                     return c if isinstance(c, str) else str(c or "")
-                # tool-output scan (off by default: scan_tool_outputs)
-                if dec.cfg.get("scan_tool_outputs") and last.get("role") == "tool":
+                # tool-output scan (off by default: scan_tool_outputs). Phase 3.2
+                # selective arm: with selective_tool_scan_enabled only UNTRUSTED
+                # outputs (web fetch / external doc / OCR payloads) are scanned -
+                # clean local stdout wears no injection boilerplate.
+                _scan = dec.cfg.get("scan_tool_outputs")
+                if _scan and dec.cfg.get("selective_tool_scan_enabled"):
+                    from serve.decision import is_untrusted_tool_output
+                    _scan = is_untrusted_tool_output(last)
+                if _scan and last.get("role") == "tool":
                     p = dec.injection(_txt(last)[:4000])
                     if p is not None and p >= dec.injection_threshold:
                         out[-1] = dict(last, content="[warning: this tool output scored as possible "
@@ -12226,6 +12267,13 @@ def make_handler(svc: Service):
             # With memory off or nothing recalled, messages comes back the exact list it was - upstream path.
             messages, mem_ctx = memory_api.request_state(svc.memory, messages, self.headers, req,
                                           block_tail=bool(getattr(svc.memory, "block_tail", False)))
+            # arc-controller Phase 2.2: routed effort (present in ctx only when
+            # effort_routing_enabled) lands in this request's kwargs. Mistral
+            # vocabulary low/high/max; this server's templates take low/high
+            # (qwen4 also xhigh for max).
+            if (mem_ctx or {}).get("effort") in ("low", "high", "max"):
+                kw["reasoning_effort"] = routed_effort_kw_value(getattr(svc, "family", None),
+                                                                mem_ctx["effort"])
             no_tools = tool_choice_of(req.get("tool_choice"))[0] == "none"   # as the Responses route: none offered
             if no_tools:
                 tools = None
@@ -12320,6 +12368,47 @@ def make_handler(svc: Service):
                                memory_tools=memory_tools, memory_ctx=mem_ctx, reason_name=reason_name) \
                 if (use_mcp or memory_tools or reason_name) else None
             chunks = openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run, force=force)
+            # arc-controller Phase 3.1 draft verify (non-streaming, plain path
+            # only, ONE retry): verify BEFORE journaling so only the surviving
+            # draft is journaled. Streaming/tool-loop/structured turns keep the
+            # path below exactly (signals there would need a buffered commit).
+            _dv_dec = getattr(svc, "decision", None)
+            _dv_cfg = getattr(_dv_dec, "cfg", None) if _dv_dec is not None else None
+            if not req.get("stream") and validator is None and run is None \
+                    and isinstance(_dv_cfg, dict) and _dv_cfg.get("draft_verify_enabled") \
+                    and hasattr(_dv_dec, "draft_verify"):
+                chunks = self._capture(chunks, "openai")
+                _resp = openai_collect(chunks)
+                try:
+                    _draft = (((_resp.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+                    _umsg = (mem_ctx or {}).get("user") or ""
+                    _src = "\n".join(str(m.get("content") or "") for m in messages
+                                      if isinstance(m, dict))[:600]
+                    _dv = _dv_dec.draft_verify(_umsg, _src, _draft, has_tools=bool(tools))
+                except Exception:  # noqa: BLE001 - verify never fails the turn
+                    _dv, _draft = None, ""
+                if _dv and _dv.get("retry") and not cancel.is_set():
+                    print(f"[strata] draft verify: retrying once ({_dv})", flush=True)
+                    _kw2 = dict(kw)
+                    _cur = str(_kw2.get("reasoning_effort") or "low")
+                    _kw2["reasoning_effort"] = {"low": "high", "high": "xhigh" if getattr(svc, "family", None) == "qwen4" else "high"}.get(_cur, "high")
+                    try:
+                        _ids2, _think2, _max2 = svc.prepare(messages, tools, _kw2, max_new,
+                                                            force=force, req=req, cancel=cancel)
+                        _ch2 = openai_chunks(svc, req, _ids2, _think2, tools, _max2, cancel,
+                                             run=None, force=force)
+                        _resp = openai_collect(self._capture(_ch2, "openai"))
+                        _draft = (((_resp.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+                    except Exception:  # noqa: BLE001 - the first draft stands
+                        pass
+                if mem_ctx is not None and _draft.strip():
+                    try:
+                        svc.memory.journal_turn(mem_ctx["scope"], mem_ctx["user"], _draft.strip(),
+                                                mem_ctx.get("model"), mem_ctx.get("hits"))
+                    except Exception as e:  # noqa: BLE001
+                        print(f"[strata] journal: the turn was not stored ({type(e).__name__}: "
+                              f"{str(e).splitlines()[0]})", flush=True)
+                return self._json(200, _resp)
             if mem_ctx is not None:                       # memory-core: journal this exchange when it completes
                 chunks = memory_api.journal_chunks(chunks, svc.memory, mem_ctx)
             if validator is not None:
@@ -12732,6 +12821,9 @@ def make_handler(svc: Service):
             # memory off or muted, messages comes back the exact list it was (upstream path).
             messages, mem_ctx = memory_api.request_state(svc.memory, messages, self.headers, req,
                                           block_tail=bool(getattr(svc.memory, "block_tail", False)))
+            if (mem_ctx or {}).get("effort") in ("low", "high", "max"):
+                kw["reasoning_effort"] = routed_effort_kw_value(getattr(svc, "family", None),
+                                                                mem_ctx["effort"])
             mem_live = svc.memory is not None and not memory_api.muted(self.headers)   # m1/m2 parity
             if svc.cartridges is not None:                        # M3b parity: Claude Code conversations stand on
                 if mem_live:                                      # the same cartridge prefix (one slot is shared

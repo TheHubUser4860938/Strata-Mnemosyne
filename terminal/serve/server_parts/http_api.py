@@ -676,6 +676,13 @@ MODEL_CARD_SAMPLING["qwen4exp_q4_lite"] = {"thinking": {"temperature": 1.0, "top
 # engine keeps its own top_k 64 / top_p 1.0.  Before, a request that named nothing got the engine's temperature 0 (greedy), which can loop.
 MODEL_CARD_SAMPLING.update({arch: {"thinking": {"temperature": 1.0}, "instruct": {"temperature": 1.0}}
                             for arch in ("inkling2_loop", "inkling2", "inkling2_loop_text")})
+# Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview, arc-controller Phase 2.1): the
+# route's explicit sampling - temperature 1.0 / top_p 1.0 / min_p 0.005, never a
+# Qwen card's 0.6/0.7. reasoning_effort is NOT a sampling key: it is always
+# passed explicitly per request (serve/decision.mistral_sampling); omitted it
+# defaults to "high" on every turn.
+MODEL_CARD_SAMPLING["mistral5nano"] = {"thinking": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005},
+                                       "instruct": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}}
 
 
 # The card's penalties: a greedy request must not get them (see model_card_sampling)

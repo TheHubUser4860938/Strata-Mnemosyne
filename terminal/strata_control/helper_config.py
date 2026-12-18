@@ -46,6 +46,21 @@ DECISION_DEFAULTS = {
     "dedup_prefilter": True, "inter_turn_loop_detector": True,
     "systemone_endpoint": True, "scan_tool_outputs": False,
     "background_idle_only": True,
+    # arc-controller (arc-decide executive around the primary LLM): every new
+    # behaviour is opt-in and default-safe - a present block with none of these
+    # keys keeps the Phase-7 path byte-identical. Flip per A/B leg on
+    # /tank/Memory-Tests (docs/MEMORY_ARC_CONTROLLER.md).
+    "pre_turn_batch_enabled": False, "standalone_expansion_enabled": False,
+    "temporal_order_enabled": False, "shelf_route_decision_enabled": False,
+    "recall_rerank_enabled": False, "recall_min_relevant": 0.35,
+    "recall_candidate_k": 32, "recall_rerank_top_n": 0,
+    "dedup_contradiction_sim": 0.70, "temporal_timestamps_enabled": False,
+    "session_diversity_cap": 0, "effort_routing_enabled": False,
+    "concise_max_tokens": 1024, "draft_verify_enabled": False,
+    "tool_preflight_enabled": False, "tool_risk_threshold": 2.0,
+    "dynamic_tool_loading_enabled": False, "satisfaction_loop_enabled": False,
+    "remember_supported_enabled": False, "idle_hygiene_enabled": False,
+    "selective_tool_scan_enabled": False,
 }
 
 INJECTION_THRESHOLD_DEFAULT = DECISION_DEFAULTS["injection_threshold"]

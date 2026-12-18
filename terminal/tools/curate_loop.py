@@ -558,6 +558,43 @@ def law_verdict(answer):
     return "DIFFERENT"
 
 
+def dedup_decision(fwd, rev, cos, contradiction=None, sim_th=0.70):
+    """The Phase-7 dedup prefilter's verdict for one near pair (pure; arc-controller Phase 1.1).
+
+    `supported` has no contradiction class, so a direct update ("5K PR is 27:12" -> "25:50")
+    scores LOW both ways - the old law read that as "different facts" and skipped the judge,
+    leaving the stale row active. The fix: both-low only means unrelated when the pair is also
+    far apart in cosine space AND a dedicated contradiction check (or its absence at low
+    cosine) says no conflict. Returns one of:
+      "duplicate"  - both high: same fact, skip the judge (RESTATED without a model call)
+      "judge"      - mixed, or both-low at high cosine that the contradiction check confirms
+                     (or cannot rule out): the LLM supersede judge decides
+      "different"  - both low and (low cosine, or contradiction < 0.5): truly unrelated
+    A missing supported score (model off) is "judge": never let an absent instrument retire
+    or keep a fact - the judge call below it still defaults DIFFERENT on any trouble.
+    """
+    if fwd is None or rev is None:
+        return "judge"
+    if fwd >= 0.5 and rev >= 0.5:
+        return "duplicate"
+    if fwd < 0.5 and rev < 0.5:
+        if cos is None or float(cos) < float(sim_th):
+            return "different"
+        if contradiction is not None and float(contradiction) < 0.5:
+            return "different"
+        return "judge"
+    return "judge"
+
+
+CONTRADICTION_QUESTION = {
+    "type": "noul",
+    "instructions": ("Based on the passage, answer this yes/no question:\n"
+                     "Do these two statements express conflicting, updated, or mutually "
+                     "exclusive values for the same fact or preference?"),
+    "criteria": {"true": "Yes", "false": "No"},
+}
+
+
 _EXTRACT_RE = re.compile(
     # A list marker is TOLERATED (audit 2026-11-07): the prompt says "no numbering", and a small
     # model that numbers its list anyway used to lose every fact on the numbered lines - and the
@@ -1197,9 +1234,20 @@ def main():
         the blanks were never a token budget: they were sampling. 0.2 keeps a little room for a
         fact that genuinely fits two drawers, and gives up a third of the coin-flips.
         """
-        body = {"model": model, "messages": [{"role": "user", "content": "{REASON:off}\n\n" + text}],
-                "temperature": VERB_TEMP.get(kind, 0.8), "reasoning_effort": "off",
-                "max_tokens": maxtok, "stream": False}
+        # Mistral 5 Nano (arc-controller Phase 2.1/2.2): its route takes explicit
+        # reasoning_effort low/high/max (omitted defaults high) and its own sampling
+        # (temperature 1.0 / top_p 1.0 / min_p 0.005); curation always runs at low.
+        # The {REASON:off} directive is this repo's Qwen-template word - on a Mistral
+        # template it would be literal prompt text, so that route drops it.
+        if "mistral" in str(model).lower() or "nano" in str(model).lower():
+            from serve.decision import mistral_sampling
+            body = {"model": model, "messages": [{"role": "user", "content": text}],
+                    **mistral_sampling("low"),
+                    "max_tokens": maxtok, "stream": False}
+        else:
+            body = {"model": model, "messages": [{"role": "user", "content": "{REASON:off}\n\n" + text}],
+                    "temperature": VERB_TEMP.get(kind, 0.8), "reasoning_effort": "off",
+                    "max_tokens": maxtok, "stream": False}
         st, r = http(url + "/v1/chat/completions", body, headers={"X-Strata-Memory": "off"})
         if st != 200:
             return None, None, False
@@ -1231,12 +1279,11 @@ def main():
                 _dm_cfg_cache["cfg"] = {}
         return _dm_cfg_cache["cfg"]
 
-    def systemone(name, state):
-        """One canonical noul question via the server's decision model; None = off/failed."""
+    def systemone_q(name, q, state):
+        """One noul question (canonical or custom) via /v1/systemone; None = off/failed."""
         toggle = _TOGGLES.get(name)          # plan toggles honoured here, not bypassed
         if toggle and _dm_cfg().get(toggle) is False:
             return None
-        q = _QUESTIONS.get(name)
         if q is None:
             return None
         try:
@@ -1249,6 +1296,10 @@ def main():
             return float(a["noul"]) if "noul" in a else None
         except Exception:  # noqa: BLE001
             return None
+
+    def systemone(name, state):
+        """One canonical noul question via the server's decision model; None = off/failed."""
+        return systemone_q(name, _QUESTIONS.get(name), state)
 
     # ---- the supersession law's vector arm (see LAW_TH above) ------------------------------
     law_emb = None
@@ -1299,16 +1350,41 @@ def main():
             if cos < LAW_TH:                                                # see EMBED-SPACE LAW
                 return None
             # Phase 7 dedup prefilter: supported both ways decides without the judge.
+            # Phase 1.1 (arc-controller): both-low is NOT "different" by itself - an update
+            # scores low both ways because supported has no contradiction class. At high
+            # cosine a both-low pair goes to the contradiction check, and only an explicit
+            # no-conflict (or low cosine) skips the judge. LAW_TH (0.78) already sits above
+            # the default 0.70 gate, so in this arm the cosine half of the gate is the
+            # config's line for boxes that lower LAW_TH; the check still decides.
             _fwd = systemone("supported", {"source": row[1], "claim": fact})
             _rev = systemone("supported", {"source": fact, "claim": row[1]})
-            if _fwd is not None and _rev is not None:
-                if _fwd >= 0.5 and _rev >= 0.5:
-                    rec({"kind": "law_flag", "cos": round(cos, 3), "old_id": row[0],
-                         "verdict": "RESTATED", "via": "systemone-prefilter"})
-                    return "RESTATED", row[0], row[1], cos
-                if _fwd < 0.5 and _rev < 0.5:
-                    rec({"kind": "law_prefilter_diff", "old_id": row[0]})
-                    return None
+            try:
+                _sim_th = float(_dm_cfg().get("dedup_contradiction_sim") or 0.70)
+            except (TypeError, ValueError):
+                _sim_th = 0.70
+            _contra = None
+            _prefilter_on = _dm_cfg().get("dedup_prefilter", True) is not False
+            if _prefilter_on and _fwd is not None and _rev is not None and _fwd < 0.5 and _rev < 0.5 \
+                    and cos >= _sim_th:
+                _contra = systemone_q("contradiction", CONTRADICTION_QUESTION,
+                                      {"passage": fact, "source": row[1],
+                                       "claim": row[1]})
+            if not _prefilter_on and _fwd is not None and _rev is not None:
+                # toggle off: the pre-Phase-1.1 law exactly (both-low = different)
+                _verdict = "duplicate" if (_fwd >= 0.5 and _rev >= 0.5) else \
+                    ("different" if (_fwd < 0.5 and _rev < 0.5) else "judge")
+            else:
+                _verdict = dedup_decision(_fwd, _rev, cos, _contra, _sim_th) \
+                    if (_fwd is not None and _rev is not None) else "judge"
+            if _verdict == "duplicate":
+                rec({"kind": "law_flag", "cos": round(cos, 3), "old_id": row[0],
+                     "verdict": "RESTATED", "via": "systemone-prefilter"})
+                return "RESTATED", row[0], row[1], cos
+            if _verdict == "different":
+                rec({"kind": "law_prefilter_diff", "old_id": row[0],
+                     "cos": round(cos, 3), "contradiction": None if _contra is None
+                     else round(_contra, 3)})
+                return None
             ans, _, _ = ask(law_prompt(fact, when, row[1], row[4] if len(row) > 4 else None), 12,
                             kind="law_judge")
             verdict = law_verdict(ans)
