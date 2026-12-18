@@ -14187,10 +14187,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
               f"tool {svc.memory.tool and 'on' or 'off'} "
               f"({svc.memory.tool_rounds and f'{svc.memory.tool_rounds} rounds' or 'unlimited rounds'} per "
               f"request; the header X-Strata-Memory-Tool: 1/on/true turns the tool ON for one request - it "
-              f"is a switch, not a count; X-Strata-Memory-Block: off declines the block for one request, "
-              f"the tool and the journal stay on - the browse arm); "
-              f"recall block {'TAIL (the newest user turn)' if svc.memory.block_tail else 'HEAD (the system prompt)'} "
-              f"per memory.block_position - the lever takes tail|head too; "
+              f"is a switch, not a count); "
+              f"recall: tool-driven only, no per-turn injection (owner law 2026-12-18); "
               f"embedder {svc.memory.embedder and 'on: ' + getattr(svc.memory.embedder, 'model_name', '?') + ' (CPU, hybrid rerank)' or (svc.memory.embedder_error and 'FAILED - lexical only: ' + svc.memory.embedder_error or 'off')}; "
               f"decision model {(svc.decision.banner() if getattr(svc, 'decision', None) is not None else 'off')}; "
               f"GET /memory to inspect)", flush=True)

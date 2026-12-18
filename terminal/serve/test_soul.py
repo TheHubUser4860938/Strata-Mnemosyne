@@ -100,19 +100,19 @@ class Order(unittest.TestCase):
         self.assertEqual(m[0], {"role": "system", "content": "SOUL\n\nRECALL"})
 
     def test_the_pin_survives_the_soul(self):
-        # the pin keys on the first USER message; the soul rides the SYSTEM head. Same
-        # conversation with soul bytes ahead of it must replay the SAME block bytes.
+        # Owner law 2026-12-18: request_state injects NOTHING - with or without
+        # soul bytes ahead of the conversation, messages ride byte-identical and
+        # the journal input stays clean. (The block-pin law this used to pin is
+        # covered by the block_for-direct tests; the chat path no longer calls it.)
         mem = MemoryService(os.path.join(self.tmp.name, "pinsoul"))
         try:
             mem.remember("the flibber gauge reads torque", scope="user")
             msgs = [{"role": "user", "content": "what does the flibber gauge read?"}]
             o1, c1 = request_state(mem, msgs, {}, {})
-            self.assertIn("flibber", o1[0]["content"])                 # block computed fresh
-            o2, c2 = request_state(mem, prepend_head(msgs, "SOUL bytes here"), {}, {})
-            self.assertTrue(o2[0]["content"].endswith("SOUL bytes here"),
-                            "request_state merges the block ahead of the client's system text")
-            block2 = o2[0]["content"][: -len("\n\nSOUL bytes here")]
-            self.assertEqual(block2, o1[0]["content"], "soul bytes never move a block byte")
+            self.assertEqual(o1, msgs)
+            with_soul = prepend_head(msgs, "SOUL bytes here")
+            o2, c2 = request_state(mem, with_soul, {}, {})
+            self.assertEqual(o2, with_soul, "soul bytes ride untouched - nothing merges ahead of them")
             self.assertNotIn("SOUL", c2["user"], "the journal input carries no soul bytes")
         finally:
             mem.close()

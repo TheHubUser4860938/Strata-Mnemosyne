@@ -186,19 +186,18 @@ class Store(unittest.TestCase):
         self.assertIs(out, msgs)
         self.assertIsNone(ctx)
 
-    def test_request_state_merges_into_leading_system(self):
-        """The OpenCode shape: the client sends its own system at index 0 and the template allows
-        exactly one system message - the block must MERGE into it, never ride beside it as a second."""
+    def test_request_state_never_injects(self):
+        """Owner law 2026-12-18: NO per-turn injection. Even with a matching fact
+        in scope, the messages ride through byte-identical - the model reaches
+        memory only through its own memory_search calls (the tool path)."""
         self.mem.remember("the zebra-mango deploy window is 04:40 UTC", scope="ops")
         msgs = [{"role": "system", "content": "You are OpenCode, an agent."},
                 {"role": "user", "content": "when does the zebra-mango deploy run?"}]
         out, ctx = request_state(self.mem, msgs, {"X-Strata-Memory-Scope": "ops"}, {"model": "m"})
         self.assertIsNotNone(ctx)
-        self.assertEqual(len(out), 2, "still ONE system message, not two")
-        self.assertEqual(out[0]["role"], "system")
-        self.assertTrue(out[0]["content"].startswith("<server_memory"), "the block heads the merged turn")
-        self.assertIn("You are OpenCode, an agent.", out[0]["content"], "the client's own instruction survives")
-        self.assertEqual(out[1], msgs[1])
+        self.assertEqual(out, msgs)
+        self.assertEqual(ctx["hits"], [])
+        self.assertEqual(ctx["scope"], "ops")
 
     def test_request_state_no_hit_no_lead(self):
         msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "quantum basketweaving?"}]
@@ -550,48 +549,23 @@ class PerTurnRecall(unittest.TestCase):
         self.mem.close()
         self.tmp.cleanup()
 
-    def test_recall_follows_without_moving_the_head(self):
+    # Owner law 2026-12-18: request_state NO LONGER injects (no head block, no
+    # per-turn tail) - the tests below pin the new law. The pin/tail machinery
+    # itself (block_for/turn_block_for) remains for offline bench tools and is
+    # still covered directly (test_tail_budget below, and the block_for tests
+    # in earlier classes).
+    def test_request_state_rides_through_untouched(self):
         m1 = [{"role": "user", "content": "why does the kernel uvc webcam crash?"}]
         o1, c1 = request_state(self.mem, m1, {}, {})
-        self.assertIn("uvc", o1[0]["content"])                       # the head block, computed fresh
-        self.assertEqual(o1[1], m1[0], "the first turn carries no tail (same query as the head)")
+        self.assertEqual(o1, m1)
+        self.assertIsNotNone(c1)
+        self.assertEqual(c1["hits"], [])
         m2 = m1 + [{"role": "assistant", "content": "an ISP sensor bug"},
                    {"role": "user", "content": "and how does dlna printer discovery work?"}]
         o2, c2 = request_state(self.mem, m2, {}, {})
-        self.assertEqual(o2[0], o1[0], "the pinned head keeps every byte - prompt checkpoints survive")
-        self.assertEqual(o2[1:3], m2[0:2], "old turns ride untouched")
-        self.assertTrue(o2[3]["content"].startswith("<server_memory"), "the tail block rides the newest user message")
-        self.assertIn("dlna", o2[3]["content"])
-        self.assertIn("and how does dlna printer discovery work?", o2[3]["content"], "the user text survives")
-        self.assertEqual(o2[3]["content"].splitlines()[-1], m2[2]["content"])
-        self.assertEqual(c2["hits"], [self.a, self.b], "journal credits = head facts + fresh tail facts")
-        self.assertNotIn("dlna", o2[0]["content"], "the fresh fact did not leak into the stable head")
-
-    def test_dedups_against_the_pinned_head(self):
-        m1 = [{"role": "user", "content": "why does the kernel uvc webcam crash?"}]
-        o1, _ = request_state(self.mem, m1, {}, {})
-        m2 = m1 + [{"role": "assistant", "content": "ok"},
-                   {"role": "user", "content": "same uvc webcam question again, plainer words"}]
-        o2, c2 = request_state(self.mem, m2, {}, {})
-        self.assertEqual(c2["hits"], [self.a], "a fact the head already carries is not re-shown in the tail")
-        self.assertEqual(o2[3], m2[2], "nothing new: the newest message rides untouched")
-
-    def test_first_turn_single_user_gets_no_second_block(self):
-        msgs = [{"role": "user", "content": "dlna printer discovery details?"}]
-        out, ctx = request_state(self.mem, msgs, {}, {})
-        self.assertEqual(len(out), 2)
-        self.assertEqual(out[1], msgs[0])
-
-    def test_per_turn_off_is_the_old_behaviour(self):
-        self.mem.per_turn = False
-        m1 = [{"role": "user", "content": "why does the kernel uvc webcam crash?"}]
-        o1, _ = request_state(self.mem, m1, {}, {})
-        m2 = m1 + [{"role": "assistant", "content": "ok"},
-                   {"role": "user", "content": "and how does dlna printer discovery work?"}]
-        o2, c2 = request_state(self.mem, m2, {}, {})
-        self.assertEqual(o2[0], o1[0])
-        self.assertEqual(o2[3], m2[2], "per_turn false: the newest message rides untouched")
-        self.assertEqual(c2["hits"], [self.a])
+        self.assertEqual(o2, m2, "no head block, no tail block - every turn rides untouched")
+        self.assertEqual(c2["hits"], [])
+        self.assertEqual(c2["user"], "and how does dlna printer discovery work?")
 
     def test_retried_turn_replays_byte_identically(self):
         m = [{"role": "user", "content": "uvc webcam?"}, {"role": "assistant", "content": "sensor"},
@@ -622,16 +596,14 @@ class PerTurnRecall(unittest.TestCase):
         small.close()
         tiny.close()
 
-    def test_content_part_lists_merge(self):
-        m1 = [{"role": "user", "content": "why does the kernel uvc webcam crash?"}]
-        request_state(self.mem, m1, {}, {})                    # pin the head on the uvc fact first
-        m = m1 + [{"role": "assistant", "content": "sensor"},
-                  {"role": "user", "content": [{"type": "text", "text": "and dlna printer discovery?"}]}]
+    def test_content_part_lists_untouched(self):
+        # No injection: a content-part user turn rides through exactly as sent.
+        m = [{"role": "user", "content": "why does the kernel uvc webcam crash?"},
+             {"role": "assistant", "content": "sensor"},
+             {"role": "user", "content": [{"type": "text", "text": "and dlna printer discovery?"}]}]
         out, ctx = request_state(self.mem, m, {}, {})
-        last = out[-1]["content"]
-        self.assertIsInstance(last, list)
-        self.assertEqual(last[0]["text"][:14], "<server_memory")
-        self.assertEqual(last[1], m[2]["content"][0])
+        self.assertEqual(out, m)
+        self.assertIsNotNone(ctx)
 
 
 class EmbedderMuteOverHttp(unittest.TestCase):
@@ -704,14 +676,21 @@ class EmbedderMuteOverHttp(unittest.TestCase):
         self.assertEqual(again["id"], landed["id"], "the string form means off too, and exact-text "
                                                     "dedup still applies - guard=false is not a bypass")
 
-    def test_the_injection_path_respects_the_mute(self):
+    def test_the_tool_path_respects_the_mute(self):
+        # No injection any more (2026-12-18): the embedder arm rides ctx either
+        # way, so the model's own memory_search reads the arm this request asked
+        # for; hits stay [] and the request still journals normally.
         msgs = [{"role": "user", "content": "glimmery?"}]
-        _m, ctx_on = request_state(self.svc.memory, msgs, {"X-Strata-Memory-Scope": "default"}, {})
-        _m, ctx_off = request_state(self.svc.memory, msgs, {"X-Strata-Memory-Scope": "default",
-                                                           "X-Strata-Memory-Embedder": "off"}, {})
-        self.assertTrue(ctx_on and ctx_on["hits"], "the hybrid arm injects the fact")
-        self.assertTrue(ctx_off and not ctx_off["hits"], "the lexical arm injects nothing - and the "
-                                                         "request still journals normally")
+        out_on, ctx_on = request_state(self.svc.memory, msgs, {"X-Strata-Memory-Scope": "default"}, {})
+        out_off, ctx_off = request_state(self.svc.memory, msgs, {"X-Strata-Memory-Scope": "default",
+                                                                "X-Strata-Memory-Embedder": "off"}, {})
+        self.assertEqual(out_on, msgs)
+        self.assertEqual(out_off, msgs)
+        self.assertTrue(ctx_on and ctx_on["semantic"], "the hybrid arm rides ctx")
+        self.assertTrue(ctx_off and not ctx_off["semantic"], "the lexical arm rides ctx - and the "
+                                                             "request still journals normally")
+        self.assertEqual(ctx_on["hits"], [])
+        self.assertEqual(ctx_off["hits"], [])
 
 
 class ServerMemory(unittest.TestCase):
@@ -810,11 +789,11 @@ class ServerMemory(unittest.TestCase):
         self.assertEqual(st, 200, body)
         self.assertEqual(body["choices"][0]["message"]["content"], "the mock answer")
 
-    def test_anthropic_dialect_injects_and_journals(self):
+    def test_anthropic_dialect_journals_without_injection(self):
         # beta item B (2026-10-12): Claude Code rides /v1/messages - the harness-independence
-        # claim breaks if memory only rides the OpenAI route. The prompt-size delta between a
-        # request and its muted twin proves the block reached the ENGINE, not just that the
-        # journal fired (mem_ctx exists even when nothing recalls).
+        # claim breaks if memory only rides the OpenAI route. Owner law 2026-12-18: no
+        # per-turn injection on ANY dialect - the prompt is the client's own bytes, and
+        # the muted twin proves it (identical prompt sizes, journal still fires).
         st, body = self.http("POST", "/memory", {"op": "remember",
                                                  "text": "The Zephyr staging mirror runs on :9099",
                                                  "scope": "fw"})
@@ -836,13 +815,13 @@ class ServerMemory(unittest.TestCase):
         # sum, and that is the number the fork's law is about.
         whole = lambda b: (b["usage"]["input_tokens"] + (b["usage"].get("cache_creation_input_tokens") or 0)
                            + (b["usage"].get("cache_read_input_tokens") or 0))
-        self.assertLess(whole(muted), whole(body),
-                        "the injected block must be bytes in the prompt, not just in the journal")
+        self.assertEqual(whole(muted), whole(body),
+                         "no injection: the prompt is identical with memory on or muted")
         self.assertEqual(self.http("GET", "/memory")[1]["stats"]["turns"], before + 1,
                          "the mute header skips memory entirely on this dialect too")
 
-    def test_responses_dialect_injects_and_journals(self):
-        # and the Responses route (Codex CLI): same parity, same proof
+    def test_responses_dialect_journals_without_injection(self):
+        # and the Responses route (Codex CLI): same parity, same proof (no injection)
         st, body = self.http("POST", "/memory", {"op": "remember",
                                                  "text": "The Quillon deploy window is 03:15 UTC",
                                                  "scope": "fw"})
@@ -860,7 +839,7 @@ class ServerMemory(unittest.TestCase):
         st, muted = self.http("POST", "/v1/responses", req, headers=hdr + [("X-Strata-Memory", "off")])
         self.assertEqual(st, 200, muted)
         used = lambda b: (b.get("usage") or {}).get("input_tokens") or (b.get("usage") or {}).get("prompt_tokens") or 0
-        self.assertLess(used(muted), used(body), "the injected block must be bytes in the prompt")
+        self.assertEqual(used(muted), used(body), "no injection: identical prompt bytes either way")
         self.assertEqual(self.http("GET", "/memory")[1]["stats"]["turns"], before + 1)
 
     def test_ui_page_and_script_are_served(self):
@@ -1105,58 +1084,22 @@ class MemoryTool(unittest.TestCase):
         self.assertEqual((t["maps"], t["walks"], t["searches"], t["calls"]), (1, 1, 1, 3),
                          "the browse ledger counts by mode")
 
-    def test_block_off_header_declines_block_keeps_journal(self):
-        # The browse arm's switch: no block bytes in the prompt, ctx still built (turn journaling
-        # and the tool gate both satisfied), hits [] - the block served nothing: an honest zero.
+    def test_no_injection_header_or_not_keeps_journal(self):
+        # Owner law 2026-12-18: injection is GONE from the chat path - with or
+        # without the old Block header, messages ride untouched and ctx is still
+        # built (turn journaling and the tool gate both satisfied), hits [].
         self.http("POST", "/memory", {"op": "remember",
                                       "text": "The zygost scale reads 41.2 after calibration",
                                       "scope": "fw"})
         msgs = [{"role": "user", "content": "what does memory say about the zygost scale?"}]
-        out, ctx = request_state(self.svc.memory, msgs,
-                                 {"X-Strata-Memory-Scope": "fw", "X-Strata-Memory-Block": "off"},
-                                 {"model": "m"})
-        # LAW UPDATE 2026-10-24 (browse notice, pilot v1's pre-authorized fix): this fixture
-        # OFFERS the tool (config tool:true - that is why the class can drive the loop at all),
-        # so the arm-wide notice now rides the block's slot; what must still never ride is the
-        # block ITSELF - no picker bytes, no rows. Byte-identity survives in the no-tool case
-        # below (test_block_off_without_tool...).
-        sys0 = next(m for m in out if m.get("role") == "system")
-        self.assertIn("recall block is OFF", sys0["content"],
-                      "a hidden store must announce itself when the tool is the only door")
-        self.assertNotIn("zygost", sys0["content"], "the declined block leaves no bytes behind")
-        self.assertIsNotNone(ctx, "the turn still journals and the tool is still offered")
-        self.assertEqual(ctx["hits"], [])
-        out2, ctx2 = request_state(self.svc.memory, msgs, {"X-Strata-Memory-Scope": "fw"},
-                                   {"model": "m"})
-        self.assertNotEqual(out2, msgs, "absent the header the block rides as before")
-        self.assertTrue(any(isinstance(m, dict) and m.get("role") == "system" for m in out2),
-                        "the default path still prepends its block")
-
-    def test_block_off_notice_matrix(self):
-        # NO DOOR, NO SIGN; A SIGN AT EVERY REAL DOOR (pilot v1's pre-authorized fix, reading
-        # the server's own tool gate): the notice rides exactly when the tool would be OFFERED.
-        # Case A: config off + no header - the plain block-off world, byte-identity survives.
-        # Case B: config off + Tool:1 header - the generic client's browse arm earns the notice.
-        # Case C (config-on) is covered by the test above: this fixture's default offers the
-        # tool by config and the notice rode. mem.tool is a pure in-memory config flag: flip it
-        # for the calls, restore in finally.
-        msgs = [{"role": "user", "content": "what does memory say about the zygost scale?"}]
-        mem = self.svc.memory
-        tool, mem.tool = mem.tool, False
-        try:
-            out0, ctx0 = request_state(mem, msgs, {"X-Strata-Memory-Scope": "fw",
-                                                   "X-Strata-Memory-Block": "off"}, {"model": "m"})
-            self.assertEqual(out0, msgs, "no tool offered, no notice: bytes as the old world wrote them")
-            self.assertIsNotNone(ctx0, "journaling survives the notice law")
-            out1, _ = request_state(mem, msgs, {"X-Strata-Memory-Scope": "fw",
-                                                "X-Strata-Memory-Block": "off",
-                                                "X-Strata-Memory-Tool": "1"}, {"model": "m"})
-            sys1 = next(m for m in out1 if m.get("role") == "system")
-            self.assertIn("recall block is OFF", sys1["content"],
-                          "the header that offers the tool also earns the notice")
-            self.assertNotIn("zygost", sys1["content"], "the notice is boilerplate: no rows ride")
-        finally:
-            mem.tool = tool
+        for hdrs in ({"X-Strata-Memory-Scope": "fw", "X-Strata-Memory-Block": "off"},
+                     {"X-Strata-Memory-Scope": "fw"},
+                     {"X-Strata-Memory-Scope": "fw", "X-Strata-Memory-Block": "tail",
+                      "X-Strata-Memory-Tool": "1"}):
+            out, ctx = request_state(self.svc.memory, msgs, hdrs, {"model": "m"})
+            self.assertEqual(out, msgs, "no block, no notice, no tail bytes - ever")
+            self.assertIsNotNone(ctx, "the turn still journals and the tool is still offered")
+            self.assertEqual(ctx["hits"], [])
 
 
 class MemoryToolRounds(unittest.TestCase):
@@ -2520,27 +2463,29 @@ class ClassAxis(unittest.TestCase):
                       "the model can tell a slice from the whole store")
 
     def test_request_state_class_header(self):
+        # The class header now rides ctx only (it filters the TOOL's inherited
+        # search, and an explicit class on the tool call widens past it - the
+        # model searches freely). No injection means no bytes to assert on:
+        # messages ride untouched in every case, journaling survives.
         self.mem.remember("the flibber gauge reads torque in newton meters", scope="ops", klass="HW")
         self.mem.remember("the flibber gauge committee meets in Itasca County", scope="ops", klass="EVAL")
         msgs = [{"role": "user", "content": "what does the flibber gauge read in?"}]
         out, ctx = request_state(self.mem, msgs,
                                  {"X-Strata-Memory-Scope": "ops", "X-Strata-Memory-Class": "HW"},
                                  {"model": "m"})
-        self.assertIn("newton meters", out[0]["content"])
-        self.assertNotIn("Itasca", out[0]["content"], "the class header keeps committee trivia out")
-        out2, _ = request_state(self.mem, msgs,
-                                {"X-Strata-Memory-Scope": "ops", "X-Strata-Memory-Class": "junk shelf!"},
-                                {"model": "m"})
-        self.assertNotIn("Itasca", out2[0]["content"],
-                         "an all-junk class header used to mean 'no filter' and show the whole store;")
-        self.assertNotIn("newton meters", out2[0]["content"],
-                         "since 2026-10-15 it means 'an address that names no shelf' and shows nothing")
-        out3, _ = request_state(self.mem, msgs,
-                                {"X-Strata-Memory-Scope": "ops",
-                                 "X-Strata-Memory-Class": "junk shelf!, HW"},
-                                {"model": "m"})
-        self.assertIn("newton meters", out3[0]["content"], "a HALF-valid header still filters, as it did")
-        self.assertNotIn("Itasca", out3[0]["content"], "junk in the header never breaks the request")
+        self.assertEqual(out, msgs)
+        self.assertEqual(ctx["classes"], ["HW"])
+        out2, ctx2 = request_state(self.mem, msgs,
+                                   {"X-Strata-Memory-Scope": "ops", "X-Strata-Memory-Class": "junk shelf!"},
+                                   {"model": "m"})
+        self.assertEqual(out2, msgs)
+        self.assertEqual(ctx2["classes"], [])
+        out3, ctx3 = request_state(self.mem, msgs,
+                                   {"X-Strata-Memory-Scope": "ops",
+                                    "X-Strata-Memory-Class": "junk shelf!, HW"},
+                                   {"model": "m"})
+        self.assertEqual(out3, msgs)
+        self.assertEqual(ctx3["classes"], ["HW"], "a HALF-valid header still parses, junk dropped")
 
 
 class ShelfRouter(unittest.TestCase):
@@ -4351,10 +4296,11 @@ class Attach(Mint):
         self.assertIn("did not ride - ghost: no such cart.", p, "the notice trails the riders' block")
         self.assertNotIn("ghost: no such cart", p.split("\nuser\n", 1)[0], "still nothing per-request in the head")
 
-    def test_textless_user_carrier_is_the_last_user_turn(self):
-        # m3: the CARRIER of volatile tail bytes is the LAST user message, text or not - an
-        # Anthropic tool round puts its tool_result blocks under role=user, and the block
-        # belongs at the true tail, not on a stale question three turns back.
+    def test_textless_user_turn_rides_untouched(self):
+        # Owner law 2026-12-18: no injection anywhere - a tool round's textless
+        # user turn (Anthropic tool_result under role=user) rides byte-identical,
+        # and so does every other turn. (The tail-carrier law it replaced is
+        # gone with the tail block; carts still ride via stand_on, tested next.)
         from serve.memory import request_state
         self.svc.memory.remember("the zygost scale reads 41.2 after calibration", scope="zg")
         msgs = [{"role": "user", "content": "what does memory say about the zygost scale?"},
@@ -4363,15 +4309,9 @@ class Attach(Mint):
         out, ctx = request_state(self.svc.memory, msgs, {"X-Strata-Memory-Block": "tail",
                                                          "X-Strata-Memory-Scope": "zg"},
                                  {"model": "m"}, block_tail=True)
-        last = out[-1]["content"]
-        self.assertIsInstance(last, list, "the carrier is the tool_result turn")
-        self.assertTrue(any(isinstance(pt, dict) and "zygost scale reads" in (pt.get("text") or "")
-                            for pt in last),
-                        "m3: the recall rides the TRUE tail (the block is a text part on the carrier)")
-        first = out[0]["content"]
-        self.assertNotIn("zygost scale reads",
-                         first if isinstance(first, str) else json.dumps(first),
-                         "the stale question stays clean")
+        self.assertEqual(out, msgs)
+        self.assertIsNotNone(ctx)
+        self.assertEqual(ctx["hits"], [])
 
     def test_textless_continuation_carts_ride_via_stand_on(self):
         # m1 + m2 + m3 on the anchor leg: a tool continuation whose newest user turn has no
@@ -4443,29 +4383,23 @@ class Attach(Mint):
 
     # ---- TAIL RECALL (P10, 2026-10-26: the block leaves the head, the history caches) ------
 
-    def test_tail_recall_flag_moves_the_block_into_the_newest_turn(self):
+    def test_tail_recall_flag_is_inert_no_injection(self):
+        # Owner law 2026-12-18: injection is gone - head/tail config and the
+        # per-request header no longer move any bytes. Messages ride untouched
+        # in every mode; the block_tail attr remains as a parsed config inert.
         from serve.memory import request_state
         mem = self.svc.memory
         mem.remember("the zygost scale reads 41.2 after calibration", scope="zg")
         msgs = [{"role": "user", "content": "what does memory say about the zygost scale?"}]
         hdrs = {"X-Strata-Memory-Scope": "zg"}
         out_h, _ = request_state(mem, msgs, hdrs, {"model": "m"})
-        sys_h = next(m for m in out_h if m.get("role") == "system")["content"]
-        self.assertIn("zygost", sys_h, "head mode (the default) rides as always - byte-identical")
+        self.assertEqual(out_h, msgs)
         out_t, _ = request_state(mem, msgs, dict(hdrs, **{"X-Strata-Memory-Block": "tail"}),
                                  {"model": "m"}, block_tail=True)
-        sys_t = next((m.get("content", "") for m in out_t if m.get("role") == "system"), "")
-        self.assertNotIn("zygost", sys_t, "tail mode keeps volatile recall out of the shared head")
-        last_u = [m for m in out_t if m.get("role") == "user"][-1]["content"]
-        self.assertIn("zygost scale reads 41.2", last_u, "tail mode: recall rides the newest turn")
-        self.assertLess(last_u.index("what does memory"), last_u.index("zygost scale reads"),
-                        "the question keeps its slot; the recall follows it (P10's measured arm)")
-        out_b, _ = request_state(mem, msgs, dict(hdrs, **{"X-Strata-Memory-Block": "tail"}),
+        self.assertEqual(out_t, msgs)
+        out_b, _ = request_state(mem, msgs, dict(hdrs, **{"X-Strata-Memory-Block": "head"}),
                                  {"model": "m"})
-        self.assertNotIn("zygost",
-                         next((m.get("content", "") for m in out_b if m.get("role") == "system"),
-                              ""),
-                         "the header lever alone reaches tail mode (per-request A/B, no config)")
+        self.assertEqual(out_b, msgs)
         self.assertTrue(hasattr(mem, "block_tail") and mem.block_tail is False,
                         "the constructor default is head: every other box byte-identical")
 
@@ -5336,22 +5270,23 @@ class Audit2026_11_07(unittest.TestCase):
     def path(self, name="a"):
         return self.tmp.name + "-" + name
 
-    def test_inject_false_declines_the_block_and_keeps_the_tool(self):
-        """memory.inject was advertised, banner-printed, round-tripped by stats() - and read by
-        nothing, so a box configured "inject": false paid the block every turn."""
+    def test_inject_flag_inert_no_block_either_way(self):
+        """Owner law 2026-12-18: per-turn injection is removed from the chat
+        path entirely. memory.inject still round-trips in stats() (configs in
+        the wild carry it) but no config or header re-enables a block - the
+        model reaches memory through its own memory_search calls only."""
         m = MemoryService(self.path("inj"), inject=False)
         try:
             m.remember("The venue box runs on port 8009.", klass="POL")
-            msgs, ctx = request_state(m, [{"role": "user", "content": "what port does the venue run on?"}],
-                                      {}, {"model": "m"})
-            self.assertNotIn("<server_memory", msgs[0]["content"], "the block must not ride")
+            msgs_in = [{"role": "user", "content": "what port does the venue run on?"}]
+            msgs, ctx = request_state(m, msgs_in, {}, {"model": "m"})
+            self.assertEqual(msgs, msgs_in, "the block must not ride")
             self.assertEqual(ctx["hits"], [], "the turn still journals")
             self.assertFalse(m.stats()["inject"])
-            # the header still wins per request: "head" is the one arm that must inject
-            msgs2, ctx2 = request_state(m, [{"role": "user", "content": "what port does the venue run on?"}],
+            msgs2, ctx2 = request_state(m, msgs_in,
                                         {"X-Strata-Memory-Block": "head"}, {"model": "m"})
-            self.assertIn("<server_memory", msgs2[0]["content"], "the header overrides the config")
-            self.assertEqual(len(ctx2["hits"]), 1)
+            self.assertEqual(msgs2, msgs_in, "the old header lever is inert too")
+            self.assertEqual(ctx2["hits"], [])
         finally:
             m.close()
 

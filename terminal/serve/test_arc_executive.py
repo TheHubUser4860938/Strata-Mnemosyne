@@ -197,12 +197,15 @@ class StubArcDecision:
 
     def __init__(self, **kw):
         self.kw = kw
+        self.pre_calls = 0
+        self.rerank_calls = 0
         self.cfg = {"pre_turn_batch_enabled": True, "standalone_expansion_enabled": True,
                     "recall_rerank_enabled": True, "recall_min_relevant": 0.35,
                     "recall_candidate_k": 32, "effort_routing_enabled": True}
         self.cfg.update(kw.pop("cfg", {}) or {})
 
     def pre_turn(self, message, context="", **kw_):
+        self.pre_calls += 1
         base = {"needs_retrieval": 0.9, "pref_recall": 0.1, "retrieve": True,
                 "standalone": 0.1, "needs_code": 0.0, "track": "text",
                 "complexity": 0.2, "question_type": "lookup", "request_kind": "question",
@@ -212,6 +215,7 @@ class StubArcDecision:
         return base
 
     def rerank(self, query, candidates):
+        self.rerank_calls += 1
         rel = self.kw.get("rerank_relevant", 0.9)
         return [dict(c, relevant=rel) for c in candidates]
 
@@ -226,44 +230,25 @@ class TestMemoryArcWiring(unittest.TestCase):
     def mem_with(self, dec):
         return M.service_from_config(self.tmp, {"dir": self.tmp}, decision=dec)
 
-    def test_standalone_expansion_reaches_query(self):
-        m = self.mem_with(StubArcDecision())
+    def test_request_state_never_injects_or_asks_decision(self):
+        # Owner law 2026-12-18: NO per-turn injection, and the decision model
+        # is not consulted on the chat path at all. Messages ride byte-identical;
+        # memory reaches the model only via its own memory_search calls.
+        dec = StubArcDecision()
+        m = self.mem_with(dec)
         m.remember("Pillow the kestrel eats voles at six", scope="user")
-        msgs = [{"role": "user", "content": "my kestrel Pillow eats voles at six"},
+        msgs = [{"role": "system", "content": "You are helpful. Standing rules here."},
+                {"role": "user", "content": "my kestrel Pillow eats voles at six"},
                 {"role": "assistant", "content": "noted"},
                 {"role": "user", "content": "what about the second one?"}]
         out, ctx = M.request_state(m, msgs, {}, {})
+        self.assertEqual(out, msgs)
         self.assertIsNotNone(ctx)
-        self.assertIn("voles at six", str(ctx.get("query")))   # prior turn rode the query
-
-    def test_abstention_floor_suppresses_noisy_hits(self):
-        m = self.mem_with(StubArcDecision(rerank_relevant=0.05))
-        m.remember("Pillow the kestrel eats voles at six in the meadow", scope="user")
-        msgs = [{"role": "user", "content": "kestrel voles meadow"},
-                {"role": "user", "content": "kestrel voles meadow details"}]
-        out, ctx = M.request_state(m, msgs, {}, {})
-        text = str(out)
-        self.assertIn(D.ABSTAIN_MARKER, text)
+        self.assertEqual(ctx["query"], "what about the second one?")
         self.assertEqual(ctx["hits"], [])
-
-    def test_prefix_invariance_system_bytes_unchanged(self):
-        # Tail mode: the client system turn and all history bytes stay identical
-        # across turns; recall + concise hint ride the last user turn only.
-        m = self.mem_with(StubArcDecision(long_output=0.1))
-        m.remember("Pillow the kestrel eats voles at six in the meadow", scope="user")
-        msgs = [{"role": "system", "content": "You are helpful. Standing rules here."},
-                {"role": "user", "content": "kestrel voles meadow?"}]
-        out1, ctx1 = M.request_state(m, msgs, {}, {}, block_tail=True)
-        self.assertEqual(out1[0], msgs[0])
-        # a real client resends its OWN clean history (never the server-annotated
-        # turn), exactly as msgs + the new exchange:
-        msgs2 = msgs + [{"role": "assistant", "content": "in the meadow at six"},
-                        {"role": "user", "content": "and the kestrel voles meadow?"}]
-        out2, ctx2 = M.request_state(m, msgs2, {}, {}, block_tail=True)
-        self.assertEqual(out2[0], msgs[0])                    # head bytes stable turn-over-turn
-        self.assertEqual(out2[1], msgs2[1])                   # history bytes stable too
-        self.assertIn("concise", str(out2[-1]).lower())       # hint in late envelope only
-        self.assertEqual(ctx2.get("effort"), "low")
+        self.assertEqual(dec.pre_calls, 0)
+        self.assertEqual(dec.rerank_calls, 0)
+        self.assertNotIn(D.ABSTAIN_MARKER, str(out))
 
     def test_remember_case_gate_inside(self):
         class GateDec:

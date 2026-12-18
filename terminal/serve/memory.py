@@ -663,14 +663,6 @@ def _tool_done(t0: float, ok: bool, text: str, truncated: bool = False) -> dict:
             "ms": int((time.perf_counter() - t0) * 1000)}
 
 
-MEMORY_OFF_NOTICE = (
-    "[strata memory] The recall block is OFF for this request: the memory store is invisible to "
-    "you except through the memory_search tool, and it holds facts this conversation has never "
-    "seen. RULE: before answering \"I don't know\" about anything the user might have said - or "
-    "you might have been told - call memory_search at least once: ask with words (q), or call "
-    "catalog:true to read the map of shelves.")
-
-
 # REQUEST vocabulary: the words a QUESTION carries that a FACT rarely does. A preference row says
 # "Premiere Pro"; the question that should find it says "can you recommend some resources". STOP is
 # the grammar's small words; this is the speech-act's - verbs of asking and the adjectives of
@@ -6315,22 +6307,18 @@ class MemoryService:
 
 def request_state(mem: "MemoryService | None", messages: list[dict], headers, req: dict,
                   block_tail: bool = False, count_only: bool = False) -> tuple[list[dict], dict | None]:
-    """/v1/chat/completions' memory step: (messages, ctx). With memory off or muted
-    (`X-Strata-Memory: off`), the messages come back untouched and ctx is None -
-    the byte-identical upstream path. With nothing recalled, the messages still come back
-    untouched but ctx is built (unless the request has no user text): the exchange journals
-    anyway, which is how a fresh scope bootstraps. Otherwise a hidden system block is
-    prepended (pinned per
-    conversation), the conversation's newest user message may carry a fresh per-turn block of facts the
-    head does not have (see turn_block_for), and ctx carries what to journal when the answer completes.
-    The caller's project scope is `X-Strata-Memory-Scope`.
-    block_tail=True (P10, 2026-10-26; the owner's experiment lever, config
-    memory.block_position "tail") moves the recall block from the merged system head INTO
-    the newest user turn, AFTER the question and ahead of the turn block: the volatile bytes stop
-    parking in the stable prefix, and the engine re-evaluates only the new turn (measured:
-    head grows 597->1,340 eval tok by depth, tail holds ~350 flat, bench/p1/p10_033104).
-    Per-request A/B rides the header X-Strata-Memory-Block: head|tail, which overrides the
-    config for one request (absent: config value; "off" keeps its Browse-arm meaning untouched)."""
+    """/v1/chat/completions' memory step: (messages, ctx).
+
+    NO per-turn injection (owner law, 2026-12-18): messages return untouched;
+    memory reaches the model only through its own memory_search /
+    memory_remember tool calls, served from the ctx built here. With memory
+    off or muted (`X-Strata-Memory: off`), ctx is None - the byte-identical
+    upstream path, tool included. Otherwise ctx carries scope/classes/
+    semantic routing + the user's own words (write gates) + what to journal
+    when the answer completes; a request with no user text gets ctx None (a
+    tool continuation journals no answer nobody asked for). The caller's
+    project scope is `X-Strata-Memory-Scope`. block_tail/count_only are inert
+    compatibility params (see the body)."""
     if mem is None:
         return messages, None
     if muted(headers):
@@ -6352,301 +6340,30 @@ def request_state(mem: "MemoryService | None", messages: list[dict], headers, re
     # what the USER actually wrote in this conversation, for the memory_remember sensitive gate:
     # a quote must be a span of the user's own turns (everos-port 0.2, 2026-12-16).
     user_all = "\n\n".join(u for u in users if u.strip())
-    # The BROWSE SWITCH (2026-10-24, Browse Day pre-registration): X-Strata-Memory-Block: off
-    # declines the injected block for THIS request only - the picker is not consulted, no bytes join
-    # the prompt, no serve is credited (an honest zero, not an empty one) - while the turn still
-    # journals and the tool stays offered, because ctx is built. The mute header X-Strata-Memory: off
-    # cannot do this: it kills the tool with the block (mem_ctx is not None is the tool gate's first
-    # condition), which is why "browsed" needed its own word. Absent header: every byte as before.
-    # The config default for the same switch is memory.inject (audit 2026-11-07: it was advertised
-    # in docs/MEMORY_CORE.md, printed in the boot banner and round-tripped by stats(), and read by
-    # NOTHING - a box configured with "inject": false paid the block every turn). The header still
-    # wins per request; the config is the box-wide default, so it rides the same arm.
-    bhead = (headers.get("X-Strata-Memory-Block") or "").strip().lower()
-    if bhead in ("off", "mute", "0") or (bhead not in ("head", "tail") and not mem.inject):
-        if not last_user.strip():
-            return messages, None
-        # BROWSE NOTICE (pilot v1 2026-10-24; the prompt-side fix the signed contract pre-authorized
-        # - "the fix is prompt-side (tool description / header pressure), NOT a venue day spent
-        # finding that out"): with the block off, the model answered "idk" in half a second WITHOUT
-        # consulting the store on 16 of 20 questions - the description's "whenever the memory block
-        # in context is not enough" describes a block that is ABSENT, and an absent thing is never
-        # "not enough", so the door stood open and unmarked. The arm that hides the store now says
-        # so, once, in the slot the block would have ridden - and only when the tool is actually
-        # offered (the server's own gate: config tool:true or the Tool header), because a sign on a
-        # missing door is a lie. Served requests and muted requests never see these bytes.
-        # v3, the same night (owner chose lever A after pilot v2): permission became OBLIGATION.
-        # Forensics across both pilots - browsed rows scored 8 correct of 8, never-browsed 3 of 31,
-        # yet only 5 of 20 questions ever looked. The tool pays when consulted; the bottleneck is
-        # the trigger, so the notice now commands at least one call before any "I don't know" and
-        # tells the model the store holds what this conversation has never seen. The notice is the
-        # lever and its clauses ride together - pilot v3 tests the sentence, not its parts.
-        notice = ""
-        # The notice promises a tool, so it rides ONLY when the tool is actually offered: the
-        # config's `tool`, the X-Strata-Memory-Tool header, and the request's own tool_choice
-        # (audit 2026-11-07: with tool_choice "none" the model got neither block nor tool, and the
-        # v3 notice's "call memory_search before you say you don't know" was a sign on a missing door).
-        if (mem.tool or (headers.get("X-Strata-Memory-Tool") or "").strip().lower()
-                in ("1", "on", "true")) and str(req.get("tool_choice") or "").lower() != "none":
-            notice = MEMORY_OFF_NOTICE
-        return (prepend_head(messages, notice) if notice else messages), {
-            "scope": scope, "user": last_user, "user_all": user_all, "model": req.get("model"),
-            "query": last_user, "classes": classes, "hits": [],
-            # the request's embedder arm, so the TOOL the model calls searches the same arm the
-            # block rode (2026-11-22): an arm-C A/B muted the passive arm only, and a "lexical vs
-            # fused" panel result mixed arms inside one request.
-            "semantic": semantic}
-    # THE SIDECAR HOOK (P6.1's flag): the block is the one memory read EVERY chat turn makes, so it
-    # is the read that decides whether one arm or two carry the store. The Rust port is off the
-    # working line (2026-11-07: Python searches in 0.36-0.47 s against 35k rows, the sidecar took
-    # 1.4 s against 51k and cost its own embedder, matrix and ~15 GB), so `mem.rust` is unset and
-    # every call below falls through to the Python arms. The hook stays: it is one attribute and
-    # two calls, and the parity contract (byte-equal blocks) is what an arm must satisfy.
-    # PHASE 7 PRE-RECALL GATE: a trivial turn (greeting, thanks) pays no block
-    # and no embedder ask - the journal ctx is still built below via the
-    # nothing-recalled arm. Never in count_only mirrors, never on failure.
-    _dec = getattr(mem, "decision", None)
-    # arc-controller pre-turn batch (Phases 1.2/1.4/2.2): ONE decide() call asks
-    # needs_retrieval+pref_recall+standalone+needs_code+complexity+effort keys+
-    # route/tool/branch picks together. Flag off (default): the Phase-7 path
-    # below, byte-identical. Never in count_only mirrors (the token-count route
-    # must ask nothing - it mirrors the real route's bytes, not its model calls).
-    _pre, _query_override, _route_pick, _arc_ctx = None, None, None, {}
-    _dcfg = getattr(_dec, "cfg", None) if _dec is not None else None
-    _dcfg = _dcfg if isinstance(_dcfg, dict) else {}
-    if _dec is not None and not count_only and _dcfg.get("pre_turn_batch_enabled") \
-            and hasattr(_dec, "pre_turn"):
-        try:
-            _nz = [u for u in users if u.strip()]
-            _prev_turns = _nz[:-1]
-            _prev_ctx = "\n".join(_prev_turns)[-600:] if _prev_turns else ""
-            _shelves = None
-            if _dcfg.get("shelf_route_decision_enabled"):
-                try:
-                    _shelves = mem.shelf_names(scope)
-                except Exception:  # noqa: BLE001
-                    _shelves = None
-            _tool_names = None
-            if _dcfg.get("dynamic_tool_loading_enabled"):
-                _tool_names = []
-                for _t in (req.get("tools") or []):
-                    if isinstance(_t, dict):
-                        _fn = _t.get("function") if isinstance(_t.get("function"), dict) else _t
-                        if _fn.get("name"):
-                            _tool_names.append(str(_fn["name"]))
-            _pre = _dec.pre_turn(last_user[:800], _prev_ctx, shelves=_shelves,
-                                 tools=_tool_names)
-        except Exception:  # noqa: BLE001 - the batch must never fail a turn
-            _pre = None
-        if _pre is not None:
-            _track = _pre.get("track") or "text"
-            if _dcfg.get("standalone_expansion_enabled"):
-                _query_override = resolve_query(last_user, _prev_turns, _pre.get("standalone"))
-            # Additive boost only: the pick rides _router_search's DEMOTE arm.
-            # On the FILTER arm (route_demote 0) a pick would hard-exclude, so
-            # there the route read is recorded in ctx but search stays global
-            # (spec 1.4: "additive boost, not a blind hard exclusion").
-            if _pre.get("route") and 0.0 < float(getattr(mem, "route_demote", 0.0) or 0.0) < 1.0:
-                _route_pick = [_pre["route"]]
-            _arc_ctx = {"arc_pre_turn": {k: _pre.get(k) for k in
-                                         ("needs_retrieval", "pref_recall", "standalone",
-                                          "track", "complexity", "question_type",
-                                          "request_kind", "task_type", "effort", "route",
-                                          "branch", "tool_groups", "tools")}}
-            if _dcfg.get("effort_routing_enabled"):
-                _arc_ctx["effort"] = _pre.get("effort")
-            if _dcfg.get("satisfaction_loop_enabled") and hasattr(_dec, "satisfaction"):
-                try:
-                    _recent = "\n".join(text_of(m.get("content")) for m in messages
-                                        if isinstance(m, dict))[-1400:]
-                    _sat = _dec.satisfaction(_recent)
-                except Exception:  # noqa: BLE001
-                    _sat = None
-                if _sat:
-                    _arc_ctx["satisfaction"] = _sat
-                    if _sat.get("recovery") and _arc_ctx.get("effort"):
-                        _arc_ctx["effort"] = {"low": "high", "high": "max"}.get(
-                            _arc_ctx["effort"], _arc_ctx["effort"])
-            if _pre.get("retrieve") is False:
-                if not last_user.strip():
-                    return messages, None
-                return messages, {"scope": scope, "user": last_user, "user_all": user_all,
-                                  "model": req.get("model"), "query": last_user,
-                                  "classes": classes, "hits": [], "semantic": semantic,
-                                  "pre_recall_gate": _pre.get("needs_retrieval"), **_arc_ctx}
-    if _pre is None:
-        if _dec is not None and not count_only:
-            try:
-                # LEAN STATE (the gate was dead): users[-3:] duplicated last_user into the
-                # context and carried ~3,035 chars against the decider's 512-token foreground
-                # cap, so every ask refused and the gate never fired. The message is the last
-                # user turn capped at 800 chars; the context is at most ~400 chars of PRIOR
-                # user turns (last_user excluded) - together well under the cap.
-                _nz = [u for u in users if u.strip()]
-                _prev_ctx = "\n".join(_nz[:-1])[-400:] if len(_nz) > 1 else ""
-                _p = _dec.needs_retrieval(last_user[:800], _prev_ctx)
-            except Exception:  # noqa: BLE001 - the gate must never fail a turn
-                _p = None
-            if _p is not None and _p < float(getattr(_dec, "pre_recall_threshold", 0.3)):
-                if not last_user.strip():
-                    return messages, None
-                return messages, {"scope": scope, "user": last_user, "user_all": user_all,
-                                  "model": req.get("model"), "query": last_user,
-                                  "classes": classes, "hits": [], "semantic": semantic,
-                                  "pre_recall_gate": _p}
-        # track_for (needs_code) fed ONLY the rust sidecar's wire track - with no
-        # sidecar attached it was a decision call per turn for nothing. Owner law
-        # 2026-12-18: no decision call in the retrieval path unless the batch
-        # (above) asked for it or the sidecar actually consumes the track.
-        _track = "text"
-        if _dec is not None and not count_only and hasattr(_dec, "track_for") \
-                and getattr(mem, "rust", None) is not None:
-            try:
-                _track = _dec.track_for(last_user[:800])
-            except Exception:  # noqa: BLE001
-                _track = "text"
-    rust = getattr(mem, "rust", None)
-    wire = {"messages": messages, "scope": scope, "semantic": semantic, "track": _track,
-            "class": ",".join(classes) if classes else None}
-    block, hits, query = None, [], ""
-    if rust is not None:
-        got = rust.call("POST", "/block", wire)
-        if got is not None and got.get("block"):
-            block, hits, query = got["block"], (got.get("hits") or []), (got.get("query") or "")
-    if block is None:
-        block, hits, query = mem.block_for(messages, scope, classes, semantic=semantic,
-                                           query_override=_query_override, route_pick=_route_pick,
-                                           pre=_pre)
-    _abstained = block == ABSTAIN_MARKER
-    if _abstained:
-        block = None   # the marker rides the last user turn below, never the head
-    if block is None:
-        # journal even when nothing was recalled: a quiet turn today is tomorrow's curation source,
-        # and a scope with no facts yet could never bootstrap otherwise. No bytes join the prompt -
-        # only ctx is built, and only when there is a user turn worth curating (a tool-continuation
-        # request with no user text journals an answer nobody asked for: skip it).
-        if not last_user.strip():
-            return messages, None
-        if _abstained:
-            # Phase 1.3 marker on the LAST user turn (late envelope): the model
-            # learns the store was searched and answered nothing, without one
-            # volatile byte entering the head/system prefix.
-            _out = list(messages)
-            _i = next((j for j in range(len(_out) - 1, -1, -1)
-                       if isinstance(_out[j], dict) and _out[j].get("role") == "user"), None)
-            if _i is not None:
-                _c = _out[_i].get("content")
-                if isinstance(_c, list):
-                    _out[_i] = dict(_out[_i], content=list(_c) + [{"type": "text", "text": ABSTAIN_MARKER}])
-                else:
-                    _out[_i] = dict(_out[_i], content=(f"{_c}\n\n{ABSTAIN_MARKER}" if _c else ABSTAIN_MARKER))
-                return _out, {"scope": scope, "user": last_user, "user_all": user_all,
-                              "model": req.get("model"), "query": query,
-                              "classes": classes, "hits": [], "semantic": semantic, **_arc_ctx}
-        return messages, {"scope": scope, "user": last_user, "user_all": user_all,
-                          "model": req.get("model"), "query": query,
-                          "classes": classes, "hits": [], "semantic": semantic, **_arc_ctx}
-    tblock, thits = None, None
-    if rust is not None:
-        got = rust.call("POST", "/block", dict(wire, turn=True,
-                                               exclude_ids=[h["id"] for h in hits]))
-        # `block is None` is the sidecar's word for "I did not answer the TAIL" - a hits:[] answer
-        # with no block used to mean the Python tail never ran, on every request, silently.
-        if got is not None and got.get("block") is not None:
-            tblock, thits = got.get("block"), (got.get("hits") or [])
-    if tblock is None and thits is None:
-        tblock, thits = mem.turn_block_for(messages, scope, [h["id"] for h in hits], classes,
-                                           semantic=semantic, query_override=_query_override,
-                                           route_pick=_route_pick, pre=_pre)
-    ctx = {"scope": scope, "user": last_user, "user_all": user_all, "model": req.get("model"),
-           "query": query,
-           "classes": classes, "hits": [h["id"] for h in hits] + [h["id"] for h in thits],
-           "semantic": semantic, **_arc_ctx}
-    # The Qwen chat template allows ONE system message, at index 0 ("System message must be at the
-    # beginning"), and openai_to_messages has already folded "developer" into system and turned late
-    # systems into user - so the block cannot ride as a second system turn. When the client sent its
-    # own leading system (OpenCode, Claude Code, ...), merge ours in front of ITS text instead of
-    # prepending: the merged head keeps the block's stable bytes at the very front of the prompt,
-    # the template sees exactly one system, and the client's instruction is untouched in substance.
-    # TAIL MODE (P10, 2026-10-26): the volatile bytes skip the merged system head entirely and
-    # ride the newest user turn instead - the engine reuses the parked prefix up to the last turn
-    # and re-reads only what is new (measured: head grows, tail flat). A newest-user-less request
-    # (system-only) falls back to the head merge: the block always rides or the arm is a lie.
-    _hb = (headers.get("X-Strata-Memory-Block") or "").strip().lower()
-    tail = _hb == "tail" if _hb in ("head", "tail") else bool(block_tail)
-    # The CARRIER for volatile tail bytes is the LAST user message, text or not (audit m3,
-    # 2026-10-27): in the Anthropic dialect a tool round's newest message is a tool_result
-    # block under role=user - the bytes belong at the true tail, not on a stale question
-    # three turns back. The QUERY still needs text (last_user above); a history with no user
-    # message at all falls back to the head merge, where the block always rode.
-    i_last = next((j for j in range(len(messages) - 1, -1, -1)
-                   if isinstance(messages[j], dict) and messages[j].get("role") == "user"), None)
-    if tail and i_last is not None:
-        out = list(messages)
-    else:
-        tail = False
-        head = messages[0] if messages and isinstance(messages[0], dict) else None
-        if head is not None and head.get("role") in ("system", "developer"):
-            c = head.get("content")
-            if isinstance(c, list):
-                merged = dict(head, content=[{"type": "text", "text": block}] + list(c))
-            elif isinstance(c, str) and c.strip():
-                merged = dict(head, content=f"{block}\n\n{c}")
-            else:
-                merged = dict(head, content=block)
-            out = [merged] + list(messages[1:])
-        else:
-            out = [{"role": "system", "content": block}] + list(messages)
-    # The per-turn block rides the tail, NOT the head: merged into the newest user message, whose bytes
-    # are new to the prompt this turn anyway, so the conversation's reused prefix keeps every checkpoint
-    # byte it had. The template's one-system rule is untouched - this rides inside a user turn.
-    # Tail mode puts its volatile bytes AFTER the question (P10's measured arm; the question
-    # keeps its slot closest to generation only for the recall that follows it), head mode keeps
-    # the historic prepend. i_last was located in the ORIGINAL list; the head merge only ever
-    # touches index 0, so the position survives either path.
-    def _tail_append(idx, txt):
-        c = out[idx].get("content")
-        if isinstance(c, list):
-            out[idx] = dict(out[idx], content=list(c) + [{"type": "text", "text": txt}])
-        else:
-            out[idx] = dict(out[idx], content=(f"{c}\n\n{txt}" if c else txt))
-    if tail:
-        _tail_append(i_last, block)
-    if tblock is not None:
-        if tail:                                   # the turn block rides the CARRIER too
-            _tail_append(i_last, tblock)           # (audit m3): the true tail, text or not
-        else:
-            i = next((j for j in range(len(out) - 1, -1, -1)
-                      if isinstance(out[j], dict) and out[j].get("role") == "user"
-                      and text_of(out[j].get("content")).strip()), None)
-            if i is not None:
-                c = out[i].get("content")
-                if isinstance(c, list):
-                    out[i] = dict(out[i], content=[{"type": "text", "text": tblock}] + list(c))
-                else:
-                    out[i] = dict(out[i], content=f"{tblock}\n\n{c}")
-    # arc-controller Phase 2.2 verbosity: a short-output turn (long_output < 0.4,
-    # not code) gets one conciseness line in the LATE envelope (last user turn,
-    # after the question - never the system head, prefix bytes untouched) and a
-    # max_tokens cap when the client set none. Flag-gated; default off.
-    if _pre is not None and _dcfg.get("effort_routing_enabled") \
-            and (_pre.get("long_output") or 1.0) < 0.4 and _track != "code" \
-            and str(_pre.get("task_type") or "").lower() != "code":
-        _hint = "[Be concise: answer directly in a few sentences unless asked for more.]"
-        if tail and i_last is not None:
-            _tail_append(i_last, _hint)
-        else:
-            i = next((j for j in range(len(out) - 1, -1, -1)
-                      if isinstance(out[j], dict) and out[j].get("role") == "user"
-                      and text_of(out[j].get("content")).strip()), None)
-            if i is not None:
-                _tail_append(i, _hint)
-        if not req.get("max_tokens") and not req.get("max_completion_tokens"):
-            try:
-                req["max_tokens"] = int(_dcfg.get("concise_max_tokens") or 1024)
-            except (TypeError, ValueError):
-                pass
-    return out, ctx
+    # OWNER LAW (2026-12-18): NO per-turn injection. The messages ride through
+    # byte-identical on every request; memory reaches the model only when the
+    # MODEL calls memory_search/memory_remember itself (the tool path is served
+    # in server.py's tool loop from this ctx). The standing instructions that
+    # tell it to do so ride the soul cartridge prefix, loaded once per session
+    # - not anything this function adds per turn. What stays here is only what
+    # the tool path and the journal need: scope/classes/semantic routing, the
+    # user's own words for the write gates, and the journal ctx. The decision
+    # model is NOT consulted on this path (idle/write-time only, like the
+    # embedder); block_for/turn_block_for remain as offline bench instruments
+    # (tools/m4_*, eval scripts) and are no longer called from the chat path.
+    # block_tail/count_only params stay for caller compatibility and are inert:
+    # with no injection there is nothing to tail-place, and the token-count
+    # mirror counts the same untouched messages the route sends.
+    if not last_user.strip():
+        return messages, None
+    return messages, {"scope": scope, "user": last_user, "user_all": user_all,
+                      "model": req.get("model"), "query": last_user,
+                      "classes": classes, "hits": [],
+                      # the request's embedder arm, so the TOOL the model calls
+                      # searches the arm this request asked for (2026-11-22 law,
+                      # unchanged): an arm-C A/B muted the passive arm only, and
+                      # a "lexical vs fused" panel result mixed arms in one request.
+                      "semantic": semantic}
 
 
 def journal_chunks(chunks, mem: "MemoryService", ctx: dict):

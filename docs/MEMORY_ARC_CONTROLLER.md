@@ -39,7 +39,12 @@ multi-model `model_tier` routing and no two-model escalation.
    with no model call (temporal order/timestamps, session diversity) and
    idle hygiene ship on. The Phase 2/3 executive features are opt-in. The
    decision model is CPU-only ONNX (`CPUExecutionProvider`) — never GPU, so
-   VRAM stays with the engine's hot experts.
+   VRAM stays with the engine's hot experts. **Per-turn injection is removed**
+   (owner law 2026-12-18): `request_state` returns messages byte-identical and
+   builds only the tool/journal ctx; `block_for`/`turn_block_for` remain as
+   offline bench instruments (tools/m4_*, eval scripts) and are no longer
+   called from the chat path. `memory.inject`/`block_position` config keys
+   remain parseable but inert.
 
 ## Phases
 
@@ -55,9 +60,9 @@ multi-model `model_tier` routing and no two-model escalation.
   `recall_min_relevant`, `recall_candidate_k`, `recall_rerank_top_n`):
   wider hybrid pool, parent-episode text when the hit carries it
   (`parent_text`/`episode_text` provenance), windowed max-pool, relative
-  order; pool max below the floor suppresses hits and injects
-  `[Memory search: no relevant stored entries found]` (never pinned in the
-  head block).
+  order; pool max below the floor suppresses hits and (in the offline block
+  path) returns `[Memory search: no relevant stored entries found]` (never
+  pinned in the head block).
 - **1.4 Shaping**: preference-safe retrieval (`pref_recall` custom noul +
   `needs_retrieval >= pre_recall_threshold`, measured 0.3); per-session
   diversity (`session_diversity_cap`, demote-not-drop); temporal order +
