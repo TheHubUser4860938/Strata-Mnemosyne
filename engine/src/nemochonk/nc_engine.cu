@@ -140,6 +140,12 @@ inline bool nc_sm89_hugepage_enabled()
     const char* e = std::getenv("STRATA_SM89_HUGEPAGE");
     return !(e && e[0] == '0');
 }
+inline bool nc_sm89_l2_enabled()
+{
+    if (!nc_sm89_fast_enabled()) return false;
+    const char* e = std::getenv("STRATA_SM89_L2");
+    return !(e && e[0] == '0');
+}
 struct NcHostArenaDeleter {
     bool pinned = false;
     void operator()(uint8_t* p) const
@@ -388,6 +394,11 @@ struct GpuCtx {
     __nv_bfloat16* d_ffn_out = nullptr;
     __nv_bfloat16* d_shared_out = nullptr;
     __nv_bfloat16* d_routed_out = nullptr;
+    // Phase 3.2: contiguous GDP SSM-state arena (one L2 persisting window).
+    uint8_t* d_gdp_arena = nullptr;
+    size_t gdp_arena_bytes = 0;
+    size_t gdp_arena_off = 0;
+    size_t gdp_arena_stride = 0;
 
     __nv_bfloat16* d_gdp_fused = nullptr;
     __nv_bfloat16* d_gdp_q = nullptr;
@@ -900,6 +911,81 @@ struct NcEngine::Impl {
         return true;
     }
 
+    // Phase 3.2: carve GDP SSM slices from one contiguous per-GPU arena so a
+    // single cudaAccessPolicyWindow can persist them in L2 (apply_l2_...).
+    // Falls back to individual allocations when disabled or arena exhausted.
+    bool carve_gdp_ssm(GpuCtx& g, int gpu_idx, GdpState& gs, const NcConfig& cfg,
+                       bool hist, std::string& err)
+    {
+        const size_t elems = (size_t)cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_qk_head_dim;
+        if (nc_sm89_l2_enabled()) {
+            const size_t stride =
+                ((elems * (hist ? 7 : 1) * sizeof(float) + 255) & ~size_t(255));
+            if (!g.d_gdp_arena) {
+                int cnt = (gpu_idx >= 0 && gpu_idx < (int)gdp_states_per_gpu.size())
+                              ? gdp_states_per_gpu[(size_t)gpu_idx] : 0;
+                if (cnt <= 0) cnt = cfg.num_gdp_layers;
+                g.gdp_arena_bytes = (size_t)cnt * stride;
+                g.d_gdp_arena = g.dev_alloc<uint8_t>(g.gdp_arena_bytes, err);
+                if (!g.d_gdp_arena) return false;
+                g.gdp_arena_stride = stride;
+                g.gdp_arena_off = 0;
+            }
+            if (g.gdp_arena_off + stride <= g.gdp_arena_bytes) {
+                float* base = reinterpret_cast<float*>(g.d_gdp_arena + g.gdp_arena_off);
+                gs.ssm = base;
+                if (hist) gs.ssm_hist = base + elems;
+                g.gdp_arena_off += stride;
+                return true;
+            }
+        }
+        if (!(gs.ssm = g.dev_alloc<float>(elems, err))) return false;
+        if (hist && !(gs.ssm_hist = g.dev_alloc<float>(6 * elems, err))) return false;
+        return true;
+    }
+
+    // Phase 3.2: half the persisting-L2 budget (capped 36 MiB) as set-aside,
+    // one access-policy window over the GDP arena on each compute stream.
+    void apply_l2_persisting_window()
+    {
+#if !defined(STRATA_USE_HIP)
+        if (!nc_sm89_l2_enabled()) return;
+        for (auto& g : gpus) {
+            if (!g.d_gdp_arena || g.gdp_arena_bytes == 0 || !g.stream) continue;
+            if (cudaSetDevice(g.dev_id) != cudaSuccess) { (void)cudaGetLastError(); continue; }
+            cudaDeviceProp prop{};
+            if (cudaGetDeviceProperties(&prop, g.dev_id) != cudaSuccess) {
+                (void)cudaGetLastError();
+                continue;
+            }
+            if (!(prop.major == 8 && prop.minor == 9) || prop.persistingL2CacheMaxSize == 0)
+                continue;
+            size_t set_aside = prop.persistingL2CacheMaxSize / 2;
+            if (set_aside > (36ull << 20)) set_aside = 36ull << 20;
+            if (cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, set_aside) != cudaSuccess) {
+                (void)cudaGetLastError();
+                continue;
+            }
+            cudaStreamAttrValue attr{};
+            attr.accessPolicyWindow.base_ptr = g.d_gdp_arena;
+            attr.accessPolicyWindow.num_bytes =
+                std::min<size_t>(g.gdp_arena_bytes, prop.accessPolicyMaxWindowSize);
+            attr.accessPolicyWindow.hitRatio = 1.0f;
+            attr.accessPolicyWindow.hitProp = cudaAccessPropertyPersisting;
+            attr.accessPolicyWindow.missProp = cudaAccessPropertyStreaming;
+            if (cudaStreamSetAttribute(g.stream, cudaStreamAttributeAccessPolicyWindow,
+                                       &attr) == cudaSuccess) {
+                std::fprintf(stderr,
+                             "[nc] L2 persisting window GPU %d: %.1f MiB arena (set-aside %.1f MiB)\n",
+                             g.dev_id, g.gdp_arena_bytes / (1024.0 * 1024.0),
+                             set_aside / (1024.0 * 1024.0));
+            } else {
+                (void)cudaGetLastError();
+            }
+        }
+#endif
+    }
+
     bool alloc_dsa_cache(GpuCtx& g, DsaCache& dc, const NcConfig& cfg, const NcEngineOpts& opts, std::string& err) {
         dc.kv_type = opts.kv_type;
         const size_t kv_row_b = nc_kv_row_bytes(cfg.head_dim, dc.kv_type);
@@ -1074,6 +1160,7 @@ struct NcEngine::Impl {
     // Phase 3.1a: background arena pinning thread (see start_background_pinning).
     std::thread pin_thread;
     std::atomic<bool> pin_stop{false};
+    std::vector<int> gdp_states_per_gpu; // Phase 3.2 arena sizing
 
     // Registers host arenas on a background thread after load: synchronous
     // cudaHostRegister over ~45 GiB costs ~55 s of startup (measured), while
@@ -3738,6 +3825,10 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
 
     impl_->blocks.resize((size_t)n_blocks);
     impl_->gdp_states.resize((size_t)cfg_.num_gdp_layers);
+    impl_->gdp_states_per_gpu.assign((size_t)n_gpus, 0);
+    for (int b = 0; b < n_blocks; ++b)
+        if (cfg_.blocks[(size_t)b].mixer == MixerKind::GDP)
+            impl_->gdp_states_per_gpu[(size_t)gpu_of_block(b)]++;
     impl_->dsa_caches.resize((size_t)cfg_.num_dsa_layers);
     size_t total_ram_bytes = 0;
     size_t total_pinned_ram_bytes = 0; // Phase 3.1a
@@ -3764,12 +3855,12 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                 if (!(gs.q_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_q_dim() * 3, err))) return false;
                 if (!(gs.k_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_k_dim() * 3, err))) return false;
                 if (!(gs.v_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_v_dim() * 3, err))) return false;
-                if (!(gs.ssm    = g.dev_alloc<float>((size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim, err))) return false;
+                if (!impl_->carve_gdp_ssm(g, bw.gpu_slot, gs, cfg_, (opts.load_mtp && cfg_.has_mtp) || opts.lookup_min_match > 0, err)) return false;
                 if ((opts.load_mtp && cfg_.has_mtp) || opts.lookup_min_match > 0) {
                     if (!(gs.q_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_q_dim() * 3, err))) return false;
                     if (!(gs.k_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_k_dim() * 3, err))) return false;
                     if (!(gs.v_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_v_dim() * 3, err))) return false;
-                    if (!(gs.ssm_hist    = g.dev_alloc<float>((size_t)6 * cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim, err))) return false;
+                    // ssm_hist carved from the GDP arena by carve_gdp_ssm above.
                 }
             } else {
                 if (!impl_->gguf_load_dsa(g, bpref, cfg_, bw.dsa, err)) return false;
@@ -3827,12 +3918,12 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                 if (!(gs.q_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_q_dim() * 3, err))) return false;
                 if (!(gs.k_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_k_dim() * 3, err))) return false;
                 if (!(gs.v_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_v_dim() * 3, err))) return false;
-                if (!(gs.ssm    = g.dev_alloc<float>((size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim, err))) return false;
+                if (!impl_->carve_gdp_ssm(g, bw.gpu_slot, gs, cfg_, opts.load_mtp || opts.lookup_min_match > 0, err)) return false;
                 if (opts.load_mtp || opts.lookup_min_match > 0) {
                     if (!(gs.q_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_q_dim() * 3, err))) return false;
                     if (!(gs.k_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_k_dim() * 3, err))) return false;
                     if (!(gs.v_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_v_dim() * 3, err))) return false;
-                    if (!(gs.ssm_hist    = g.dev_alloc<float>((size_t)6 * cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim, err))) return false;
+                    // ssm_hist carved from the GDP arena by carve_gdp_ssm above.
                 }
             } else {
                 if (!impl_->load_dsa(g, mpref + ".attention", cfg_, bw.dsa, err)) return false;
@@ -4319,6 +4410,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     }
     reset_state();
 
+    impl_->apply_l2_persisting_window();
     impl_->start_background_pinning();
 
     double load_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

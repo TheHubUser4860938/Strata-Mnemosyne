@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <float.h>
 
 namespace strata::nemochonk {
@@ -812,6 +813,15 @@ __device__ __forceinline__ uint4 nc_ld_cs_u4(const uint4* src) {
 #else
     return __ldg(src);
 #endif
+}
+
+// Phase 3.2: uint2 sibling of nc_ld_cs_u4 for TC-grouped staging loads.
+template <bool STREAM>
+__device__ __forceinline__ uint2 nc_ld_w_u2(const uint2* src) {
+#if !defined(STRATA_USE_HIP) && defined(__CUDA_ARCH__)
+    if constexpr (STREAM) return __ldcs(src);
+#endif
+    return *src;
 }
 
 template <typename OutT>
@@ -3360,6 +3370,7 @@ void nc_mxfp4_experts_gpu_batched(
 }
 
 // Grouped Prefill W1: decodes each 8-weight word ONCE into 8 regs, multiplies across cnt<=8 tokens (low regs, 0 spills, 0B smem!)
+template <bool STREAM>
 __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_act_grouped(
     const __nv_bfloat16* __restrict__ latent_in,
     const GpuExpertGroup* __restrict__ groups,
@@ -3384,7 +3395,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_act_grouped(
 
     float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     for (int blk = sub_lane; blk < n_blocks; blk += 8) {
-        uint4 wv = __ldg(wp + blk);
+        uint4 wv = STREAM ? nc_ld_cs_u4(wp + blk) : __ldg(wp + blk); // Phase 3.2
         float sc_half = 0.5f * d_e8m0_to_f32(__ldg(sp + blk));
         const uint32_t wwords[4] = {wv.x, wv.y, wv.z, wv.w};
         #pragma unroll
@@ -3450,6 +3461,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_act_grouped(
     }
 }
 
+template <bool STREAM>
 __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_accum_grouped(
     const __nv_bfloat16* __restrict__ inter_in,
     const GpuExpertGroup* __restrict__ groups,
@@ -3471,7 +3483,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_accum_grouped(
 
     float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     for (int blk = lane; blk < n_blocks; blk += 32) {
-        uint4 wv = __ldg(wp + blk);
+        uint4 wv = STREAM ? nc_ld_cs_u4(wp + blk) : __ldg(wp + blk); // Phase 3.2
         float sc_half = 0.5f * d_e8m0_to_f32(__ldg(sp + blk));
         const uint32_t wwords[4] = {wv.x, wv.y, wv.z, wv.w};
         #pragma unroll
@@ -3535,6 +3547,19 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_accum_grouped(
     }
 }
 
+// Phase 3.2: streaming (.cs) expert-weight loads in grouped kernels.
+// STRATA_SM89_LDCS=0 forces plain loads; default follows STRATA_SM89_FAST.
+inline bool nc_mxfp4_ldcs_enabled()
+{
+    static const bool v = []() {
+        const char* e = std::getenv("STRATA_SM89_LDCS");
+        if (e) return e[0] != '0';
+        const char* f = std::getenv("STRATA_SM89_FAST");
+        return !(f && f[0] == '0');
+    }();
+    return v;
+}
+
 void nc_mxfp4_w1_act_grouped(
     const __nv_bfloat16* latent_in,
     const GpuExpertGroup* d_groups, int n_groups,
@@ -3543,9 +3568,14 @@ void nc_mxfp4_w1_act_grouped(
     int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream) {
     if (n_groups <= 0 || inter_dim <= 0) return;
     dim3 g1((inter_dim + 15) / 16, n_groups);
-    k_mxfp4_w1_act_grouped<<<g1, 128, 0, stream>>>(
-        latent_in, d_groups, d_group_tok_ids, inter_out,
-        inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
+    if (nc_mxfp4_ldcs_enabled())
+        k_mxfp4_w1_act_grouped<true><<<g1, 128, 0, stream>>>(
+            latent_in, d_groups, d_group_tok_ids, inter_out,
+            inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
+    else
+        k_mxfp4_w1_act_grouped<false><<<g1, 128, 0, stream>>>(
+            latent_in, d_groups, d_group_tok_ids, inter_out,
+            inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
 }
 
 #if !defined(STRATA_USE_HIP) && defined(__CUDA_ARCH_FEAT_SM120_ALL)
@@ -3599,6 +3629,7 @@ __device__ __forceinline__ uint8_t nc_e2m1_to_e4m3_u8(uint32_t nib) {
 #endif
 
 // Tensor Core Grouped Prefill W1+ReLU^2 (sm_120a native mxf8f6f4 block-scaled MMA, sm_80..sm_90 WMMA BF16)
+template <bool STREAM>
 __global__ void __launch_bounds__(64, 8) k_mxfp4_w1_tc_grouped(
     const __nv_bfloat16* __restrict__ latent_in,
     const GpuExpertGroup* __restrict__ groups,
@@ -3670,7 +3701,7 @@ __global__ void __launch_bounds__(64, 8) k_mxfp4_w1_tc_grouped(
                 if (gr < inter_dim) {
                     if (half == 0) s_W_sc[rr] = __ldg(grp.w1_scale + (int64_t)gr * n_blocks + blk);
                     const uint8_t* wp = grp.w1_packed + (int64_t)gr * (latent_dim >> 1) + blk * 16 + half * 8;
-                    const uint2 w2 = *reinterpret_cast<const uint2*>(wp);
+                    const uint2 w2 = nc_ld_w_u2<STREAM>(reinterpret_cast<const uint2*>(wp)); // Phase 3.2
                     const uint32_t ww[2] = {w2.x, w2.y};
                     #pragma unroll
                     for (int u = 0; u < 2; ++u) {
@@ -3763,7 +3794,7 @@ __global__ void __launch_bounds__(64, 8) k_mxfp4_w1_tc_grouped(
                 if (gr < inter_dim) {
                     const uint8_t* wp = grp.w1_packed + (int64_t)gr * (latent_dim >> 1) + blk * 16 + half * 8;
                     const float sc_half = 0.5f * d_e8m0_to_f32(__ldg(grp.w1_scale + (int64_t)gr * n_blocks + blk));
-                    const uint2 w2 = *reinterpret_cast<const uint2*>(wp);
+                    const uint2 w2 = nc_ld_w_u2<STREAM>(reinterpret_cast<const uint2*>(wp)); // Phase 3.2
                     const uint32_t ww[2] = {w2.x, w2.y};
                     #pragma unroll
                     for (int u = 0; u < 2; ++u) {
@@ -3810,6 +3841,7 @@ __global__ void __launch_bounds__(64, 8) k_mxfp4_w1_tc_grouped(
 #endif
 }
 
+template <bool STREAM>
 __global__ void __launch_bounds__(64, 8) k_mxfp4_w2_tc_grouped(
     const __nv_bfloat16* __restrict__ inter_in,
     const GpuExpertGroup* __restrict__ groups,
@@ -3886,7 +3918,7 @@ __global__ void __launch_bounds__(64, 8) k_mxfp4_w2_tc_grouped(
                 if (gr < latent_dim) {
                     if (half == 0) s_W_sc[rr] = __ldg(grp.w2_scale + (int64_t)gr * n_blocks + blk);
                     const uint8_t* wp = grp.w2_packed + (int64_t)gr * (inter_dim >> 1) + blk * 16 + half * 8;
-                    const uint2 w2 = *reinterpret_cast<const uint2*>(wp);
+                    const uint2 w2 = nc_ld_w_u2<STREAM>(reinterpret_cast<const uint2*>(wp)); // Phase 3.2
                     const uint32_t ww[2] = {w2.x, w2.y};
                     #pragma unroll
                     for (int u = 0; u < 2; ++u) {
@@ -3981,7 +4013,7 @@ __global__ void __launch_bounds__(64, 8) k_mxfp4_w2_tc_grouped(
                 if (gr < latent_dim) {
                     const uint8_t* wp = grp.w2_packed + (int64_t)gr * (inter_dim >> 1) + blk * 16 + half * 8;
                     const float sc_half = 0.5f * d_e8m0_to_f32(__ldg(grp.w2_scale + (int64_t)gr * n_blocks + blk));
-                    const uint2 w2 = *reinterpret_cast<const uint2*>(wp);
+                    const uint2 w2 = nc_ld_w_u2<STREAM>(reinterpret_cast<const uint2*>(wp)); // Phase 3.2
                     const uint32_t ww[2] = {w2.x, w2.y};
                     #pragma unroll
                     for (int u = 0; u < 2; ++u) {
@@ -4035,27 +4067,44 @@ void nc_mxfp4_experts_gpu_grouped(
     int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream,
     bool use_tc) {
     if (n_groups <= 0) return;
+    const bool ldcs = nc_mxfp4_ldcs_enabled(); // Phase 3.2
     if (use_tc && (latent_dim & 31) == 0 && (inter_dim & 31) == 0) {
         dim3 g1((inter_dim + 31) / 32, n_groups);
-        k_mxfp4_w1_tc_grouped<<<g1, 64, 0, stream>>>(
-            latent_in, d_groups, d_group_tok_ids, inter_scratch,
-            inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
-
         dim3 g2((latent_dim + 31) / 32, n_groups);
-        k_mxfp4_w2_tc_grouped<<<g2, 64, 0, stream>>>(
-            inter_scratch, d_groups, d_group_tok_ids, d_group_weights, latent_accum,
-            latent_dim, inter_dim);
+        if (ldcs) {
+            k_mxfp4_w1_tc_grouped<true><<<g1, 64, 0, stream>>>(
+                latent_in, d_groups, d_group_tok_ids, inter_scratch,
+                inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
+            k_mxfp4_w2_tc_grouped<true><<<g2, 64, 0, stream>>>(
+                inter_scratch, d_groups, d_group_tok_ids, d_group_weights, latent_accum,
+                latent_dim, inter_dim);
+        } else {
+            k_mxfp4_w1_tc_grouped<false><<<g1, 64, 0, stream>>>(
+                latent_in, d_groups, d_group_tok_ids, inter_scratch,
+                inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
+            k_mxfp4_w2_tc_grouped<false><<<g2, 64, 0, stream>>>(
+                inter_scratch, d_groups, d_group_tok_ids, d_group_weights, latent_accum,
+                latent_dim, inter_dim);
+        }
         return;
     }
     dim3 g1((inter_dim + 15) / 16, n_groups);
-    k_mxfp4_w1_act_grouped<<<g1, 128, 0, stream>>>(
-        latent_in, d_groups, d_group_tok_ids, inter_scratch,
-        inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
-
     dim3 g2((latent_dim + 3) / 4, n_groups);
-    k_mxfp4_w2_accum_grouped<<<g2, 128, 0, stream>>>(
-        inter_scratch, d_groups, d_group_tok_ids, d_group_weights, latent_accum,
-        latent_dim, inter_dim);
+    if (ldcs) {
+        k_mxfp4_w1_act_grouped<true><<<g1, 128, 0, stream>>>(
+            latent_in, d_groups, d_group_tok_ids, inter_scratch,
+            inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
+        k_mxfp4_w2_accum_grouped<true><<<g2, 128, 0, stream>>>(
+            inter_scratch, d_groups, d_group_tok_ids, d_group_weights, latent_accum,
+            latent_dim, inter_dim);
+    } else {
+        k_mxfp4_w1_act_grouped<false><<<g1, 128, 0, stream>>>(
+            latent_in, d_groups, d_group_tok_ids, inter_scratch,
+            inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
+        k_mxfp4_w2_accum_grouped<false><<<g2, 128, 0, stream>>>(
+            inter_scratch, d_groups, d_group_tok_ids, d_group_weights, latent_accum,
+            latent_dim, inter_dim);
+    }
 }
 
 // ============================================================================
