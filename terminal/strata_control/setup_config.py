@@ -116,7 +116,7 @@ def neutral_profile_if_other_shape(shipped, first_shard, pack, GGUFFile, say=pri
 # Turbo-Brilliance templates per architecture; setup swaps the matching one into the
 # pack's tokenizer dir at install time, replacing whatever template the GGUF shipped.
 DAU_FIXED_TEMPLATE_KEYS = {
-    "dau": "Qwen3.8-Flash-Next", "daureg": "Qwen3.8-Flash-Next",
+    "dau": "Qwen3.8-Flash-Next", "daureg": "Qwen3.8-Flash-Next", "dauunsloth": "Qwen3.8-Flash-Next",
     "dau4": "Qwen4-35B-A3B", "dau4deckard": "Qwen4-35B-A3B",
 }
 
@@ -500,7 +500,7 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
     cfg["slot_retain"] = 6                             # prune to the 6 newest saves: the dev box's disk law
     if ple_io_user is not None:                        # the --ple-io answer: durable against the RAM formula on reruns
         cfg["user_args"] = user_args.set_flag(cfg.get("user_args") or [], "--ple-io", ple_io_user)
-    if family in ("dau", "daureg"):
+    if family in ("dau", "daureg", "dauunsloth", "dau4", "dau4deckard"):
         # the {REASON:} master switch (the one boolean the user asked for): a DavidAU install arrives
         # with its reason modes ON - the /reason door, the reason_mode tool, the sticky modes; every
         # other family leaves the key absent, which is off, and the server never consults any of it.
