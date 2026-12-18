@@ -157,6 +157,15 @@ def add_parsers(sp: argparse._SubParsersAction) -> list[argparse.ArgumentParser]
     g.add_argument("--draft-vocab", type=_choice("a draft vocabulary", S.DRAFT_VOCAB_MODES), metavar="cjk|en|cyrillic|fr|latin",
                    help="which tokens the drafter may guess: cjk (the default: with Chinese, Japanese and Korean), en (English and code), "
                         "cyrillic, fr or latin (each with English and code). Without it Strata picks from this computer's languages")
+    g.add_argument("--memory", choices=("on", "off"), metavar="on|off",
+                   help="the built-in memory system (Mnemosyne store + embedder + arc-decide decision model): on by default; "
+                        "off installs the model WITHOUT it (no memory/embedder/decision blocks, nothing fetched for them) "
+                        "- e.g. a DavidAU picker-only setup. Saved with the preset")
+    g.add_argument("--engram", type=str.lower, choices=("stock", "iq4_nl", "q5_1", "q8_0", "bf16"),
+                   metavar="stock|iq4_nl|q5_1|q8_0|bf16",
+                   help="Qwen3.8-Flash-Next only: which n-gram (word) table to install from Unsloth's engram folder "
+                        "instead of the model's stock shard (the chosen table replaces the stock engram shard on "
+                        "the GSQ/UD layouts; on Swift/Heretic it rides separately via --ple-gguf). Default: stock")
     g.add_argument("--split-engine", type=_choice("a split-engine setting", S.SPLIT_MODES), metavar="auto|on|off",
                    help="NVIDIA, two or more cards: the engine that splits every layer across the cards (faster answers). auto (the default) uses it by itself "
                         "where it is supported and starts the normal layer split everywhere else; on asks for it and says in one line why it cannot run; "
@@ -381,6 +390,10 @@ def settings_from_args(a: argparse.Namespace, catalog=None) -> tuple[S.LaunchSet
         s.drafting = a.drafting
     if a.draft_vocab:
         s.draft_vocab = a.draft_vocab
+    if getattr(a, "memory", None):
+        s.memory = a.memory
+    if getattr(a, "engram", None):
+        s.engram = a.engram
     if getattr(a, "split_engine", None):
         s.split_engine = a.split_engine
     if getattr(a, "thinking", None):                         # Ling-3.2-Air (strata_control/ling32_family.py): the chat template's thinking switch, serve's default

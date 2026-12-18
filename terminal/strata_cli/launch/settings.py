@@ -183,6 +183,8 @@ class LaunchSettings:
     parallel: int | None = None                # None = fit to the card
     drafting: str | None = None                # None = Auto (recommended): the table in strata_control/drafting.py; mtp | dflash2 | off choose one. Saved in the launch config
     draft_vocab: str | None = None              # setup's token subset for the MTP/DFlash2 draft head
+    memory: str | None = None                   # built-in memory system: on (default) | off (no memory/embedder/decision blocks, nothing fetched)
+    engram: str | None = None                   # Qwen3.8-Flash-Next: stock | iq4_nl | q5_1 | q8_0 | bf16 n-gram table from Unsloth's engram folder
     split_engine: str | None = None            # None = auto (the all-cards split engine runs by itself where it is supported); on | off. Saved in the preset and the launch config
     thinking: str | None = None                # Ling-3.2-Air: on | off (None = the model's default, off: it answers at once; a request can ask the other way)
     tier: str | None = None                    # Ling-3.2-Air: auto | A | B | C (None = auto: Strata chooses from video memory, RAM and disk)

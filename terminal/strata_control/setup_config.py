@@ -495,7 +495,9 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
     cfg = {"exe": engine_exe(eng), "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            "model_name": f"{fam['name']}-{model.lower()}", "log": str(home() / f"strata-{tag.lower()}.log"),
            "lib_dirs": lib_dirs, "port": port}
-    cfg["memory"] = fork_memory_cfg(ROOT, ram, model, prev=last_memory_block(), data=data)   # memory-core fork: on every time, opt-out by config
+    _memory_off = str(getattr(a, "memory", "on") or "on").strip().lower() == "off"
+    if not _memory_off:
+        cfg["memory"] = fork_memory_cfg(ROOT, ram, model, prev=last_memory_block(), data=data)   # memory-core fork: on by default, --memory off opts out entirely
     cfg["slot_save_path"] = str((data or data_dir(ROOT)) / "sessions")   # slot save/restore + the cartridges' file dir: the one data folder (2026-10-23)
     cfg["slot_retain"] = 6                             # prune to the 6 newest saves: the dev box's disk law
     if ple_io_user is not None:                        # the --ple-io answer: durable against the RAM formula on reruns
@@ -516,9 +518,12 @@ def config_for(inp: SetupInputs, lib) -> SetupConfig:
         # dialect gets the framing.
         cfg["reason_mode"] = "auto"
     swap_dau_fixed_template(inp, say=say)   # fixed template into the pack (dau families; no-op otherwise)
-    fetch_embedder(ROOT, data)
-    _dec_ready = bool(fetch_decision_model(ROOT, data)) if fetch_decision_model else False
-    if helper_models_cfg:
+    if _memory_off:
+        say("  memory system OFF (--memory off): no memory/embedder/decision blocks, nothing fetched for them")
+    else:
+        fetch_embedder(ROOT, data)
+    _dec_ready = bool(fetch_decision_model(ROOT, data)) if (fetch_decision_model and not _memory_off) else False
+    if helper_models_cfg and not _memory_off:
         _prev = last_blocks() if last_blocks else {}
         cfg.update(helper_models_cfg(data or data_dir(ROOT), ram=ram, prev=_prev,
                                      decision_ready=_dec_ready))

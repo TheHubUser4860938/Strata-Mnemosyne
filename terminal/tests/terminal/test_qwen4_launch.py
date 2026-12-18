@@ -406,7 +406,8 @@ class Flags(unittest.TestCase):
 
     def test_the_setting_words_match_the_family_module(self):
         self.assertEqual(S.EFFORT_MODES, F.EFFORTS)
-        self.assertEqual(S.PLE_MODES, tuple(k.lower() for k in (*F.PLE_KINDS, *F.GGUF_PLE_KINDS[:3], *F.PLE_CHOICES)))   # two vocabularies, one flag: Q4/Q8_0 for the .strata tiers, the engram rungs for the GGUF quants (bf16 is both a rung and the choice's word: it appears once)
+        _want = tuple(dict.fromkeys(k.lower() for k in (*F.PLE_KINDS, *F.GGUF_PLE_KINDS, *F.PLE_CHOICES)))
+        self.assertEqual(S.PLE_MODES, _want)   # two vocabularies, one flag: Q4/Q8_0 for the .strata tiers, the engram rungs for the GGUF quants (choices now name the same rungs: deduped, order kept)
         self.assertEqual(S.QWEN4_FAMILY, F.FAMILY)
         self.assertEqual(S.MTP_MODES, ("on", "off", "auto"))
 

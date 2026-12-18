@@ -1763,7 +1763,11 @@ GGUF_QUANTS = {
                        "shard1": ("Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-00001-of-00002.gguf", 20_924_383_520, "1176f80cdc04a581ce8490405217ee98112fd96fec488d02d8bd6d4f4390f374"),
                        "remote": "Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-00001-of-00002.gguf"},
 }
-GGUF_PLE_EXTRA = {"BF16": ("Qwen4-35B-A3B-ngram-BF16.gguf", 40_960_917_696, "7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49", "ngram/Qwen4-35B-A3B-ngram-BF16.gguf")}
+GGUF_PLE_EXTRA = {"BF16": ("Qwen4-35B-A3B-ngram-BF16.gguf", 40_960_917_696, "7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49", "ngram/Qwen4-35B-A3B-ngram-BF16.gguf"),
+                  # the engram-folder kinds (owner law 2026-12-18): same files GGUF_PLE pins, under option role locals
+                  "IQ4_NL": ("Qwen4-35B-A3B-engram-IQ4_NL.gguf", 11_520_258_240, "da740466adc6ca45106b7bb1612a6f47be3c0079364be382c299aa001287ba2b", "engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file"),
+                  "Q5_1": ("Qwen4-35B-A3B-engram-Q5_1.gguf", 15_360_344_256, "00cb6246372f4365b26eeda2fbda9c73f3a4292477e856be90e61aaf5759d0ae", "engram/Qwen4-35B-A3B-engram-Q5_1.gguf_file"),
+                  "Q8_0": ("Qwen4-35B-A3B-engram-Q8_0.gguf", 21_760_487_616, "0d6fdae2bf06db3dc0275cc307f147b2b4f74d0c1406f22713a6ee45ce4e31ec", "engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file")}
 #: ENGINE_FEATURE_MIN["gsq_rco"] is the first engine that has the IQ2_XXS / IQ2_XS / IQ2_S down and IQ1_S gate/up kernels of the GSQ-RCO files (the released 0.1.75.2 refuses their IQ2 downs at start: "layer 0's experts are
 #: IQ2_XS/IQ2_S (ggml types 17/22), which this engine has no GPU kernels for").  An engine that is installed and older hides the three builds (gsq_hidden); no engine installed (the install brings the current one) does not.
 #: THE PLE table shards (shard 2 of the Unsloth GGUFs), by the table's type: key -> (local name, bytes, sha256 = the HF LFS oid, the repo path).  IQ4_NL is the old shard 2 of the Q2-Q4 quants (the name it always had, so an
@@ -1781,13 +1785,21 @@ GGUF_DEFAULT_PLE = "IQ4_NL"
 #: GGUF reads any of them); BF16 is the checkpoint's values at full precision: ISTA-DASLab's ngram/Qwen4-35B-A3B-ngram-BF16.gguf (GGUF_PLE_EXTRA["BF16"]: name, bytes, sha256, path) from their PUBLIC repo at this
 #: revision.  `role`: the file role setup fetches it under (beside "shard2", the build's own table).  `mirrors`: other (repo, revision, path) that hold the SAME bytes (same size and SHA-256; a .part is continued
 #: across them); none yet.  The engine reads BF16 on every backend (engine/src/kernels/ngram.cpp kPleFormats); no engine gate.
-GGUF_PLE_OPTIONS = {"BF16": {"role": "ple_bf16", "repo": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF", "revision": "57c1c9fe6aeb68330d48cbe970f17e514896ba88", "mirrors": ()}}
+GGUF_PLE_OPTIONS = {"BF16": {"role": "ple_bf16", "repo": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF", "revision": "57c1c9fe6aeb68330d48cbe970f17e514896ba88", "mirrors": ()},
+                    # owner law 2026-12-18: EVERY Qwen4-35B-A3B build may pick any engram table; the
+                    # other three kinds ride Unsloth's engram/ folder (GGUF_PLE pins, same repo+revision
+                    # as the quants themselves). Choosing the build's own bundled kind is "default".
+                    "IQ4_NL": {"role": "ple_iq4_nl", "repo": GGUF_REPO, "revision": GGUF_REVISION, "mirrors": ()},
+                    "Q5_1": {"role": "ple_q5_1", "repo": GGUF_REPO, "revision": GGUF_REVISION, "mirrors": ()},
+                    "Q8_0": {"role": "ple_q8_0", "repo": GGUF_REPO, "revision": GGUF_REVISION, "mirrors": ()}}
 #: the run config's key for the choice, and the words of the choice (setup --ple default|bf16, the Terminal menu, the app's Models page): "default" = the build's own table, "bf16" = the full-precision one.
 #: A config without the key means "default".  Changing it downloads only the table that is missing; the other one stays on the disk (Strata never deletes a model file by itself).
 PLE_CHOICE_KEY = "qwen4_ple"
-PLE_CHOICES = ("default", "bf16")
-PLE_CHOICE_KIND = {"bf16": "BF16"}
-PLE_CHOICE_LABELS = {"default": "Standard word table", "bf16": "Full-precision word table"}
+PLE_CHOICES = ("default", "iq4_nl", "q5_1", "q8_0", "bf16")
+PLE_CHOICE_KIND = {"bf16": "BF16", "iq4_nl": "IQ4_NL", "q5_1": "Q5_1", "q8_0": "Q8_0"}
+PLE_CHOICE_LABELS = {"default": "Standard word table", "bf16": "Full-precision word table",
+                     "iq4_nl": "IQ4_NL word table (smallest)", "q5_1": "Q5_1 word table",
+                     "q8_0": "Q8_0 word table"}
 #: THE one line of what the full-precision table buys (coordinator-approved text, 2026-12-14).  Measured (golden KL against BF16, lane QUANTS): GSQ-RCO-Q4_K_S 0.02146 with the Q8_0 table, 0.02033 with BF16 on CUDA (-5.3%; -1.6% on HIP)
 #: GSQ-RCO-Q3_K_XXS 0.0982 / 0.0991 (no change).  One string: change it here when new builds are measured.
 PLE_BF16_LINE = "Slightly closer to the original model on the larger builds (up to a few percent on Q4_K_S), no change on the smallest."
@@ -1799,14 +1811,20 @@ PLE_BF16_STREAM_LINE = "On this PC it is read from the disk: replies start a lit
 
 
 def gguf_ple_options(build=None) -> tuple:
-    """The PLE tables a person may choose for this build (keys of GGUF_PLE_OPTIONS), () for a build without the choice."""
-    return tuple(k for k in (GGUF_QUANTS.get(build, {}).get("ple_options") or ()) if k in GGUF_PLE_OPTIONS)
+    """The PLE tables a person may choose for this build: every kind with an options entry, on EVERY
+    build (owner law 2026-12-18 - Unsloth's engram tables are compatible with all Qwen4-35B-A3B
+    versions; a row's own "ple_options" no longer restricts the menu)."""
+    return tuple(k for k in GGUF_PLE_KINDS if k in GGUF_PLE_OPTIONS)
 
 
 def gguf_ple_choice(build=None, word=None) -> str:
-    """The choice a word means for this build: "bf16" when asked ("bf16" / "BF16") and the build offers it, else "default" (an empty word, "default", "q8_0", or a build without the choice)."""
+    """The choice a word means for this build: the kind's choice word when asked and offered, else
+    "default" - including when the asked kind IS the build's bundled table (that is the default:
+    its own shard 2, nothing extra to download)."""
     w = str(word or "").strip().lower()
-    return w if w in PLE_CHOICE_KIND and PLE_CHOICE_KIND[w] in gguf_ple_options(build) else "default"
+    if w in PLE_CHOICE_KIND and PLE_CHOICE_KIND[w] in gguf_ple_options(build):
+        return "default" if PLE_CHOICE_KIND[w] == gguf_ple_kind(build) else w
+    return "default"
 
 
 def gguf_ple_role(build=None, choice=None) -> str:

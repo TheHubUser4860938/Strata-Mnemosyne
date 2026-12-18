@@ -1697,6 +1697,10 @@ class Runner:
             args += ["--experimental-speed-projection", "off"]
         if s.draft_vocab and fam in modelstate.HELPER_FAMILIES:
             args += ["--draft-vocab", s.draft_vocab]
+        if getattr(s, "memory", None):
+            args += ["--memory", s.memory]
+        if getattr(s, "engram", None):
+            args += ["--engram", s.engram]
         layer_fetch = getattr(self, "_layer_fetch", False)  # the start's safety net (fetch_missing_drafter): setup fetches the draft layer
         resolved = "mtp" if layer_fetch else self.resolved_drafting(fam)
         mtp_word = s.mtp if resolved != "off" else "off"

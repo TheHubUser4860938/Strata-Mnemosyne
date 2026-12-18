@@ -1507,6 +1507,53 @@ PLE_Q8 = {   # tree -> (repository, file, bytes, sha256)
                 "84cb63a026bec8d3568b008c2c1876cba48e4ca3062d20203f3010836ecb4179"),
 }
 
+# The Flash-Next engram (n-gram word table) choice (owner law 2026-12-18): --engram picks which
+# precision of the ONE shared table to install instead of the model's stock shard, from Unsloth's
+# engram/ folder (the same table at every precision - measured identical payload across trees above).
+# Kind -> (remote path in unsloth/Qwen3.8-Flash-Next-GGUF, bytes, sha256), HF tree API 2026-12-18.
+# Where the chosen kind REPLACES the stock engram shard (GSQ shard 2; UD last shard - the measured
+# layouts), setup downloads this file under that shard's own name and the stock shard is never fetched.
+# Where it cannot (Swift/Heretic: every model shard carries pieces the engine needs, and the table
+# rides separately via --ple-gguf), setup downloads it beside the model under its own name instead.
+FLASH_ENGRAMS = {
+    "IQ4_NL": ("engram/Qwen3.8-Flash-Next-engram-IQ4_NL.gguf_file", 28800138432,
+               "69b4700f0109c9013571156b77cb758b758114412b3d545ebc43f08e25c15d79"),
+    "Q5_1": ("engram/Qwen3.8-Flash-Next-engram-Q5_1.gguf_file", 38400184512,
+             "6eabff6df91df62f802d0c7185512c776d705dd73679a8f65cfb0a7843480e26"),
+    "Q8_0": ("engram/Qwen3.8-Flash-Next-engram-Q8_0.gguf_file", 54400261312,
+             "e3d76a2747c1fe53e3420d1bb7fd9593aafd03035fee4926317db80ad5c5296a"),
+    "BF16": ("engram/Qwen3.8-Flash-Next-engram-BF16.gguf_file", 102400491712,
+             "fd191dd766b7b9616bc648dad1d9dec7bff7cf0a6d27cb2c9edcde9be2aef966"),
+}
+ENGRAM_REPLACE_FAMILIES = ("qwen", "coder", "dau", "daureg", "unsloth", "huihui", "dauunsloth")
+
+
+def engram_kind_of(a) -> str | None:
+    """The person's Flash-Next engram choice: --engram <kind>, else --ple-q8 as the Q8_0 alias."""
+    w = str(getattr(a, "engram", None) or "").strip().lower()
+    if w and w != "stock":
+        return w.upper()
+    return "Q8_0" if getattr(a, "ple_q8", False) else None
+
+
+def flash_engram_local(kind: str) -> str:
+    return f"Qwen3.8-Flash-Next-engram-{kind.upper()}.gguf"
+
+
+def fetch_flash_engram(models_dir: Path, kind: str) -> Path:
+    """The chosen engram table as its own file beside the model (the Swift/Heretic shape): downloaded
+    from Unsloth's engram/ folder at the repo head and SHA-256-checked against the pin."""
+    remote, size, sha = FLASH_ENGRAMS[kind.upper()]
+    want = models_dir / flash_engram_local(kind)
+    if want.is_file() and _sha_ok(want, size, sha):
+        return want
+    if free_gb(models_dir) < size / 1e9 + 2:
+        fail(f"not enough free disk space in {models_dir} for the {size / 1e9:.1f} GB {kind} n-gram table: "
+             f"{free_gb(models_dir):.0f} GB free", "free some disk space, or install with --engram stock")
+    download(f"https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/{remote}", want,
+             what=f"{kind} n-gram table", expect=(size, sha))
+    return want
+
 REPO_PINS = {
     "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF": ISTA_FILES,
     "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF": SWIFT_FILES,
@@ -16548,7 +16595,32 @@ def fetch_gguf_shards(a, family: str, fam: dict, model: str, shards: list, model
                  "pinned checkpoint's own hashes")
         elif hf_endpoint() != HF_DEFAULT:
             say(f"  Downloading from {hf_endpoint()} (HF_ENDPOINT)")
+    _eng = engram_kind_of(a)
+    _replace_last = bool(_eng) and family in ENGRAM_REPLACE_FAMILIES and len(shards) >= 2
     for s in shards:
+        if _replace_last and s is shards[-1]:
+            # the chosen engram table REPLACES the stock engram shard (GSQ shard 2 / UD last shard,
+            # both measured layouts): download it under this shard's own name, never fetch the stock
+            # one. A stock shard already on disk under a done mark is not overwritten silently - it
+            # is set aside (.stock) so the person's file survives, and removed only by them.
+            _remote, _size, _sha = FLASH_ENGRAMS[_eng]
+            if s.is_file() and _sha_ok(s, _size, _sha):
+                ok(f"{s.name} already holds the chosen {_eng} n-gram table")
+                continue
+            if s.exists():
+                _set_aside = s.with_name(s.name + ".stock")
+                if not _set_aside.exists():
+                    os.replace(s, _set_aside)
+                    ok(f"{s.name} set aside as {s.name}.stock (the stock table; delete it when sure)")
+                else:
+                    s.unlink()
+                _done_mark = s.with_name(s.name + ".done")
+                if _done_mark.exists():
+                    _done_mark.unlink()
+            say(f"  n-gram table: downloading the chosen {_eng} table as {s.name} (the stock shard is skipped)")
+            download(f"https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/resolve/main/{_remote}", s,
+                     what=f"{_eng} n-gram table", expect=(_size, _sha))
+            continue
         if s.exists() and done(s):
             ok(f"{s.name} already downloaded")
             continue
@@ -16563,6 +16635,11 @@ def fetch_gguf_shards(a, family: str, fam: dict, model: str, shards: list, model
             except OSError:
                 pass
         download(model_hf(fam, model) + s.name, s)
+    if _eng and family == "heretic":
+        # Swift/Heretic shape (owner law): EVERY model shard stays (the engine reads the table
+        # from its own shard as fallback), and the chosen table rides separately via --ple-gguf
+        # in the run config - the dev box's own arm runs exactly this way.
+        fetch_flash_engram(models_dir, _eng)
 
 
 def main() -> int:
@@ -16768,6 +16845,20 @@ def main() -> int:
                     help="Qwen4-35B-A3B only: Loop (3 steps). " + qwen4_family.LOOP_WORDS.replace("%", "%%"))
     ap.add_argument("--effort", choices=list(qwen4_family.EFFORTS), metavar="off|low|high|xhigh",
                     help="Qwen4-35B-A3B only: how much it thinks before it answers (default: " + qwen4_family.DEFAULT_EFFORT + ", the model's own; a request can ask the other way)")
+    ap.add_argument("--memory", choices=("on", "off"), default="on",
+                    help="the built-in memory system (Mnemosyne store + embeddinggemma embedder + arc-decide "
+                         "decision model): on by default; off installs the model WITHOUT it (no memory, "
+                         "embedder or decision blocks in the config, nothing fetched for them) - e.g. a "
+                         "DavidAU picker-only setup")
+    ap.add_argument("--engram", type=str.lower, choices=("stock", "iq4_nl", "q5_1", "q8_0", "bf16"),
+                    metavar="stock|iq4_nl|q5_1|q8_0|bf16",
+                    help="Qwen3.8-Flash-Next only: which n-gram (word) table to install from Unsloth's engram "
+                         "folder instead of the model's stock shard. On the GSQ/UD layouts the chosen table "
+                         "REPLACES the stock engram shard (downloaded under that shard's own name; the stock "
+                         "shard is never fetched). On Swift/Heretic every model shard stays and the chosen "
+                         "table rides separately via --ple-gguf. Default: stock")
+    ap.add_argument("--ple-q8", action="store_true",
+                    help="alias for --engram q8_0 (the older swap spelling)")
     ap.add_argument("--ple", type=str.lower, choices=[k.lower() for k in (*qwen4_family.PLE_KINDS, *qwen4_family.GGUF_PLE_KINDS, *qwen4_family.PLE_CHOICES)], metavar="q4|q8|iq4_nl|q5_1|q8_0|default|bf16",
                     help="Qwen4-35B-A3B only: the n-gram (word) table to download and use. The .strata builds (Compact, Balanced, Ultra) take q4 (11.5 GB, the default) or q8 (Q8_0, 21.8 GB) when the RAM holds it; "
                          "the GGUF quants take a table from Unsloth's engram folder - iq4_nl (11.5 GB, what UD-Q4_K_XL ships with), q5_1 (15.4 GB), q8_0 (21.8 GB) or bf16 (41.0 GB, lossless) - and a table "
@@ -17766,9 +17857,16 @@ def main() -> int:
         ple = next((s for s in shards if any(t.name == "per_layer_token_embd.weight" for t in GGUFFile(s).tensors)), None)
         if ple is None:
             fail("the model has no per_layer_token_embd tensor (is this a Qwen3.8-Flash-Next GGUF?)")
-        # (a 4-shard file: the engine finds the PLE table's shard itself from shard 1, the measured setup)
-        model_args = ["--pack", str(pack), "--native", str(shards[0]),
-                      *(["--ple-gguf", str(ple)] if len(shards) <= 2 else [])]
+        # (a 4-shard file: the engine finds the PLE table's shard itself from shard 1, the measured setup;
+        # Swift/Heretic with a chosen engram: the chosen table rides separately via --ple-gguf and
+        # every model shard stays - the dev box's own arm runs exactly this way, owner law 2026-12-18)
+        _eng_w = engram_kind_of(a)
+        if _eng_w and family == "heretic":
+            ple = models_dir / flash_engram_local(_eng_w)
+            model_args = ["--pack", str(pack), "--native", str(shards[0]), "--ple-gguf", str(ple)]
+        else:
+            model_args = ["--pack", str(pack), "--native", str(shards[0]),
+                          *(["--ple-gguf", str(ple)] if len(shards) <= 2 else [])]
     from strata_control import setup_config            # the seam: the lines that built the run config live in strata_control/setup_config.py
     _built = setup_config.config_for(setup_config.SetupInputs(
         a=a, adopted=adopted, chosen=chosen, cuda_tk=cuda_tk, draft_vocab=draft_vocab, eng=eng, engine_ver=engine_ver, esp=esp, fam=fam, family=family, gpu=gpu, hip=hip, in_budget=in_budget, lib_dirs=lib_dirs, low_ram=low_ram, meta=meta, mmproj=mmproj, model=model, model_args=model_args, models_dir=models_dir, multi=multi, pack=pack, ple=ple, port=port, q4_split=q4_split, ram=ram, reader=reader, ready=ready, rope_scale=rope_scale, rt=rt, scaling=scaling, shards=shards, tag=tag, vision=vision, ctx=ctx, kv=kv, resident=resident, budget=budget, GGUFFile=GGUFFile), sys.modules[__name__])
