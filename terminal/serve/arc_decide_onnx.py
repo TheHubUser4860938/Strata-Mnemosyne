@@ -218,7 +218,7 @@ class Decider(_Reference):
         self.max_state_tokens = self.meta.get("max_state_tokens") or 1400
 
         so = ort.SessionOptions()
-        so.intra_op_num_threads = _coord.clamp_threads(threads or cpu_budget())
+        so.intra_op_num_threads = _coord.clamp_threads(threads)   # None/0 = auto (measured peak)
         so.inter_op_num_threads = 1  # Strata law: one ONNX session at a time, intra-op only
         if low_memory:
             exact_arena(ort)

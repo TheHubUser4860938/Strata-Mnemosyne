@@ -260,7 +260,8 @@ class DecisionService:
         _bg_idle = self.cfg.get("background_idle_only", True)
         self.background_idle_only = True if _bg_idle is None else _is_on(_bg_idle)
         self.low_memory = bool(self.cfg.get("low_memory", True))
-        self.threads = _coord.clamp_threads(self.cfg.get("intra_op_num_threads") or 4)
+        # 0/absent = auto (half the machine budget, measured peak - cpu_coordinator)
+        self.threads = _coord.clamp_threads(self.cfg.get("intra_op_num_threads"))
         self.questions = self._load_questions()
 
     # -- availability -----------------------------------------------------

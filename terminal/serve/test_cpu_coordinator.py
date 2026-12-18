@@ -7,9 +7,16 @@ from serve import cpu_coordinator as cc
 
 class TestCpuCoordinator(unittest.TestCase):
     def test_clamp_threads(self):
-        self.assertLessEqual(cc.clamp_threads(7), 4)
-        self.assertGreaterEqual(cc.clamp_threads(0), 1)
-        self.assertLessEqual(cc.clamp_threads(None), 4)
+        b = cc.cpu_budget()
+        # explicit counts honored up to the machine budget (measured 2026-12-18:
+        # 8 threads beat 4 by ~1.4x on this 16-core box; the <=4 law is gone)
+        self.assertEqual(cc.clamp_threads(7), min(7, b))
+        self.assertLessEqual(cc.clamp_threads(10_000), b)
+        # 0/None = auto: the measured peak, half the budget, at least 1
+        self.assertEqual(cc.clamp_threads(0), cc.auto_threads())
+        self.assertEqual(cc.clamp_threads(None), cc.auto_threads())
+        self.assertGreaterEqual(cc.auto_threads(), 1)
+        self.assertLessEqual(cc.auto_threads(), b)
 
     def test_background_waits_while_active(self):
         c = cc.CpuCoordinator(idle_cooldown_sec=0.05)

@@ -55,7 +55,8 @@ class TestDecisionService(unittest.TestCase):
         self.assertEqual(ans["b"]["choice"], "x")
         self.assertEqual(ans["b"]["fits"]["x"], 0.9)
         self.assertEqual(ans["c"]["type"], "score")
-        self.assertLessEqual(s.threads, 4)  # 7 clamped by the coordinator law
+        from serve import cpu_coordinator as _cc
+        self.assertEqual(s.threads, min(7, _cc.cpu_budget()))  # explicit 7 honored up to budget
 
     def test_foreground_token_cap_refuses(self):
         s = svc(max_foreground_tokens=4)

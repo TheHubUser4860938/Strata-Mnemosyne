@@ -40,7 +40,7 @@ EMBEDDER_DEFAULTS = {
 DECISION_DEFAULTS = {
     "enabled": "auto", "model_id": DECISION_MODEL_ID,
     "onnx_file": "onnx/model.onnx", "questions_file": "questions.json",
-    "low_memory": True, "intra_op_num_threads": 4, "inter_op_num_threads": 1,
+    "low_memory": True, "intra_op_num_threads": 0, "inter_op_num_threads": 1,   # 0 = auto (half the cores, cpu_coordinator measured peak)
     "max_foreground_tokens": 512, "injection_threshold": 0.9, "pre_recall_threshold": 0.3,
     "pre_recall_gate": True, "ome_noise_filter": True, "claim_grounding": True,
     "dedup_prefilter": True, "inter_turn_loop_detector": True,
@@ -76,6 +76,18 @@ def _clamp4(v) -> int:
         return max(1, min(int(v or 4), 4))
     except (TypeError, ValueError):
         return 4
+
+
+def _dm_threads(v) -> int:
+    """Decision intra-op threads: 0/auto survives the merge (the server resolves
+    it to auto_threads() at runtime - machine-dependent, so the config stays
+    symbolic); an explicit count is honored up to a generous ceiling."""
+    if v is None or v == 0 or v == "auto":
+        return 0
+    try:
+        return max(1, min(int(v), 256))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _deep_merge(defaults: dict, over: dict) -> dict:
@@ -145,7 +157,7 @@ def merge_defaults(cfg: dict) -> dict:
     if isinstance(dm, dict):
         merged_dm = _deep_merge(DECISION_DEFAULTS, dm)
         merged_dm["inter_op_num_threads"] = 1
-        merged_dm["intra_op_num_threads"] = _clamp4(merged_dm.get("intra_op_num_threads"))
+        merged_dm["intra_op_num_threads"] = _dm_threads(merged_dm.get("intra_op_num_threads"))
         out["decision_model"] = merged_dm
     return out
 

@@ -43,6 +43,7 @@ exactly what the pin file exists to make loud.
 from __future__ import annotations
 
 import hashlib
+import os
 import numpy as np
 from pathlib import Path
 
@@ -56,7 +57,7 @@ def clamp_threads(threads) -> int:
         from serve import cpu_coordinator as _coord
         return _coord.clamp_threads(threads)
     except Exception:  # noqa: BLE001 - script-mode import fallback
-        return max(1, min(int(threads or 4), 4))
+        return max(1, min(int(threads or 4), os.cpu_count() or 1))
 
 
 def _sha256(path: Path) -> str:
@@ -121,7 +122,7 @@ class _EmbedderBase:
         so.intra_op_num_threads = clamp_threads(_want)
         if so.intra_op_num_threads < _want:
             print(f"[strata] embedder: intra-op threads clamped {_want} -> "
-                  f"{so.intra_op_num_threads} (Phase 7 CPU cap <= 4)", flush=True)
+                  f"{so.intra_op_num_threads} (machine CPU budget)", flush=True)
         so.inter_op_num_threads = 1
         self.sess = ort.InferenceSession(str(d / fname), so,
                                          providers=["CPUExecutionProvider"])
