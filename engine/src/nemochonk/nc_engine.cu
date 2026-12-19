@@ -4382,7 +4382,8 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!(g.d_ffn_in        = g.dev_alloc<__nv_bfloat16>((size_t)Tsub * H, err))) return false;
         if (!(g.d_ffn_out       = g.dev_alloc<__nv_bfloat16>((size_t)Tsub * H, err))) return false;
         if (!(g.d_shared_out    = g.dev_alloc<__nv_bfloat16>((size_t)Tmax * H, err))) return false;
-        if (!(g.d_routed_out    = g.dev_alloc<__nv_bfloat16>((size_t)Tsub * H, err))) return false;
+        // Tmax (not Tsub): finish_moe_tail/wide_write/MTP address this at +s0*H offsets up to the full chunk.
+        if (!(g.d_routed_out    = g.dev_alloc<__nv_bfloat16>((size_t)Tmax * H, err))) return false;
 
         const int gdp_fused_dim = cfg_.gdp_q_dim() + cfg_.gdp_k_dim() + cfg_.gdp_v_dim() + cfg_.gdp_o_dim()
                                 + cfg_.gdp_n_v_heads + cfg_.gdp_n_v_heads * cfg_.gdp_num_householder;
