@@ -310,6 +310,17 @@ struct MoeLayerWeights {
     int  promo_cands[MAX_PROMO_BATCH] = {};
     int  promo_slots[MAX_PROMO_BATCH] = {};
     cudaEvent_t promo_ev = nullptr;
+    // Part B spare-slot promotion: copies land in spare slots first; the
+    // victim is evicted only at commit (D2D spare->victim), so the victim
+    // stays servable during the long H2D copy. promo_slots[] holds spare
+    // indices while promo_from_spare is set.
+    uint8_t* d_spare_pool = nullptr;
+    int spare_slots = 0;
+    bool promo_from_spare = false;
+    uint64_t promo_safe_ts = 0;
+    uint8_t* spare_slot_base(int idx, const ExpertBytes& eb) const {
+        return d_spare_pool + (size_t)idx * eb.total();
+    }
 
     const uint8_t* host_w1_p(int e) const { return host_arena.get() + slices[(size_t)e].w1_off; }
     const uint8_t* host_w1_s(int e) const { return slices[(size_t)e].fmt == ExpertFmt::MXFP4 ? (host_arena.get() + slices[(size_t)e].s1_off) : nullptr; }
@@ -452,6 +463,7 @@ struct GpuCtx {
     float*          d_cold_wt[COLD_STAGE_BUFS] = {};
     cudaEvent_t     ev_cold_copy[COLD_STAGE_BUFS] = {};
     cudaEvent_t     ev_cold_compute[COLD_STAGE_BUFS] = {};
+    cudaEvent_t     ev_cold_install[COLD_STAGE_BUFS] = {};  // Part B: D2D cold-install completion per staging buf
 
     float* d_streams = nullptr;
     __nv_bfloat16* d_emb_in = nullptr;
@@ -2744,14 +2756,65 @@ struct NcEngine::Impl {
     }
 
     // Commit completed async copy_stream LRU promotion batch (non-blocking poll, zero g.stream stall!)
-    void commit_moe_promotions(MoeLayerWeights& m) {
+    void commit_moe_promotions(GpuCtx& g, MoeLayerWeights& m) {
         if (m.promo_in_flight && m.promo_ev != nullptr && cudaEventQuery(m.promo_ev) == cudaSuccess) {
-            for (int pi = 0; pi < m.promo_count; ++pi) {
-                int c = m.promo_cands[pi];
-                int sl = m.promo_slots[pi];
-                m.expert_to_slot[(size_t)c] = sl;
-                m.slot_to_expert[(size_t)sl] = c;
-                m.slot_last_use[(size_t)sl]  = ++m.lru_clock;
+            if (m.promo_from_spare) {
+                // Part B: copies landed in spare slots; publish by D2D into the
+                // victim slot chosen NOW (LRU as of commit, capped by the
+                // launch-time safe_ts). Victims stayed servable during the
+                // long H2D. g.stream waits on the D2D event before any kernel
+                // can read the published slot; the event also gates spare
+                // reuse at the next launch.
+                bool launched_d2d = false;
+                int chosen[ MoeLayerWeights::MAX_PROMO_BATCH ] = {};
+                int n_chosen = 0;
+                for (int pi = 0; pi < m.promo_count; ++pi) {
+                    const int c = m.promo_cands[pi];
+                    const int spare = m.promo_slots[pi];
+                    if (c < 0 || spare < 0 || spare >= m.spare_slots) continue;
+                    auto is_chosen = [&](int sl) {
+                        for (int q = 0; q < n_chosen; ++q) if (chosen[q] == sl) return true;
+                        return false;
+                    };
+                    int victim = -1;
+                    for (int sl = 0; sl < m.vram_slots && victim < 0; ++sl)
+                        if (m.slot_to_expert[(size_t)sl] < 0 && !is_chosen(sl)) victim = sl;
+                    if (victim < 0) {
+                        uint64_t best_ts = UINT64_MAX;
+                        for (int sl = 0; sl < m.vram_slots; ++sl) {
+                            if (m.slot_to_expert[(size_t)sl] >= 0 && !is_chosen(sl) &&
+                                m.slot_last_use[(size_t)sl] <= m.promo_safe_ts &&
+                                m.slot_last_use[(size_t)sl] < best_ts) {
+                                best_ts = m.slot_last_use[(size_t)sl];
+                                victim = sl;
+                            }
+                        }
+                    }
+                    if (victim < 0) continue;  // stays unresident; hits were reset at launch
+                    chosen[n_chosen++] = victim;
+                    cudaMemcpyAsync(m.gpu_slot_base(victim, m.eb),
+                                    m.spare_slot_base(spare, m.eb), m.eb.total(),
+                                    cudaMemcpyDeviceToDevice, g.copy_stream);
+                    const int old_e = m.slot_to_expert[(size_t)victim];
+                    if (old_e >= 0) m.expert_to_slot[(size_t)old_e] = -1;
+                    m.expert_to_slot[(size_t)c] = victim;
+                    m.slot_to_expert[(size_t)victim] = c;
+                    m.slot_last_use[(size_t)victim] = ++m.lru_clock;
+                    launched_d2d = true;
+                }
+                if (launched_d2d) {
+                    cudaEventRecord(m.promo_ev, g.copy_stream);
+                    cudaStreamWaitEvent(g.stream, m.promo_ev, 0);
+                }
+                m.promo_from_spare = false;
+            } else {
+                for (int pi = 0; pi < m.promo_count; ++pi) {
+                    int c = m.promo_cands[pi];
+                    int sl = m.promo_slots[pi];
+                    m.expert_to_slot[(size_t)c] = sl;
+                    m.slot_to_expert[(size_t)sl] = c;
+                    m.slot_last_use[(size_t)sl]  = ++m.lru_clock;
+                }
             }
             m.promo_in_flight = false;
             m.promo_count = 0;
@@ -2767,7 +2830,7 @@ struct NcEngine::Impl {
         const int K = cfg.num_experts_per_tok;
 
         // Host-side; inside a --cuda-graph capture the caller commits before the graph launch (a capture may not query events).
-        if (!capturing) commit_moe_promotions(m);
+        if (!capturing) commit_moe_promotions(g, m);
 
         const bool single_d2h = (T <= GpuCtx::SINGLE_D2H_MAX_T && K <= GpuTaskPacket::MAX_K && g.d_router_d2h != nullptr);
         const size_t ids_b = single_d2h ? single_d2h_ids_bytes(T, K) : 0u;
@@ -3353,6 +3416,9 @@ struct NcEngine::Impl {
         const size_t cold_max_cg = m.is_kquant ? ((L > 1024) ? 4u : 8u) : (cold_tc_shape ? 64u : 8u);
         auto prepare_cold_batch = [&](int cbase, int buf, int n_exp, int& c_grps, int& c_toks) {
             cudaEventSynchronize(g.ev_cold_compute[buf]);
+            // Part B: never overwrite a staging buffer while a D2D install
+            // from it is still in flight on copy_stream.
+            if (m.d_spare_pool && g.ev_cold_install[buf]) cudaEventSynchronize(g.ev_cold_install[buf]);
             c_grps = 0; c_toks = 0;
             uint8_t* h_stage_base = g.h_cold_stage[buf];
             uint8_t* d_stage_base = g.d_cold_stage[buf];
@@ -3499,6 +3565,43 @@ struct NcEngine::Impl {
                         L, I, cfg.clamp_scale, g.stream, mxfp4_tc_shape, T, 0);
                 }
                 cudaEventRecord(g.ev_cold_compute[buf], g.stream);
+                // Part B: D2D-install just-staged promotion candidates into
+                // spare slots (bytes already on-GPU; no PCIe re-stream).
+                // copy_stream waits on this batch's compute event before
+                // reading the staging buffer (two-way sync with prepare).
+                if (m.d_spare_pool && !m.promo_in_flight && !plan.promote_candidates.empty()) {
+                    int installed = 0;
+                    bool waited = false;
+                    for (int cand : plan.promote_candidates) {
+                        if (installed >= m.spare_slots) break;
+                        if (m.expert_to_slot[(size_t)cand] >= 0) continue;
+                        int si_found = -1;
+                        for (int si3 = 0; si3 < std::min(g.cold_stage_slots, n_total - base); ++si3) {
+                            if (plan.cold_pcie[(size_t)(base + si3)].first == cand) { si_found = si3; break; }
+                        }
+                        if (si_found < 0) continue;
+                        if (!waited) {
+                            cudaStreamWaitEvent(g.copy_stream, g.ev_cold_compute[buf], 0);
+                            waited = true;
+                        }
+                        cudaMemcpyAsync(m.spare_slot_base(installed, m.eb),
+                                        g.d_cold_stage[buf] + (size_t)si_found * m.eb.total(),
+                                        m.eb.total(), cudaMemcpyDeviceToDevice, g.copy_stream);
+                        m.promo_cands[installed] = cand;
+                        m.promo_slots[installed] = installed;
+                        m.expert_hits[(size_t)cand] = 0;
+                        ++installed;
+                        stats.lru_promotions++;
+                    }
+                    if (installed > 0) {
+                        cudaEventRecord(g.ev_cold_install[buf], g.copy_stream);
+                        cudaEventRecord(m.promo_ev, g.copy_stream);
+                        m.promo_count = installed;
+                        m.promo_in_flight = true;
+                        m.promo_from_spare = true;
+                        m.promo_safe_ts = plan.pre_chunk_lru;
+                    }
+                }
             }
             {
                 const double ms = std::chrono::duration<double, std::milli>(
@@ -3563,9 +3666,46 @@ struct NcEngine::Impl {
             const uint64_t safe_ts_cap = (T >= 32) ? plan.pre_chunk_lru
                                                    : std::min(plan.pre_chunk_lru, m.lru_clock > 40 ? (m.lru_clock - 40) : 0);
             int launched = 0;
-            for (int ci = 0; ci < max_b; ++ci) {
+            const bool spare_mode = m.d_spare_pool != nullptr && m.spare_slots > 0;
+            const int eff_max_b = spare_mode ? std::min(max_b, m.spare_slots) : max_b;
+            for (int ci = 0; ci < eff_max_b; ++ci) {
                 int cand = plan.promote_candidates[(size_t)ci];
                 if (m.expert_to_slot[(size_t)cand] >= 0) continue;
+                if (spare_mode) {
+                    // Part B: copy into a spare slot; victim eviction deferred
+                    // to commit (D2D swap). First launch waits out any prior
+                    // commit D2D tail still reading the spare.
+                    if (launched == 0 && m.promo_ev != nullptr &&
+                        cudaEventQuery(m.promo_ev) != cudaSuccess) break;
+                    int spare_idx = -1;
+                    for (int si2 = 0; si2 < m.spare_slots; ++si2) {
+                        bool used = false;
+                        for (int pi = 0; pi < launched; ++pi)
+                            if (m.promo_slots[pi] == si2) { used = true; break; }
+                        if (!used) { spare_idx = si2; break; }
+                    }
+                    if (spare_idx < 0) break;
+                    int ri2 = g.promo_ring_cur;
+                    if (g.h_promo_ring[ri2] == nullptr || cudaEventQuery(g.promo_ring_ev[ri2]) != cudaSuccess) break;
+                    if (__atomic_load_n(&m.host_arena_pinned, __ATOMIC_ACQUIRE)) {
+                        cudaMemcpyAsync(m.spare_slot_base(spare_idx, m.eb),
+                                        m.host_w1_p(cand), m.eb.total(),
+                                        cudaMemcpyHostToDevice, g.copy_stream);
+                    } else {
+                        std::memcpy(g.h_promo_ring[ri2], m.host_w1_p(cand), m.eb.total());
+                        cudaMemcpyAsync(m.spare_slot_base(spare_idx, m.eb),
+                                        g.h_promo_ring[ri2], m.eb.total(),
+                                        cudaMemcpyHostToDevice, g.copy_stream);
+                    }
+                    cudaEventRecord(g.promo_ring_ev[ri2], g.copy_stream);
+                    g.promo_ring_cur = (ri2 + 1) % GpuCtx::PROMO_RING;
+                    m.promo_cands[launched] = cand;
+                    m.promo_slots[launched] = spare_idx;
+                    m.expert_hits[(size_t)cand] = 0;
+                    ++launched;
+                    stats.lru_promotions++;
+                    continue;
+                }
                 int ri = g.promo_ring_cur;
                 if (g.h_promo_ring[ri] == nullptr || cudaEventQuery(g.promo_ring_ev[ri]) != cudaSuccess) break;
                 int victim_slot = -1;
@@ -3613,6 +3753,8 @@ struct NcEngine::Impl {
                 cudaEventRecord(m.promo_ev, g.copy_stream);
                 m.promo_count = launched;
                 m.promo_in_flight = true;
+                m.promo_from_spare = spare_mode;
+                m.promo_safe_ts = safe_ts_cap;
             }
         }
     }
@@ -4563,6 +4705,10 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                 }
                 NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.ev_cold_copy[bi], cudaEventDisableTiming));
                 NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.ev_cold_compute[bi], cudaEventDisableTiming));
+                if (nc_sm89_toggles().spare_promo > 0) {
+                    NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.ev_cold_install[bi], cudaEventDisableTiming));
+                    NC_CUDA_CHECK(cudaEventRecord(g.ev_cold_install[bi], g.copy_stream));
+                }
                 NC_CUDA_CHECK(cudaEventRecord(g.ev_cold_compute[bi], g.stream));
             }
             if (ok_cold) {
@@ -4771,6 +4917,19 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             if (!ok) return false;
             if (opts.promote_thresh > 0 && !mp->pinned_mxfp4_no_host) {
                 NC_CUDA_CHECK(cudaEventCreateWithFlags(&mp->promo_ev, cudaEventDisableTiming));
+                // Part B: spare-slot pool (never under --elastic: VMM slot
+                // accounting in sync_elastic_moe_slots owns vram_slots there).
+                const int spare_n = nc_sm89_toggles().spare_promo;
+                if (spare_n > 0 && !opts.elastic && mp->vram_slots > 0) {
+                    mp->spare_slots = std::min(spare_n, MoeLayerWeights::MAX_PROMO_BATCH);
+                    mp->d_spare_pool = g.dev_alloc<uint8_t>(
+                        (size_t)mp->spare_slots * mp->eb.total(), err);
+                    if (!mp->d_spare_pool) {  // fail soft: legacy promotion path
+                        err.clear();
+                        mp->spare_slots = 0;
+                        std::fprintf(stderr, "[nc] spare-slot pool alloc failed on layer %d; legacy promotion\n", mi);
+                    }
+                }
             }
             total_vram_exp += mp->vram_slots;
             total_peer_exp += mp->peer_vram_slots;
@@ -5711,7 +5870,7 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
                 if (impl_->seg_graphs_on && spec.mixer == MixerKind::GDP && chunk <= 6 && !do_dump) {
                     const uint64_t key = (uint64_t)b | ((uint64_t)chunk << 16) |
                                          ((uint64_t)(impl_->record_gdp_hist ? 1 : 0) << 24) | ((uint64_t)(dec_q8 ? 1 : 0) << 25);
-                    if (spec.ffn == FfnKind::MOE) impl_->commit_moe_promotions(bw.moe);
+                    if (spec.ffn == FfnKind::MOE) impl_->commit_moe_promotions(g, bw.moe);
                     if (!impl_->run_segment(g, key, pre_dispatch, err)) return false;
                 } else {
                     pre_dispatch();

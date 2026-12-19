@@ -246,7 +246,7 @@ if(_nc_standalone AND NOT NEMOCHONK_HIP)
                vram_partial vram_valid vram_zero fp8gemm_1 fp8gemm_2 fp8gemm_3
                fp8gemm_w1w2 fp8gemm_fast0_explicit fp8gemm_garbage prefix_det
                splitk_garbage splitk_2 pin_prefix pin_sync
-               gdpq8_full gdpq8_wo gdpq8_garbage kcopy_on bf16splitk_2 bf16splitk_garbage l2scratch_on cmeasure_on)
+               gdpq8_full gdpq8_wo gdpq8_garbage kcopy_on bf16splitk_2 bf16splitk_garbage l2scratch_on cmeasure_on spare2_on)
     add_test(NAME test_sm89_toggles_${_tc} COMMAND test_sm89_toggles ${_tc})
   endforeach()
 endif()

@@ -490,3 +490,19 @@ free_b delta after Phase 2, not assumed from gap.
   (build/strata lacks HY4-Flash GGUF support on this machine;
   test_launch_hy4_flash 45, launch/tui/sysinfo/q4_kv singles) - none
   touch nemochonk or the settings register. tools/check: see log.
+
+## Phase 11 Part B (2026-12-19, spare-slot promotion)
+
+- STRATA_SM89_SPARE_PROMO=1|2 (default 0): promotion copies land in spare
+  slots (extra pool outside the slot map); the victim is evicted only at
+  commit, via D2D spare->victim ordered by promo_ev + stream wait. Cold
+  experts staged over PCIe in the same batch are D2D-installed into
+  spares (copy_stream waits ev_cold_compute; staging reuse waits
+  ev_cold_install). Forced off under --elastic.
+- Measured (bench, stack env): spare=0/1/2 within noise (pp32768
+  3973/3958 vs 3741/3887 vs 3775/3718; tg overlapped by lookup variance).
+  Kept opt-in default 0; machinery ready if promo batch sizes grow.
+- Part A check triage: cmake-cpu/cuda-compile/host-* PASS; remaining
+  failures pre-existing (HY4 env missing, bench-results data absent
+  from checkout, Qwen catalog/snapshot drift vs memory-core). One
+  failure was ours (settings-register statuses) - fixed.

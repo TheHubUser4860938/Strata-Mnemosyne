@@ -23,7 +23,7 @@ const char* kKeys[] = {
     "STRATA_SM89_GDP_Q8", "STRATA_SM89_PREQUANT_A",
     "STRATA_SM89_KCOPY", "STRATA_SM89_CPU_ZEROCOPY", "STRATA_SM89_BF16_SPLITK",
     "STRATA_SM89_L2_SCRATCH", "STRATA_SM89_PCIE_MIN_EXP_TOKS",
-    "STRATA_SM89_COLD_BUFS", "STRATA_SM89_COLD_FIRST",
+    "STRATA_SM89_COLD_BUFS", "STRATA_SM89_COLD_FIRST", "STRATA_SM89_SPARE_PROMO",
 };
 
 int g_fails = 0;
@@ -107,6 +107,8 @@ int main(int argc, char** argv) {
         S("STRATA_SM89_BF16_SPLITK=3x");  // unrecognized -> warn + default 1
     } else if (std::strcmp(kase, "l2scratch_on") == 0) {
         S("STRATA_SM89_L2_SCRATCH=1");
+    } else if (std::strcmp(kase, "spare2_on") == 0) {
+        S("STRATA_SM89_SPARE_PROMO=2");
     } else if (std::strcmp(kase, "cmeasure_on") == 0) {
         S("STRATA_SM89_PCIE_MIN_EXP_TOKS=32");
         S("STRATA_SM89_COLD_BUFS=3");
@@ -174,6 +176,8 @@ int main(int argc, char** argv) {
     if (std::strcmp(kase, "bf16splitk_2") == 0) chk("bf16_splitk", t.bf16_splitk, 2);
     if (std::strcmp(kase, "bf16splitk_garbage") == 0) chk("bf16_splitk", t.bf16_splitk, 1);
     if (std::strcmp(kase, "l2scratch_on") == 0) chk("l2_scratch", t.l2_scratch, 1);
+    if (std::strcmp(kase, "spare2_on") == 0) chk("spare_promo", t.spare_promo, 2);
+    if (std::strcmp(kase, "defaults") == 0) chk("spare_promo", t.spare_promo, 0);
     if (std::strcmp(kase, "cmeasure_on") == 0) {
         chk("pcie_min_exp_toks", t.pcie_min_exp_toks, 32);
         chk("cold_bufs", t.cold_bufs, 3);
