@@ -930,6 +930,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
 int main(int argc, char** argv) {
     NcEngineOpts opts;
     std::string chat_msg, system_msg, prompt_txt, ids_csv, image_path;
+    std::string dump_prompt_ids_path; // Phase 6: --dump-prompt-ids
     std::string reasoning_effort = "low";
     std::string pp_csv = "512,2048";
     int gen_n = 128;
@@ -964,7 +965,19 @@ int main(int argc, char** argv) {
         else if (a == "--system") system_msg = nx();
         else if (a == "--reasoning") reasoning_effort = nx();
         else if (a == "--prompt") prompt_txt = nx();
+        else if (a == "--prompt-file") { // Phase 6: long-context tests (arg size limits)
+            const std::string path = nx();
+            std::ifstream in(path, std::ios::binary);
+            if (!in) { std::fprintf(stderr, "--prompt-file: cannot open %s\n", path.c_str()); return 2; }
+            prompt_txt.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
         else if (a == "--ids") ids_csv = nx();
+        else if (a == "--ids-file") { // Phase 6: exact long-context cuts
+            const std::string path = nx();
+            std::ifstream in(path, std::ios::binary);
+            if (!in) { std::fprintf(stderr, "--ids-file: cannot open %s\n", path.c_str()); return 2; }
+            ids_csv.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
         else if (a == "--gen") gen_n = std::atoi(nx().c_str());
         else if (a == "--gpus") num_gpus_flag = std::atoi(nx().c_str());
         else if (a == "--gpu-ids") { opts.gpu_ids = parse_csv_ints(nx()); explicit_gpu_ids = true; }
@@ -1017,6 +1030,7 @@ int main(int argc, char** argv) {
         else if (a == "--lookup") opts.lookup_min_match = std::atoi(nx().c_str());
         else if (a == "--lookup-max-t") opts.lookup_max_t = std::atoi(nx().c_str());
         else if (a == "--dump-taps") opts.dump_taps_dir = nx();
+        else if (a == "--dump-prompt-ids") dump_prompt_ids_path = nx(); // Phase 6
         else if (a == "--pp") pp_csv = nx();
         else if (a == "--tg") bench_tg = std::atoi(nx().c_str());
         else if (a == "--repeats") bench_repeats = std::atoi(nx().c_str());
@@ -1229,6 +1243,16 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    if (!dump_prompt_ids_path.empty()) {
+        std::ofstream out(dump_prompt_ids_path, std::ios::binary);
+        for (size_t i = 0; i < prompt_ids.size(); ++i) {
+            if (i) out << ',';
+            out << prompt_ids[i];
+        }
+        std::fprintf(stderr, "[nc] dumped %zu prompt ids to %s\n",
+                     prompt_ids.size(), dump_prompt_ids_path.c_str());
+        return 0;
+    }
     std::fprintf(stderr, "[nc] Prompt tokens (%zu):", prompt_ids.size());
     for (size_t i = 0; i < std::min<size_t>(24, prompt_ids.size()); ++i) std::fprintf(stderr, " %d", prompt_ids[i]);
     if (prompt_ids.size() > 24) std::fprintf(stderr, " ...");

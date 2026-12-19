@@ -116,3 +116,34 @@ free_b delta after Phase 2, not assumed from gap.
   wiring touches check snapshots - follow-up, manual gate re-run recorded
   in Phase 3/4 program. This phase changed no kernel bodies (host launcher
   + allocation paths only), so prior 0-spill evidence stands.
+
+## Phase 6 execution results (2026-12-19, continued build)
+
+- Group-cap sweep DONE: TC cap 16 clearly worse (pp8192 1821 vs ~2650);
+  32/64/128/256 within noise. Default 64 confirmed. Env hooks
+  STRATA_SM89_GRP_CAP_TC / _BASE added (defaults unchanged).
+- 128k KL/PPL testing DONE (new --prompt-file/--ids-file/--dump-prompt-ids
+  CLI; exact Tekken ids via engine tokenizer; corpus = repo docs+code,
+  501440 ids). KL opt-vs-FAST0 PASS all cuts (gate 0.008, argmax equal):
+  32k 5.2e-04, 64k 3.0e-03, 96k 4.9e-07, 128k 4.7e-08 (ref-repeat jitter
+  floor 3.6e-08). Single-token PPL at cuts (indicative; KL is the gate):
+  ref mean-PPL 11.28 vs opt 12.15, driven by one surprising token at 64k
+  (NLL 7.27 vs 7.62); cuts 96k/128k NLL=0 both configs.
+- c2 shadow DONE: recall@4096 = 1.00000 mean AND min over 896 decode calls
+  at 128k (in-register E4M3 quantize scorer, STRATA_SM89_IDX_FP8_SHADOW=1).
+- c2 real path DONE (STRATA_SM89_IDX_FP8=1, default off): append-time FP8
+  dual-write + FP8-cache scorer + multi-block radix top4096 + BF16
+  gather-rescore + remap; session restore requantizes from BF16 cache (FP8
+  cache not serialized). First version (single-block radix) tg -16% at
+  128k; root-caused to serial radix scan, fixed with multi-block 11-bit
+  radix: tg 71.9-73.2 vs BF16 73.3-74.3 (parity), pp unchanged. KL vs BF16
+  path 2.6e-08 PASS, greedy 192 tokens identical. Slot cost at ctx524288
+  ~-4 slots. Verdict: exact but perf-neutral at 128k in this deployment;
+  stays opt-in/off. Revisit if >=256k decode becomes vehicle.
+- PTXAS gate re-run on current tree: PASS (116 sm_89 instances, 0 stack,
+  0 spill stores/loads incl. new c2 kernels). Wiring into tools/check
+  steps remains follow-up (step-list/snapshot changes); gate script is
+  engine/src/nemochonk/tools/check_ptxas_spills.py over a
+  NEMOCHONK_PTXAS_VERBOSE=ON build log.
+- Debugging note: nc_unit_test segfaulted once when serve held the GPU
+  concurrently; clean rerun passes. Always stop serve before GPU tests.

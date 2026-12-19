@@ -393,6 +393,8 @@ struct DsaCache {
     void* k_cache = nullptr;
     void* v_cache = nullptr;
     __nv_bfloat16* idx_k_cache = nullptr;
+    uint8_t*       idx_k_fp8 = nullptr;   // Phase 6 (c2): E4M3 idx-K cache (STRATA_SM89_IDX_FP8=1)
+    float*         idx_k_scale = nullptr; // per-row E4M3 scale
     NcVmmRange k_vmm;
     NcVmmRange v_vmm;
     NcVmmRange idx_vmm;
@@ -1127,6 +1129,16 @@ struct NcEngine::Impl {
 
     bool alloc_dsa_cache(GpuCtx& g, DsaCache& dc, const NcConfig& cfg, const NcEngineOpts& opts, std::string& err) {
         dc.kv_type = opts.kv_type;
+        {   // Phase 6 (c2): opt-in FP8 idx-K cache alongside BF16 (rescore source)
+            static const bool idx_fp8_on = []() {
+                const char* e = std::getenv("STRATA_SM89_IDX_FP8");
+                return e && e[0] == '1';
+            }();
+            if (idx_fp8_on && cfg.dsa_head_dim == 128) {
+                if (!(dc.idx_k_fp8 = g.dev_alloc<uint8_t>((size_t)opts.max_ctx * 128, err))) return false;
+                if (!(dc.idx_k_scale = g.dev_alloc<float>((size_t)opts.max_ctx, err))) return false;
+            }
+        }
         const size_t kv_row_b = nc_kv_row_bytes(cfg.head_dim, dc.kv_type);
         if (!opts.elastic && opts.kv_resident_tokens <= 0) {
             if (!(dc.k_cache     = g.dev_alloc<uint8_t>((size_t)opts.max_ctx * kv_row_b, err))) return false;
@@ -2594,6 +2606,11 @@ struct NcEngine::Impl {
         nc_kv_cache_append(p_k, p_v, c.k_cache, c.v_cache, pos_start, T, cfg.head_dim, g.stream, c.kv_type);
         nc_layernorm_bf16(p_ik, d.idx_k_norm_w, d.idx_k_norm_b, g.d_idx_kn, T, idx_k_dim, cfg.dsa_norm_eps, g.stream);
         nc_idx_k_cache_append(g.d_idx_kn, c.idx_k_cache, pos_start, T, idx_k_dim, g.stream);
+        if (c.idx_k_fp8 != nullptr) { // Phase 6 (c2): append-time FP8 dual-write
+            nc_idx_k_cache_quantize_rows(g.d_idx_kn, idx_k_dim, 0,
+                                         c.idx_k_fp8, c.idx_k_scale, pos_start,
+                                         T, idx_k_dim, g.stream);
+        }
 
         const int32_t* sparse_ptr = nullptr;
         if (pos_start + T > cfg.dsa_topk) {
@@ -2612,7 +2629,8 @@ struct NcEngine::Impl {
                                     g.d_idx_scores,
                                     g.d_idx_topk + (size_t)t0 * cfg.dsa_topk,
                                     pos_start + t0, tc, cfg.dsa_n_heads, cfg.dsa_head_dim, cfg.dsa_topk,
-                                    g.stream, g.d_idx_topk_scratch, g.sm_version >= 80);
+                                    g.stream, g.d_idx_topk_scratch, g.sm_version >= 80,
+                                    c.idx_k_fp8, c.idx_k_scale);
             }
             sparse_ptr = g.d_idx_topk;
         }
@@ -3059,8 +3077,20 @@ struct NcEngine::Impl {
             const bool mxfp4_tc_shape = (!m.slices.empty() && m.slices[0].fmt == ExpertFmt::MXFP4 &&
                                          (cfg.expert_latent_dim & 31) == 0 && (cfg.expert_hidden_dim & 31) == 0);
             const size_t base_gpu_g = (cfg.expert_latent_dim > 1024) ? 4 : 8;
-            const size_t max_gpu_g  = (T >= 32 && g.sm_version >= 80 && mxfp4_tc_shape) ? 64 : base_gpu_g;
-            const size_t max_peer_g = (T >= 32 && peer.active() && peer.sm_version >= 80 && mxfp4_tc_shape) ? 64 : base_gpu_g;
+            // Phase 6: group-cap sweep hooks (defaults unchanged: base 4/8, TC 64)
+            static const int grp_cap_tc = []() {
+                const char* e = std::getenv("STRATA_SM89_GRP_CAP_TC");
+                const int v = e ? std::atoi(e) : 64;
+                return v > 0 ? v : 64;
+            }();
+            static const int grp_cap_base = []() {
+                const char* e = std::getenv("STRATA_SM89_GRP_CAP_BASE");
+                const int v = e ? std::atoi(e) : 0;
+                return v > 0 ? v : 0; // 0 = latent-dim-derived default above
+            }();
+            const size_t eff_base_g = grp_cap_base > 0 ? (size_t)grp_cap_base : base_gpu_g;
+            const size_t max_gpu_g  = (T >= 32 && g.sm_version >= 80 && mxfp4_tc_shape) ? (size_t)grp_cap_tc : eff_base_g;
+            const size_t max_peer_g = (T >= 32 && peer.active() && peer.sm_version >= 80 && mxfp4_tc_shape) ? (size_t)grp_cap_tc : eff_base_g;
 
             GpuGroupPacket* hgp = nullptr;
             GpuGroupPacket* php = nullptr;
@@ -5251,6 +5281,13 @@ bool NcEngine::deserialize_state(const uint8_t* data, size_t size, std::string& 
         if (!copy_in(data + sp.k, dc.k_cache, (size_t)h.pos * kv_row_b, slot) ||
             !copy_in(data + sp.v, dc.v_cache, (size_t)h.pos * kv_row_b, slot) ||
             !copy_in(data + sp.idx, dc.idx_k_cache, (size_t)h.pos * idx_row_b, slot)) return false;
+        if (dc.idx_k_fp8 != nullptr) { // Phase 6 (c2): rebuild FP8 cache (not serialized)
+            auto& gg = impl_->gpus[(size_t)slot];
+            NC_CUDA_CHECK(cudaSetDevice(gg.dev_id));
+            nc_idx_k_cache_quantize_rows(dc.idx_k_cache, cfg_.dsa_head_dim, 0,
+                                         dc.idx_k_fp8, dc.idx_k_scale, 0,
+                                         h.pos, cfg_.dsa_head_dim, gg.stream);
+        }
     }
     if (impl_->mtp.loaded) {
         const auto& dc = impl_->mtp.cache;
@@ -5258,6 +5295,13 @@ bool NcEngine::deserialize_state(const uint8_t* data, size_t size, std::string& 
         if (!copy_in(data + mtp_span.k, dc.k_cache, (size_t)h.mtp_pos * kv_row_b, slot) ||
             !copy_in(data + mtp_span.v, dc.v_cache, (size_t)h.mtp_pos * kv_row_b, slot) ||
             !copy_in(data + mtp_span.idx, dc.idx_k_cache, (size_t)h.mtp_pos * idx_row_b, slot)) return false;
+        if (dc.idx_k_fp8 != nullptr) { // Phase 6 (c2): rebuild MTP FP8 cache
+            auto& gg = impl_->gpus[(size_t)slot];
+            NC_CUDA_CHECK(cudaSetDevice(gg.dev_id));
+            nc_idx_k_cache_quantize_rows(dc.idx_k_cache, cfg_.dsa_head_dim, 0,
+                                         dc.idx_k_fp8, dc.idx_k_scale, 0,
+                                         h.mtp_pos, cfg_.dsa_head_dim, gg.stream);
+        }
     }
     for (auto& g : impl_->gpus) {
         cudaSetDevice(g.dev_id);

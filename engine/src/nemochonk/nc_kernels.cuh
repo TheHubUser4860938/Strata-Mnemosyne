@@ -247,7 +247,14 @@ void nc_dsa_indexer_topk(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
                          float* score_scratch, int32_t* topk_out,
                          int pos_start, int T, int idx_heads, int idx_dim, int topk,
                          cudaStream_t stream, uint32_t* topk_scratch = nullptr,
-                         bool use_tc = false);
+                         bool use_tc = false,
+                         const uint8_t* idx_k_fp8 = nullptr, const float* idx_k_scale = nullptr);
+
+// Phase 6 (c2): quantize BF16 idx-K rows to E4M3 + per-row scale (append-time
+// dual-write and session-restore rebuild share this). D must be 128.
+void nc_idx_k_cache_quantize_rows(const __nv_bfloat16* src, int src_stride, int src_row0,
+                                  uint8_t* fp8, float* scale, int dst_row0,
+                                  int nrows, int D, cudaStream_t stream);
 
 void nc_mqa_attention(const __nv_bfloat16* q,
                       const void* k_cache, const void* v_cache,

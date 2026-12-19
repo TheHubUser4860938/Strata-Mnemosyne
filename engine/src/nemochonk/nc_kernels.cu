@@ -2531,13 +2531,92 @@ __global__ void k_dsa_finish11(const float* __restrict__ scores, int topk,
     }
 }
 
+__global__ void k_dsa_indexer_scores_vec_fp8shadow(const __nv_bfloat16* __restrict__ q_idx,
+                                                   const __nv_bfloat16* __restrict__ w_idx,
+                                                   const __nv_bfloat16* __restrict__ idx_k_cache,
+                                                   float* __restrict__ scores,
+                                                   int pos_start, int score_stride,
+                                                   int idx_heads, float w_scale);
+__global__ void k_dsa_indexer_scores_vec_fp8cache(const __nv_bfloat16* __restrict__ q_idx,
+                                                  const __nv_bfloat16* __restrict__ w_idx,
+                                                  const uint8_t* __restrict__ idx_k_fp8,
+                                                  const float* __restrict__ idx_k_scale,
+                                                  float* __restrict__ scores,
+                                                  int pos_start, int score_stride,
+                                                  int idx_heads, float w_scale);
+__global__ void k_dsa_indexer_rescore_bf16(const __nv_bfloat16* __restrict__ q_idx,
+                                           const __nv_bfloat16* __restrict__ w_idx,
+                                           const __nv_bfloat16* __restrict__ idx_k_cache,
+                                           const int32_t* __restrict__ cand,
+                                           float* __restrict__ scores,
+                                           int pos_start, int score_stride,
+                                           int idx_heads, float w_scale);
+__global__ void k_dsa_remap_topk(int32_t* __restrict__ topk_out,
+                                 const int32_t* __restrict__ cand, int topk);
+
 void nc_dsa_indexer_topk(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
                          const __nv_bfloat16* idx_k_cache,
                          float* score_scratch, int32_t* topk_out,
                          int pos_start, int T, int idx_heads, int idx_dim, int topk,
-                         cudaStream_t stream, uint32_t* topk_scratch, bool use_tc) {
+                         cudaStream_t stream, uint32_t* topk_scratch, bool use_tc,
+                         const uint8_t* idx_k_fp8, const float* idx_k_scale) {
     int max_kv = pos_start + T;
     float w_scale = 1.0f / sqrtf((float)(idx_dim * idx_heads));
+    // Phase 6 (c2 shadow): measure FP8-shortlist recall@4096 vs BF16 top-k.
+    // Shadow only — the BF16 result below is always the one used.
+    static const bool idx_fp8_shadow = []() {
+        const char* e = std::getenv("STRATA_SM89_IDX_FP8_SHADOW");
+        return e && e[0] == '1';
+    }();
+    std::vector<int32_t> shadow_cand;
+    if (idx_fp8_shadow && T == 1 && topk_scratch != nullptr && max_kv > 4096 && idx_dim == 128) {
+        dim3 grid_shadow((max_kv + 7) / 8, 1);
+        k_dsa_indexer_scores_vec_fp8shadow<<<grid_shadow, 128, 0, stream>>>(
+            q_idx, w_idx, idx_k_cache, score_scratch, pos_start, max_kv, idx_heads, w_scale);
+        int32_t* cand_dev = reinterpret_cast<int32_t*>(topk_scratch + 2052);
+        k_dsa_radix_topk<<<1, 256, 0, stream>>>(
+            score_scratch, max_kv, cand_dev, pos_start, 4096);
+        shadow_cand.assign(4096, -1);
+        (void)cudaMemcpyAsync(shadow_cand.data(), cand_dev,
+                              4096 * sizeof(int32_t), cudaMemcpyDeviceToHost, stream);
+        (void)cudaStreamSynchronize(stream); // shadow-only: sync is acceptable
+    }
+    // Phase 6 (c2) real path: FP8 shortlist (top-4096) + BF16 rescore ->
+    // exact BF16 top-k. Decode-shaped calls only (T==1); shadow recall was
+    // 1.00000 mean/min at 128k before this path was enabled. Any missing
+    // piece (nullptr cache, small KV) falls through to the BF16 path below.
+    if (idx_k_fp8 != nullptr && idx_k_scale != nullptr && T == 1 &&
+        idx_dim == 128 && topk_scratch != nullptr && topk >= 1 && topk <= 2048 &&
+        max_kv > 4096) {
+        constexpr int kShort = 4096;
+        dim3 grid_sc((max_kv + 7) / 8, 1);
+        k_dsa_indexer_scores_vec_fp8cache<<<grid_sc, 128, 0, stream>>>(
+            q_idx, w_idx, idx_k_fp8, idx_k_scale, score_scratch, pos_start, max_kv,
+            idx_heads, w_scale);
+        int32_t* cand_dev = reinterpret_cast<int32_t*>(topk_scratch + 2052);
+        {   // multi-block 11-bit radix (same machinery as the BF16 long path);
+            // single-block radix measured −16% tg at 128k (serial scan)
+            uint32_t* g_hist = topk_scratch;
+            uint32_t* g_meta = topk_scratch + 2048;
+            uint32_t* g_cand = topk_scratch + 2052 + kShort;
+            (void)cudaMemsetAsync(g_hist, 0, 2048 * sizeof(uint32_t), stream);
+            int nb = (max_kv + 4095) / 4096;
+            if (nb > 82) nb = 82;
+            k_dsa_hist11<<<nb, 256, 0, stream>>>(score_scratch, max_kv, g_hist);
+            k_dsa_find_bin11<<<1, 256, 0, stream>>>(g_hist, g_meta, kShort);
+            k_dsa_emit11<<<nb, 256, 0, stream>>>(score_scratch, max_kv, kShort, g_meta, cand_dev, g_cand);
+            k_dsa_finish11<<<1, 256, 0, stream>>>(score_scratch, kShort, g_meta, cand_dev, g_cand);
+        }
+        dim3 grid_rs(kShort / 8, 1);
+        k_dsa_indexer_rescore_bf16<<<grid_rs, 128, 0, stream>>>(
+            q_idx, w_idx, idx_k_cache, cand_dev, score_scratch, pos_start, kShort,
+            idx_heads, w_scale);
+        k_dsa_radix_topk<<<1, 256, 0, stream>>>(
+            score_scratch, kShort, topk_out, kShort - 1, topk);
+        k_dsa_remap_topk<<<(topk + 255) / 256, 256, 0, stream>>>(
+            topk_out, cand_dev, topk);
+        return;
+    }
 #if !defined(STRATA_USE_HIP)
     if (use_tc && T >= 16 && idx_dim == 128 && idx_heads <= 8) {
         dim3 grid_tc((max_kv + 31) / 32, (T + 31) / 32);
@@ -2567,6 +2646,33 @@ void nc_dsa_indexer_topk(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
     } else {
         k_dsa_radix_topk<<<T, 256, 0, stream>>>(
             score_scratch, max_kv, topk_out, pos_start, topk);
+    }
+
+    if (!shadow_cand.empty()) {
+        // Recall: fraction of BF16 top-k ids present in FP8 top-4096.
+        (void)cudaStreamSynchronize(stream);
+        std::vector<int32_t> bf((size_t)topk, -1);
+        (void)cudaMemcpy(bf.data(), topk_out, (size_t)topk * sizeof(int32_t),
+                         cudaMemcpyDeviceToHost);
+        std::vector<int32_t> cand_sorted = shadow_cand;
+        std::sort(cand_sorted.begin(), cand_sorted.end());
+        int hits = 0, valid = 0;
+        for (int32_t id : bf) {
+            if (id < 0) continue;
+            ++valid;
+            if (std::binary_search(cand_sorted.begin(), cand_sorted.end(), id)) ++hits;
+        }
+        static long long s_calls = 0, s_hits = 0, s_valid = 0;
+        static double s_min_recall = 1.0;
+        ++s_calls; s_hits += hits; s_valid += valid;
+        const double recall = valid > 0 ? (double)hits / valid : 1.0;
+        if (recall < s_min_recall) s_min_recall = recall;
+        if (s_calls % 128 == 0) {
+            std::fprintf(stderr,
+                         "[nc] idx-fp8-shadow calls=%lld recall@4096 mean=%.5f min=%.5f (max_kv=%d)\n",
+                         s_calls, s_valid > 0 ? (double)s_hits / s_valid : 1.0,
+                         s_min_recall, max_kv);
+        }
     }
 }
 
@@ -3722,6 +3828,276 @@ __device__ __forceinline__ uint32_t nc_pack_e4m3x4(float f0, float f1, float f2,
            ((uint32_t)nc_f32_to_e4m3_scalar(f3) << 24);
 #endif
 }
+// Phase 6 (c2 shadow): FP8 E4M3 indexer scorer clone of the vec kernel with
+// in-register per-token-scale quantization of K (identical math to an
+// append-time FP8 cache). Shadow-mode only: measures recall@4096 vs the
+// BF16 top-2048 before any rescore path is built. STRATA_SM89_IDX_FP8_SHADOW=1.
+__global__ void __launch_bounds__(128, 4)
+k_dsa_indexer_scores_vec_fp8shadow(const __nv_bfloat16* __restrict__ q_idx,
+                                   const __nv_bfloat16* __restrict__ w_idx,
+                                   const __nv_bfloat16* __restrict__ idx_k_cache,
+                                   float* __restrict__ scores,
+                                   int pos_start, int score_stride, int idx_heads, float w_scale) {
+    const int t = blockIdx.y;
+    const int q_pos = pos_start + t;
+    const int tid = threadIdx.x;
+    const int hw = tid >> 4;
+    const int slane = tid & 15;
+
+    __shared__ uint4 s_q[8][16];
+    __shared__ float s_w[8];
+
+    const __nv_bfloat16* q_tok = q_idx + (int64_t)t * idx_heads * 128;
+    const __nv_bfloat16* w_tok = w_idx + (int64_t)t * idx_heads;
+    const int nq_vecs = idx_heads * 16;
+    if (tid < nq_vecs) {
+        const int h = tid >> 4;
+        const int v = tid & 15;
+        s_q[h][v] = __ldg(reinterpret_cast<const uint4*>(q_tok + (int64_t)h * 128) + v);
+    }
+    if (tid < idx_heads) {
+        s_w[tid] = nc_bf16_to_f32_dev(w_tok[tid]) * w_scale;
+    }
+    __syncthreads();
+
+    const int j = blockIdx.x * 8 + hw;
+    const bool valid = (j <= q_pos);
+    const uint4 kb = valid
+        ? __ldg(reinterpret_cast<const uint4*>(idx_k_cache + (int64_t)j * 128) + slane)
+        : make_uint4(0u, 0u, 0u, 0u);
+    float2 k01 = nc_bf162_to_f32x2_dev(kb.x);
+    float2 k23 = nc_bf162_to_f32x2_dev(kb.y);
+    float2 k45 = nc_bf162_to_f32x2_dev(kb.z);
+    float2 k67 = nc_bf162_to_f32x2_dev(kb.w);
+    {   // per-token amax over the 128 dims (width-16 segments = one key each)
+        float lw = fmaxf(fmaxf(fabsf(k01.x), fabsf(k01.y)),
+                         fmaxf(fabsf(k23.x), fabsf(k23.y)));
+        lw = fmaxf(lw, fmaxf(fabsf(k45.x), fabsf(k45.y)));
+        lw = fmaxf(lw, fmaxf(fabsf(k67.x), fabsf(k67.y)));
+        lw = fmaxf(lw, __shfl_xor_sync(0xFFFFFFFFu, lw, 8, 16));
+        lw = fmaxf(lw, __shfl_xor_sync(0xFFFFFFFFu, lw, 4, 16));
+        lw = fmaxf(lw, __shfl_xor_sync(0xFFFFFFFFu, lw, 2, 16));
+        lw = fmaxf(lw, __shfl_xor_sync(0xFFFFFFFFu, lw, 1, 16));
+        const float scale = (lw > 0.0f) ? lw * (1.0f / 448.0f) : 1.0f;
+        const float inv = 1.0f / scale;
+        const uint32_t p0 = nc_pack_e4m3x4(k01.x * inv, k01.y * inv, k23.x * inv, k23.y * inv);
+        const uint32_t p1 = nc_pack_e4m3x4(k45.x * inv, k45.y * inv, k67.x * inv, k67.y * inv);
+        k01.x = d_fp8_e4m3_to_f32((uint8_t)(p0 & 0xFFu)) * scale;
+        k01.y = d_fp8_e4m3_to_f32((uint8_t)((p0 >> 8) & 0xFFu)) * scale;
+        k23.x = d_fp8_e4m3_to_f32((uint8_t)((p0 >> 16) & 0xFFu)) * scale;
+        k23.y = d_fp8_e4m3_to_f32((uint8_t)(p0 >> 24)) * scale;
+        k45.x = d_fp8_e4m3_to_f32((uint8_t)(p1 & 0xFFu)) * scale;
+        k45.y = d_fp8_e4m3_to_f32((uint8_t)((p1 >> 8) & 0xFFu)) * scale;
+        k67.x = d_fp8_e4m3_to_f32((uint8_t)((p1 >> 16) & 0xFFu)) * scale;
+        k67.y = d_fp8_e4m3_to_f32((uint8_t)(p1 >> 24)) * scale;
+    }
+
+    float total = 0.0f;
+    for (int h = 0; h < idx_heads; ++h) {
+        const uint4 qb = s_q[h][slane];
+        const float2 q01 = nc_bf162_to_f32x2_dev(qb.x);
+        const float2 q23 = nc_bf162_to_f32x2_dev(qb.y);
+        const float2 q45 = nc_bf162_to_f32x2_dev(qb.z);
+        const float2 q67 = nc_bf162_to_f32x2_dev(qb.w);
+        float dot = q01.x * k01.x + q01.y * k01.y
+                  + q23.x * k23.x + q23.y * k23.y
+                  + q45.x * k45.x + q45.y * k45.y
+                  + q67.x * k67.x + q67.y * k67.y;
+        dot += __shfl_xor_sync(0xFFFFFFFFu, dot, 8);
+        dot += __shfl_xor_sync(0xFFFFFFFFu, dot, 4);
+        dot += __shfl_xor_sync(0xFFFFFFFFu, dot, 2);
+        dot += __shfl_xor_sync(0xFFFFFFFFu, dot, 1);
+        if (slane == 0) {
+            total = fmaf(s_w[h], fmaxf(0.0f, dot), total);
+        }
+    }
+    if (valid && slane == 0) {
+        scores[(int64_t)t * score_stride + j] = total;
+    }
+}
+
+// Phase 6 (c2) real path kernels. Forward-declared before nc_dsa_indexer_topk.
+__global__ void __launch_bounds__(128, 4)
+k_idx_k_cache_quantize(const __nv_bfloat16* __restrict__ src, int src_stride, int src_row0,
+                       uint8_t* __restrict__ fp8, float* __restrict__ scale,
+                       int dst_row0, int D) {
+    const int row = src_row0 + (int)blockIdx.x;
+    const int d = (int)threadIdx.x;
+    __shared__ float s_warp[4];
+    __shared__ float s_scale;
+    float v = 0.0f;
+    if (d < D) v = fabsf(nc_bf16_to_f32_dev(__ldg(src + (int64_t)row * src_stride + d)));
+    float lw = v;
+    lw = fmaxf(lw, __shfl_xor_sync(0xFFFFFFFFu, lw, 16));
+    lw = fmaxf(lw, __shfl_xor_sync(0xFFFFFFFFu, lw, 8));
+    lw = fmaxf(lw, __shfl_xor_sync(0xFFFFFFFFu, lw, 4));
+    lw = fmaxf(lw, __shfl_xor_sync(0xFFFFFFFFu, lw, 2));
+    lw = fmaxf(lw, __shfl_xor_sync(0xFFFFFFFFu, lw, 1));
+    if ((d & 31) == 0) s_warp[d >> 5] = lw;
+    __syncthreads();
+    if (d == 0) {
+        float m = fmaxf(fmaxf(s_warp[0], s_warp[1]), fmaxf(s_warp[2], s_warp[3]));
+        s_scale = (m > 0.0f) ? m * (1.0f / 448.0f) : 1.0f;
+        scale[dst_row0 + (int)blockIdx.x] = s_scale;
+    }
+    __syncthreads();
+    if (d < D) {
+        const float bf = nc_bf16_to_f32_dev(__ldg(src + (int64_t)row * src_stride + d));
+        fp8[(int64_t)(dst_row0 + (int)blockIdx.x) * D + d] =
+            nc_f32_to_e4m3_scalar(bf / s_scale);
+    }
+}
+
+void nc_idx_k_cache_quantize_rows(const __nv_bfloat16* src, int src_stride, int src_row0,
+                                  uint8_t* fp8, float* scale, int dst_row0,
+                                  int nrows, int D, cudaStream_t stream) {
+    if (nrows <= 0 || D != 128) return;
+    k_idx_k_cache_quantize<<<(unsigned)nrows, 128, 0, stream>>>(
+        src, src_stride, src_row0, fp8, scale, dst_row0, D);
+}
+
+// FP8-cache vec scorer: reads E4M3 K rows (128 B/token) x per-row scale.
+__global__ void __launch_bounds__(128, 4)
+k_dsa_indexer_scores_vec_fp8cache(const __nv_bfloat16* __restrict__ q_idx,
+                                  const __nv_bfloat16* __restrict__ w_idx,
+                                  const uint8_t* __restrict__ idx_k_fp8,
+                                  const float* __restrict__ idx_k_scale,
+                                  float* __restrict__ scores,
+                                  int pos_start, int score_stride, int idx_heads, float w_scale) {
+    const int t = blockIdx.y;
+    const int q_pos = pos_start + t;
+    const int tid = threadIdx.x;
+    const int hw = tid >> 4;
+    const int slane = tid & 15;
+
+    __shared__ uint4 s_q[8][16];
+    __shared__ float s_w[8];
+
+    const __nv_bfloat16* q_tok = q_idx + (int64_t)t * idx_heads * 128;
+    const __nv_bfloat16* w_tok = w_idx + (int64_t)t * idx_heads;
+    const int nq_vecs = idx_heads * 16;
+    if (tid < nq_vecs) {
+        const int h = tid >> 4;
+        const int v = tid & 15;
+        s_q[h][v] = __ldg(reinterpret_cast<const uint4*>(q_tok + (int64_t)h * 128) + v);
+    }
+    if (tid < idx_heads) {
+        s_w[tid] = nc_bf16_to_f32_dev(w_tok[tid]) * w_scale;
+    }
+    __syncthreads();
+
+    const int j = blockIdx.x * 8 + hw;
+    const bool valid = (j <= q_pos);
+    float2 k01 = make_float2(0.f, 0.f), k23 = make_float2(0.f, 0.f);
+    float2 k45 = make_float2(0.f, 0.f), k67 = make_float2(0.f, 0.f);
+    if (valid) {
+        const uint2 pb = __ldg(reinterpret_cast<const uint2*>(idx_k_fp8 + (int64_t)j * 128) + slane);
+        const float sc = __ldg(idx_k_scale + j);
+        k01.x = d_fp8_e4m3_to_f32((uint8_t)(pb.x & 0xFFu)) * sc;
+        k01.y = d_fp8_e4m3_to_f32((uint8_t)((pb.x >> 8) & 0xFFu)) * sc;
+        k23.x = d_fp8_e4m3_to_f32((uint8_t)((pb.x >> 16) & 0xFFu)) * sc;
+        k23.y = d_fp8_e4m3_to_f32((uint8_t)(pb.x >> 24)) * sc;
+        k45.x = d_fp8_e4m3_to_f32((uint8_t)(pb.y & 0xFFu)) * sc;
+        k45.y = d_fp8_e4m3_to_f32((uint8_t)((pb.y >> 8) & 0xFFu)) * sc;
+        k67.x = d_fp8_e4m3_to_f32((uint8_t)((pb.y >> 16) & 0xFFu)) * sc;
+        k67.y = d_fp8_e4m3_to_f32((uint8_t)(pb.y >> 24)) * sc;
+    }
+
+    float total = 0.0f;
+    for (int h = 0; h < idx_heads; ++h) {
+        const uint4 qb = s_q[h][slane];
+        const float2 q01 = nc_bf162_to_f32x2_dev(qb.x);
+        const float2 q23 = nc_bf162_to_f32x2_dev(qb.y);
+        const float2 q45 = nc_bf162_to_f32x2_dev(qb.z);
+        const float2 q67 = nc_bf162_to_f32x2_dev(qb.w);
+        float dot = q01.x * k01.x + q01.y * k01.y
+                  + q23.x * k23.x + q23.y * k23.y
+                  + q45.x * k45.x + q45.y * k45.y
+                  + q67.x * k67.x + q67.y * k67.y;
+        dot += __shfl_xor_sync(0xFFFFFFFFu, dot, 8);
+        dot += __shfl_xor_sync(0xFFFFFFFFu, dot, 4);
+        dot += __shfl_xor_sync(0xFFFFFFFFu, dot, 2);
+        dot += __shfl_xor_sync(0xFFFFFFFFu, dot, 1);
+        if (slane == 0) {
+            total = fmaf(s_w[h], fmaxf(0.0f, dot), total);
+        }
+    }
+    if (valid && slane == 0) {
+        scores[(int64_t)t * score_stride + j] = total;
+    }
+}
+
+// BF16 gather-rescore: score only the shortlist candidates, compact output.
+__global__ void __launch_bounds__(128, 4)
+k_dsa_indexer_rescore_bf16(const __nv_bfloat16* __restrict__ q_idx,
+                           const __nv_bfloat16* __restrict__ w_idx,
+                           const __nv_bfloat16* __restrict__ idx_k_cache,
+                           const int32_t* __restrict__ cand,
+                           float* __restrict__ scores,
+                           int pos_start, int score_stride, int idx_heads, float w_scale) {
+    const int t = blockIdx.y;
+    const int q_pos = pos_start + t;
+    const int tid = threadIdx.x;
+    const int hw = tid >> 4;
+    const int slane = tid & 15;
+    const int compact = (int)blockIdx.x * 8 + hw;
+
+    __shared__ uint4 s_q[8][16];
+    __shared__ float s_w[8];
+
+    const __nv_bfloat16* q_tok = q_idx + (int64_t)t * idx_heads * 128;
+    const __nv_bfloat16* w_tok = w_idx + (int64_t)t * idx_heads;
+    const int nq_vecs = idx_heads * 16;
+    if (tid < nq_vecs) {
+        const int h = tid >> 4;
+        const int v = tid & 15;
+        s_q[h][v] = __ldg(reinterpret_cast<const uint4*>(q_tok + (int64_t)h * 128) + v);
+    }
+    if (tid < idx_heads) {
+        s_w[tid] = nc_bf16_to_f32_dev(w_tok[tid]) * w_scale;
+    }
+    __syncthreads();
+
+    const int j = cand[compact];
+    const bool valid = (j >= 0 && j <= q_pos);
+    const uint4 kb = valid
+        ? __ldg(reinterpret_cast<const uint4*>(idx_k_cache + (int64_t)j * 128) + slane)
+        : make_uint4(0u, 0u, 0u, 0u);
+    const float2 k01 = nc_bf162_to_f32x2_dev(kb.x);
+    const float2 k23 = nc_bf162_to_f32x2_dev(kb.y);
+    const float2 k45 = nc_bf162_to_f32x2_dev(kb.z);
+    const float2 k67 = nc_bf162_to_f32x2_dev(kb.w);
+
+    float total = 0.0f;
+    for (int h = 0; h < idx_heads; ++h) {
+        const uint4 qb = s_q[h][slane];
+        const float2 q01 = nc_bf162_to_f32x2_dev(qb.x);
+        const float2 q23 = nc_bf162_to_f32x2_dev(qb.y);
+        const float2 q45 = nc_bf162_to_f32x2_dev(qb.z);
+        const float2 q67 = nc_bf162_to_f32x2_dev(qb.w);
+        float dot = q01.x * k01.x + q01.y * k01.y
+                  + q23.x * k23.x + q23.y * k23.y
+                  + q45.x * k45.x + q45.y * k45.y
+                  + q67.x * k67.x + q67.y * k67.y;
+        dot += __shfl_xor_sync(0xFFFFFFFFu, dot, 8);
+        dot += __shfl_xor_sync(0xFFFFFFFFu, dot, 4);
+        dot += __shfl_xor_sync(0xFFFFFFFFu, dot, 2);
+        dot += __shfl_xor_sync(0xFFFFFFFFu, dot, 1);
+        if (slane == 0) {
+            total = fmaf(s_w[h], fmaxf(0.0f, dot), total);
+        }
+    }
+    if (slane == 0) {
+        scores[(int64_t)t * score_stride + compact] = valid ? total : -1e30f;
+    }
+}
+
+__global__ void k_dsa_remap_topk(int32_t* __restrict__ topk_out,
+                                 const int32_t* __restrict__ cand, int topk) {
+    const int i = (int)blockIdx.x * (int)blockDim.x + (int)threadIdx.x;
+    if (i < topk && topk_out[i] >= 0) topk_out[i] = cand[topk_out[i]];
+}
+
 __device__ __forceinline__ void nc_amax_to_ue8m0(float amax, uint8_t& ue8m0, float& inv) {
     if (amax > 0.0f) {
         const float req = amax * (1.0f / 448.0f);
