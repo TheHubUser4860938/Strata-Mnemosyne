@@ -208,6 +208,35 @@ inline uint8_t* nc_host_arena_alloc(size_t bytes, int dev_id, bool& pinned_out)
     return static_cast<uint8_t*>(p);
 }
 
+// Phase 3.3b: pack BF16 [N,K] (K%32==0) into MXFP4 E2M1 nibbles + UE8M0 scales.
+static void nc_pack_mxfp4_host(const uint16_t* bf16, uint8_t* packed, uint8_t* scales,
+                               int64_t N, int64_t K)
+{
+    const int64_t nblk = N * (K / 32);
+    for (int64_t b = 0; b < nblk; ++b) {
+        const uint16_t* row = bf16 + b * 32;
+        float amax = 0.f;
+        for (int j = 0; j < 32; ++j)
+            amax = std::fmax(amax, std::fabs(host_bf16_to_f32(row[j])));
+        uint8_t* pk = packed + b * 16;
+        if (amax <= 0.f) { scales[b] = 0; std::memset(pk, 0, 16); continue; }
+        int fe = 0;
+        const float fm = std::frexp(amax / 6.0f, &fe);
+        int eexp = (fm <= 0.5f) ? fe - 1 : fe;
+        eexp = std::max(-126, std::min(126, eexp));
+        scales[b] = (uint8_t)(eexp + 127);
+        const float inv = std::ldexp(1.0f, -eexp);
+        for (int j = 0; j < 32; ++j) {
+            const float v = host_bf16_to_f32(row[j]);
+            const float a = std::fabs(v) * inv;
+            const uint32_t mag = (a < 0.25f) ? 0u : (a < 0.75f) ? 1u : (a < 1.25f) ? 2u : (a < 1.75f) ? 3u
+                                 : (a < 2.5f) ? 4u : (a < 3.5f) ? 5u : (a < 5.0f) ? 6u : 7u;
+            const uint32_t nib = mag | (v < 0.f ? 8u : 0u);
+            pk[j >> 1] |= (uint8_t)(nib << (4 * (j & 1)));
+        }
+    }
+}
+
 struct MoeLayerWeights {
     float*         d_shortcut_read_logit = nullptr;
     __nv_bfloat16* shortcut_pre_norm = nullptr;
@@ -216,6 +245,10 @@ struct MoeLayerWeights {
     NcLinearWeight down_proj, up_proj;
     __nv_bfloat16* latent_norm = nullptr;
     NcLinearWeight shared_w1, shared_w2;
+    // Phase 3.3b experiment: MXFP4-packed shared weights for grouped FP8 prefill.
+    uint8_t* sh1_packed = nullptr; uint8_t* sh1_scale = nullptr;
+    uint8_t* sh2_packed = nullptr; uint8_t* sh2_scale = nullptr;
+    bool shared_fp8_ready = false;
 
     // Per-layer expert geometry & format (MXFP4, K-quant Q4_K/Q6_K/Q5_K/Q3_K/Q8_0, or Strata S_K!)
     ExpertBytes eb;
@@ -412,6 +445,9 @@ struct GpuCtx {
     size_t gdp_arena_bytes = 0;
     size_t gdp_arena_off = 0;
     size_t gdp_arena_stride = 0;
+    // Phase 3.3b: shared-expert grouped-FP8 scratch (1 group + identity ids).
+    GpuExpertGroup* d_shared_grp = nullptr;
+    int32_t* d_identity_ids = nullptr;
 
     __nv_bfloat16* d_gdp_fused = nullptr;
     __nv_bfloat16* d_gdp_q = nullptr;
@@ -1599,6 +1635,34 @@ struct NcEngine::Impl {
         if (!upload_linear(g, prefix + ".routed_expert_up_proj.weight", H, L, m.up_proj, err)) return false;
         if (!upload_linear(g, prefix + ".shared_experts.w1.weight", I, H, m.shared_w1, err)) return false;
         if (!upload_linear(g, prefix + ".shared_experts.w2.weight", H, I, m.shared_w2, err)) return false;
+        {   // Phase 3.3b: optional MXFP4-packed shared copies for grouped FP8 prefill
+            static const bool sh_fp8 = []() {
+                const char* e = std::getenv("STRATA_SM89_SHARED_FP8");
+                return e && e[0] == '1';
+            }();
+            if (sh_fp8) {
+                auto pack_one = [&](const std::string& nm, int NN, int KK, uint8_t*& pk, uint8_t*& sc) -> bool {
+                    const size_t elems = (size_t)NN * (size_t)KK;
+                    std::vector<uint16_t> buf(elems);
+                    if (!st.read_bf16(nm, buf.data(), elems, err)) return false;
+                    if (!apply_qscale_if_present(nm, NN, KK, buf.data(), err)) return false;
+                    const size_t nblk = (size_t)NN * (size_t)(KK / 32);
+                    std::vector<uint8_t> packed(nblk * 16), scales(nblk);
+                    nc_pack_mxfp4_host(buf.data(), packed.data(), scales.data(), NN, KK);
+                    pk = g.dev_alloc<uint8_t>(packed.size(), err);
+                    if (!pk) return false;
+                    sc = g.dev_alloc<uint8_t>(scales.size(), err);
+                    if (!sc) return false;
+                    NC_CUDA_CHECK(cudaMemcpy(pk, packed.data(), packed.size(), cudaMemcpyHostToDevice));
+                    NC_CUDA_CHECK(cudaMemcpy(sc, scales.data(), scales.size(), cudaMemcpyHostToDevice));
+                    return true;
+                };
+                if (!pack_one(prefix + ".shared_experts.w1.weight", I, H, m.sh1_packed, m.sh1_scale) ||
+                    !pack_one(prefix + ".shared_experts.w2.weight", H, I, m.sh2_packed, m.sh2_scale))
+                    return false;
+                m.shared_fp8_ready = true;
+            }
+        }
 
         m.slices.resize((size_t)E);
         for (int e = 0; e < E; ++e) {
@@ -2623,6 +2687,22 @@ struct NcEngine::Impl {
                           const __nv_bfloat16* ffn_in, __nv_bfloat16* shared_out, int T,
                           const uint8_t* ffn_q8 = nullptr) {
         const int I = cfg.expert_hidden_dim;
+        // Phase 3.3b experiment: grouped FP8 prefill for the shared expert.
+        // MEASURED NEGATIVE (2026-12-18): MXFP4-packed shared + residual FP8
+        // paired KL @8K = 0.080 nats (gate 0.008) and pp slower (single-group
+        // grid starves SMs: 32 blocks). Kept env-gated OFF; do not enable.
+        {
+            static const bool sh_fp8 = []() {
+                const char* e = std::getenv("STRATA_SM89_SHARED_FP8");
+                return e && e[0] == '1';
+            }();
+            if (sh_fp8 && m.shared_fp8_ready && T >= 32) {
+                nc_mxfp4_shared_fp8(ffn_in, shared_out, m.sh1_packed, m.sh1_scale,
+                                    m.sh2_packed, m.sh2_scale, g.d_identity_ids, g.d_shared_grp,
+                                    g.d_shared_inter, T, cfg.dim, I, cfg.clamp_scale, g.stream);
+                return;
+            }
+        }
         nc_linear(g.cublas, ffn_in, m.shared_w1, g.d_shared_inter, T, g.d_fp8_deq, g.stream, ffn_q8, g.d_act_q8, g.fp8_deq_elems);
         uint8_t* sh_q8 = (T <= 6 && nc_qtype_is_kquant(m.shared_w2.qtype)) ? g.d_act_q8 : nullptr;
         nc_clamped_relu2_inplace(g.d_shared_inter, (int64_t)T * I, cfg.clamp_scale, g.stream, sh_q8, I);
@@ -3848,6 +3928,14 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!(g.d_task_tok = g.dev_alloc<int32_t>((size_t)Tmax * K, err))) return false;
         if (!(g.d_task_wt  = g.dev_alloc<float>((size_t)Tmax * K, err))) return false;
         if (!(g.d_groups   = g.dev_alloc<GpuExpertGroup>((size_t)Tmax * K, err))) return false;
+        if (!(g.d_shared_grp = g.dev_alloc<GpuExpertGroup>(1, err))) return false;
+        if (!(g.d_identity_ids = g.dev_alloc<int32_t>((size_t)Tmax, err))) return false;
+        {
+            std::vector<int32_t> ids((size_t)Tmax);
+            for (int32_t i = 0; i < Tmax; ++i) ids[(size_t)i] = i;
+            NC_CUDA_CHECK(cudaMemcpy(g.d_identity_ids, ids.data(),
+                                       (size_t)Tmax * sizeof(int32_t), cudaMemcpyHostToDevice));
+        }
         if (impl_->is_gguf || nc_dense_q8_enabled()) {
             const int max_act_k = std::max({2 * H, cfg_.hidden_dim, I, cfg_.n_heads * cfg_.head_dim, cfg_.gdp_o_dim()});
             if (!(g.d_act_q8       = g.dev_alloc<uint8_t>((size_t)6 * nc_act_img_col_bytes(max_act_k), err))) return false;

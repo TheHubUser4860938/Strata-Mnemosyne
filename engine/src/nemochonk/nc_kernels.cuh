@@ -305,6 +305,14 @@ void nc_mxfp4_experts_gpu_grouped(
     int latent_dim, int inter_dim, float clamp_scale,
     cudaStream_t stream, bool use_tc = false);
 
+// Phase 3.3b: shared-expert grouped FP8 prefill (MXFP4-packed shared weights).
+void nc_mxfp4_shared_fp8(
+    const __nv_bfloat16* ffn_in, __nv_bfloat16* shared_out,
+    const uint8_t* w1p, const uint8_t* w1s, const uint8_t* w2p, const uint8_t* w2s,
+    const int32_t* identity_ids, GpuExpertGroup* d_grp,
+    __nv_bfloat16* inter_scratch, int T, int H, int I, float clamp_scale,
+    cudaStream_t stream);
+
 void nc_kquant_experts_gpu_batched(
     NcQuantType w1_qt, NcQuantType w2_qt,
     const __nv_bfloat16* latent_in, int n_tokens,
