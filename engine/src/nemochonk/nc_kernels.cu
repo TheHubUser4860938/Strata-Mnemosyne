@@ -831,7 +831,7 @@ __global__ void __launch_bounds__(128, 4)
 k_bf16_gemv_m1(const __nv_bfloat16* __restrict__ A,
                const __nv_bfloat16* __restrict__ W,
                OutT* __restrict__ C,
-               int N, int K) {
+               int N, int K, int splits = 1, float* partials = nullptr) {
     const int warp_in_blk = threadIdx.x >> 5;
     const int lane        = threadIdx.x & 31;
     const int row         = blockIdx.x * 4 + warp_in_blk;
@@ -841,8 +841,12 @@ k_bf16_gemv_m1(const __nv_bfloat16* __restrict__ A,
     const uint4* w_row = reinterpret_cast<const uint4*>(W + (int64_t)row * K);
     const uint4* a_row = reinterpret_cast<const uint4*>(A);
 
+    // Part B4: blockIdx.z selects the K segment; partials land in scratch
+    // for a fixed-order deterministic reduction (no atomics).
+    const int seg = (K8 + splits - 1) / splits;
+    const int j0 = blockIdx.z * seg, j1 = min(j0 + seg, K8);
     float acc0 = 0.0f, acc1 = 0.0f;
-    for (int j = lane; j < K8; j += 32) {
+    for (int j = lane + j0; j < j1; j += 32) {
         uint4 wv = nc_ld_cs_u4(w_row + j);
         uint4 av = __ldg(a_row + j);
         float2 w0 = nc_bf162_to_f32x2_dev(wv.x), a0 = nc_bf162_to_f32x2_dev(av.x);
@@ -854,7 +858,8 @@ k_bf16_gemv_m1(const __nv_bfloat16* __restrict__ A,
     }
     float s = warp_reduce_sum(acc0 + acc1);
     if (lane == 0) {
-        if constexpr (std::is_same_v<OutT, __nv_bfloat16>) C[row] = nc_f32_to_bf16_dev(s);
+        if (partials) partials[(int64_t)row * splits + blockIdx.z] = s;
+        else if constexpr (std::is_same_v<OutT, __nv_bfloat16>) C[row] = nc_f32_to_bf16_dev(s);
         else C[row] = s;
     }
 }
@@ -864,7 +869,7 @@ __global__ void __launch_bounds__(128, 4)
 k_bf16_gemv_m(const __nv_bfloat16* __restrict__ A,
               const __nv_bfloat16* __restrict__ W,
               OutT* __restrict__ C,
-              int N, int K) {
+              int N, int K, int splits = 1, float* partials = nullptr) {
     const int warp_in_blk = threadIdx.x >> 5;
     const int lane        = threadIdx.x & 31;
     const int row         = blockIdx.x * 4 + warp_in_blk;
@@ -877,7 +882,9 @@ k_bf16_gemv_m(const __nv_bfloat16* __restrict__ A,
     #pragma unroll
     for (int m = 0; m < M_CONST; ++m) acc[m] = 0.0f;
 
-    for (int j = lane; j < K8; j += 32) {
+    const int seg = (K8 + splits - 1) / splits;
+    const int j0 = blockIdx.z * seg, j1 = min(j0 + seg, K8);
+    for (int j = lane + j0; j < j1; j += 32) {
         uint4 wv = nc_ld_cs_u4(w_row + j);
         float2 w0 = nc_bf162_to_f32x2_dev(wv.x);
         float2 w1 = nc_bf162_to_f32x2_dev(wv.y);
@@ -901,7 +908,8 @@ k_bf16_gemv_m(const __nv_bfloat16* __restrict__ A,
     for (int m = 0; m < M_CONST; ++m) {
         float s = warp_reduce_sum(acc[m]);
         if (lane == 0) {
-            if constexpr (std::is_same_v<OutT, __nv_bfloat16>)
+            if (partials) partials[((int64_t)m * N + row) * splits + blockIdx.z] = s;
+            else if constexpr (std::is_same_v<OutT, __nv_bfloat16>)
                 C[(int64_t)m * N + row] = nc_f32_to_bf16_dev(s);
             else
                 C[(int64_t)m * N + row] = s;
@@ -909,10 +917,79 @@ k_bf16_gemv_m(const __nv_bfloat16* __restrict__ A,
     }
 }
 
+// Part B4: fixed-order deterministic reduction of split-K partials.
+template <typename OutT>
+__global__ void k_bf16_splitk_reduce(const float* __restrict__ partials,
+                                     OutT* __restrict__ C, int64_t mn, int splits) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= mn) return;
+    float s = 0.0f;
+    for (int z = 0; z < splits; ++z) s += partials[i * splits + z];
+    if constexpr (std::is_same_v<OutT, __nv_bfloat16>) C[i] = nc_f32_to_bf16_dev(s);
+    else C[i] = s;
+}
+
 template <typename OutT>
 static void launch_bf16_gemv_small(const __nv_bfloat16* A, const __nv_bfloat16* W,
                                    OutT* C, int M, int N, int K, cudaStream_t stream) {
+    // Part B4: MaxL1 carveout for the 0-SMEM GEMV kernels (once per process).
+#if !defined(STRATA_USE_HIP)
+    static const bool maxl1_done = []() {
+        if (nc_sm89_toggles().maxl1) {  // == nc_sm89_maxl1_enabled() (defined later in this TU)
+            auto setl1 = [](const void* fn) {
+                (void)cudaFuncSetAttribute(fn, cudaFuncAttributePreferredSharedMemoryCarveout,
+                                           cudaSharedmemCarveoutMaxL1);
+            };
+            setl1((const void*)k_bf16_gemv_m1<__nv_bfloat16>);
+            setl1((const void*)k_bf16_gemv_m1<float>);
+            setl1((const void*)k_bf16_gemv_m<__nv_bfloat16, 2>);
+            setl1((const void*)k_bf16_gemv_m<__nv_bfloat16, 3>);
+            setl1((const void*)k_bf16_gemv_m<__nv_bfloat16, 4>);
+            setl1((const void*)k_bf16_gemv_m<__nv_bfloat16, 5>);
+            setl1((const void*)k_bf16_gemv_m<__nv_bfloat16, 6>);
+            setl1((const void*)k_bf16_gemv_m<float, 2>);
+            setl1((const void*)k_bf16_gemv_m<float, 3>);
+            setl1((const void*)k_bf16_gemv_m<float, 4>);
+            setl1((const void*)k_bf16_gemv_m<float, 5>);
+            setl1((const void*)k_bf16_gemv_m<float, 6>);
+        }
+        return true;
+    }();
+    (void)maxl1_done;
+#endif
     const int blocks = (N + 3) / 4;
+    // Part B4: narrow-N Split-K (STRATA_SM89_BF16_SPLITK=2|4). The unsplit
+    // grid is (N+3)/4 blocks (32 @N=128 .. 256 @N=1024) on 128 SMs; splitting
+    // K multiplies occupancy for the latency-bound small linears (down_proj,
+    // gate, indexer projections). Partials use a never-freed per-device
+    // scratch (<= 4*1024*4 floats by the gate below) + fixed-order reduce.
+    const int sk = nc_sm89_toggles().bf16_splitk;
+    if (sk > 1 && M >= 1 && M <= 4 && N <= 1024 && K >= 1536) {
+        static float* sk_partials[8] = {};
+        int dev = 0;
+        if (cudaGetDevice(&dev) == cudaSuccess && dev >= 0 && dev < 8) {
+            if (!sk_partials[dev]) {
+                if (cudaMalloc(&sk_partials[dev], (size_t)4 * 1024 * 4 * sizeof(float)) != cudaSuccess) {
+                    (void)cudaGetLastError();
+                    sk_partials[dev] = nullptr;
+                }
+            }
+            if (sk_partials[dev]) {
+                float* partials = sk_partials[dev];
+                dim3 grid(blocks, 1, (unsigned)sk);
+                switch (M) {
+                    case 1: k_bf16_gemv_m1<OutT><<<grid, 128, 0, stream>>>(A, W, C, N, K, sk, partials); break;
+                    case 2: k_bf16_gemv_m<OutT, 2><<<grid, 128, 0, stream>>>(A, W, C, N, K, sk, partials); break;
+                    case 3: k_bf16_gemv_m<OutT, 3><<<grid, 128, 0, stream>>>(A, W, C, N, K, sk, partials); break;
+                    default: k_bf16_gemv_m<OutT, 4><<<grid, 128, 0, stream>>>(A, W, C, N, K, sk, partials); break;
+                }
+                const int64_t mn = (int64_t)M * N;
+                k_bf16_splitk_reduce<OutT><<<(int)((mn + 255) / 256), 256, 0, stream>>>(
+                    partials, C, mn, sk);
+                return;
+            }
+        }
+    }
     switch (M) {
         case 1: k_bf16_gemv_m1<OutT><<<blocks, 128, 0, stream>>>(A, W, C, N, K); break;
         case 2: k_bf16_gemv_m<OutT, 2><<<blocks, 128, 0, stream>>>(A, W, C, N, K); break;

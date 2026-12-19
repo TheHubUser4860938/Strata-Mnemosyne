@@ -402,3 +402,13 @@ free_b delta after Phase 2, not assumed from gap.
   mapped group reads are latency-bound); ZEROCOPY 101-106 (neutral);
   both 97-100. Both stay opt-in default OFF.
 - KL both-on vs FAST=0 (chat reference): 1.7e-07 nats PASS.
+
+## Phase 11 Part B4 (2026-12-19, narrow-N BF16 split-K)
+
+- STRATA_SM89_BF16_SPLITK=2|4: k_bf16_gemv_m1/m gain blockIdx.z K-segment
+  slicing into a never-freed partials scratch + fixed-order reduce kernel
+  (no atomics). Gated M<=4 && N<=1024 && K>=1536 in launch_bf16_gemv_small.
+- cudaSharedmemCarveoutMaxL1 applied to all GEMV instantiations (once).
+- Measured tg256: sk1 98-101, sk2 98-101, sk4 97-101 tok/s - neutral
+  (small linears are launch/latency bound at decode scale). Default 1.
+- nc_unit_test PASS at BF16_SPLITK=1/2/4; PTXAS 0 spills.

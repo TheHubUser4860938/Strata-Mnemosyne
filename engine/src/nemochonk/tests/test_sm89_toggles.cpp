@@ -21,7 +21,7 @@ const char* kKeys[] = {
     "STRATA_SM89_GRP_CAP_TC", "STRATA_SM89_GRP_CAP_BASE", "STRATA_SM89_FP8GEMM",
     "STRATA_SM89_FP8_BN", "STRATA_SM89_FP8_STAGES", "STRATA_SM89_VRAM_ALLOWANCE_MIB",
     "STRATA_SM89_GDP_Q8", "STRATA_SM89_PREQUANT_A",
-    "STRATA_SM89_KCOPY", "STRATA_SM89_CPU_ZEROCOPY",
+    "STRATA_SM89_KCOPY", "STRATA_SM89_CPU_ZEROCOPY", "STRATA_SM89_BF16_SPLITK",
 };
 
 int g_fails = 0;
@@ -99,6 +99,10 @@ int main(int argc, char** argv) {
     } else if (std::strcmp(kase, "kcopy_on") == 0) {
         S("STRATA_SM89_KCOPY=1");
         S("STRATA_SM89_CPU_ZEROCOPY=1");
+    } else if (std::strcmp(kase, "bf16splitk_2") == 0) {
+        S("STRATA_SM89_BF16_SPLITK=2");
+    } else if (std::strcmp(kase, "bf16splitk_garbage") == 0) {
+        S("STRATA_SM89_BF16_SPLITK=3x");  // unrecognized -> warn + default 1
     } else if (std::strcmp(kase, "defaults") != 0) {
         std::printf("unknown case %s\n", kase);
         return 2;
@@ -157,7 +161,10 @@ int main(int argc, char** argv) {
     if (std::strcmp(kase, "defaults") == 0) {
         chk("kcopy", t.kcopy, 0);
         chk("cpu_zerocopy", t.cpu_zerocopy, 0);
+        chk("bf16_splitk", t.bf16_splitk, 1);
     }
+    if (std::strcmp(kase, "bf16splitk_2") == 0) chk("bf16_splitk", t.bf16_splitk, 2);
+    if (std::strcmp(kase, "bf16splitk_garbage") == 0) chk("bf16_splitk", t.bf16_splitk, 1);
 
     std::printf("[toggles:%s] %s\n", kase, g_fails ? "FAIL" : "PASS");
     return g_fails ? 1 : 0;
