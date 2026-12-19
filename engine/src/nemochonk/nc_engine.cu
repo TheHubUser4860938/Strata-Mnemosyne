@@ -4328,9 +4328,11 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                         // PCIE=1 vs CPU pp tok/s = 1552/740 @2048, 3079/642 @8192,
                         // 3196/717 @32768 (2.1x/4.8x/4.5x; only pp512 loses ~10%).
                         // The GB/s probe already prices the link; CPU thread
-                        // count must not cliff-edge the decision.
+                        // count must not cliff-edge the decision. cold_min_t
+                        // is 1024 (not 512): measured pp512 prefers the CPU
+                        // path (~486 vs ~440 tok/s), pp>=2048 the GPU stage.
                         enable_cold_stage = true;
-                        cold_min_t = 512;
+                        cold_min_t = 1024;
                     }
                     std::fprintf(stderr, "[nc]   GPU %d PCIe H2D probe: %.1f GB/s (CPU=%d thr) -> cold-expert GPU prefill %s\n",
                                  g.dev_id, gbps, eff_cpu_thr, enable_cold_stage ? "ON" : "OFF (CPU AVX2)");
