@@ -554,6 +554,7 @@ struct GpuCtx {
     GpuGroupPacket* d_group_pkt_mapped = nullptr;
     bool            pkts_mapped = false;
     cudaEvent_t     ev_router = nullptr;
+    cudaEvent_t     ev_router_lat = nullptr;  // deferred latent_in D2H (prefill)
 
     // --cuda-graph: one executable graph per (block, T, GDP-history, q8) decode / verify segment; keys whose capture
     // failed run eagerly from then on.
@@ -658,6 +659,7 @@ struct GpuCtx {
         n_rb_desc = 0;
         rb_max_bytes = 0;
         if (ev_router) { cudaEventDestroy(ev_router); ev_router = nullptr; }
+        if (ev_router_lat) { cudaEventDestroy(ev_router_lat); ev_router_lat = nullptr; }
         if (ev_h2d_groups) { cudaEventDestroy(ev_h2d_groups); ev_h2d_groups = nullptr; }
         h2d_groups_pending = false;
         if (cublas) { cublasDestroy(cublas); cublas = nullptr; }
@@ -2786,7 +2788,14 @@ struct NcEngine::Impl {
         } else {
             cudaMemcpyAsync(g.h_topk_ids, g.d_topk_ids, (size_t)T * K * sizeof(int32_t), cudaMemcpyDeviceToHost, g.stream);
             cudaMemcpyAsync(g.h_topk_wts, g.d_topk_wts, (size_t)T * K * sizeof(float), cudaMemcpyDeviceToHost, g.stream);
-            cudaMemcpyAsync(g.h_latent_in, g.d_latent_in_f32, (size_t)T * L * sizeof(float), cudaMemcpyDeviceToHost, g.stream);
+            // Prefill latent-D2H deferral: the T*L f32 latent copy (25 MiB/layer
+            // at T=8192) is only needed when experts miss to the CPU pool (or a
+            // peer GPU); with PCIe cold staging it is pure critical-path waste
+            // sitting between the topk event and dispatch. sync_and_dispatch
+            // fetches it after the plan is known (see ev_router_lat).
+            if (capturing) {
+                cudaMemcpyAsync(g.h_latent_in, g.d_latent_in_f32, (size_t)T * L * sizeof(float), cudaMemcpyDeviceToHost, g.stream);
+            }
         }
         // Inside a --cuda-graph capture the event must be an external node, or the host wait below would not see it.
 #if defined(STRATA_USE_HIP) && !defined(cudaEventRecordExternal)
@@ -3162,6 +3171,17 @@ struct NcEngine::Impl {
             }
         }
 
+        // Deferred latent fetch (prefill): only CPU-miss or peer paths consume
+        // h_latent_in on the host. Queue the D2H now (stream-ordered before the
+        // grouped kernels execute_moe is about to launch) and wait for it here;
+        // the GPU-resident experts never needed it on the critical path.
+        if (!single_d2h && !capturing && (!plan.cpu_groups.empty() || peer.active())) {
+            cudaMemcpyAsync(g.h_latent_in, g.d_latent_in_f32, (size_t)T * L * sizeof(float),
+                            cudaMemcpyDeviceToHost, g.stream);
+            cudaEventRecord(g.ev_router_lat, g.stream);
+            cudaEventSynchronize(g.ev_router_lat);
+        }
+
         // Launch Peer GPU experts asynchronously (100% parallel with GPU0 mixer+shared+hot MoE & CPU AVX2!)
         if (plan.n_peer_tasks > 0 && peer.active()) {
             const int n_lat = T * L;
@@ -3372,11 +3392,20 @@ struct NcEngine::Impl {
                 int c_grps = 0, c_toks = 0;
                 uint8_t* h_stage_base = g.h_cold_stage[buf];
                 uint8_t* d_stage_base = g.d_cold_stage[buf];
+                // Pinned arenas (the norm after background pinning lands) copy
+                // straight to the staging slot over PCIe - the host staging
+                // memcpy was pure RAM-to-RAM waste on the critical path.
+                const bool arena_pinned = __atomic_load_n(&m.host_arena_pinned, __ATOMIC_ACQUIRE);
                 for (int si = 0; si < n_exp; ++si) {
                     const int e = plan.cold_pcie[(size_t)(base + si)].first;
                     const auto& toks = plan.cold_pcie[(size_t)(base + si)].second;
                     const size_t off = (size_t)si * m.eb.total();
-                    std::memcpy(h_stage_base + off, m.host_w1_p(e), m.eb.total());
+                    if (arena_pinned) {
+                        cudaMemcpyAsync(d_stage_base + off, m.host_w1_p(e), m.eb.total(),
+                                        cudaMemcpyHostToDevice, g.copy_stream);
+                    } else {
+                        std::memcpy(h_stage_base + off, m.host_w1_p(e), m.eb.total());
+                    }
                     const uint8_t* dw1_p = d_stage_base + off;
                     const uint8_t* dw1_s = dw1_p + m.eb.w1_packed;
                     const uint8_t* dw2_p = dw1_s + m.eb.w1_scale;
@@ -3398,8 +3427,10 @@ struct NcEngine::Impl {
                         c_toks += c;
                     }
                 }
-                cudaMemcpyAsync(g.d_cold_stage[buf], g.h_cold_stage[buf], (size_t)n_exp * m.eb.total(),
-                                cudaMemcpyHostToDevice, g.copy_stream);
+                if (!arena_pinned) {
+                    cudaMemcpyAsync(g.d_cold_stage[buf], g.h_cold_stage[buf], (size_t)n_exp * m.eb.total(),
+                                    cudaMemcpyHostToDevice, g.copy_stream);
+                }
                 cudaMemcpyAsync(g.d_cold_groups[buf], g.h_cold_groups[buf], (size_t)c_grps * sizeof(GpuExpertGroup),
                                 cudaMemcpyHostToDevice, g.copy_stream);
                 cudaMemcpyAsync(g.d_cold_tok[buf], g.h_cold_tok[buf], (size_t)c_toks * sizeof(int32_t),
@@ -4132,6 +4163,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             NC_CUDA_CHECK(cudaMallocHost(&g.h_group_pkt, (size_t)GpuCtx::GROUP_PKT_RING * sizeof(GpuGroupPacket)));
         }
         NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.ev_router, cudaEventDisableTiming));
+        NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.ev_router_lat, cudaEventDisableTiming));
         NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.ev_h2d_groups, cudaEventDisableTiming));
         for (int ri = 0; ri < GpuCtx::CPU_OUT_RING; ++ri) {
             if (nc_sm89_toggles().cpu_zerocopy) {
@@ -4462,7 +4494,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             }
         }
         if (enable_cold_stage) {
-            const int cslots = std::clamp((int)((32ULL << 20) / impl_->max_eb_total), 4, 32);
+            const int cslots = std::clamp((int)((128ULL << 20) / impl_->max_eb_total), 4, 64);
             const size_t max_tk = (size_t)Tmax * (size_t)cfg_.num_experts_per_tok;
             bool ok_cold = true;
             for (int bi = 0; bi < GpuCtx::COLD_STAGE_BUFS && ok_cold; ++bi) {
