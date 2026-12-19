@@ -2678,6 +2678,8 @@ struct NcEngine::Impl {
         int  n_gpu_groups = 0;
         int  n_peer_tasks = 0;
         int  n_peer_groups = 0;
+        int  max_gpu_grp_cnt = 0;   // Part B5: CNT dispatch bound (host-known)
+        int  max_peer_grp_cnt = 0;
         int  pkt_slot = -1;
         int  peer_pkt_slot = -1;
         int  grp_pkt_slot = -1;
@@ -2789,6 +2791,8 @@ struct NcEngine::Impl {
         plan.n_gpu_groups = 0;
         plan.n_peer_tasks = 0;
         plan.n_peer_groups = 0;
+        plan.max_gpu_grp_cnt = 0;
+        plan.max_peer_grp_cnt = 0;
         plan.pkt_slot = -1;
         plan.peer_pkt_slot = -1;
         plan.grp_pkt_slot = -1;
@@ -3048,6 +3052,7 @@ struct NcEngine::Impl {
                         grp.w2_scale   = m.gpu_w2_s(slot, m.eb);
                         grp.tok_offset = tok_off;
                         grp.count      = c;
+                        plan.max_gpu_grp_cnt = std::max(plan.max_gpu_grp_cnt, c);
                         g_grps_dst[grp_cnt++] = grp;
                         for (int j = 0; j < c; ++j) {
                             g_toks_dst[tok_off + j] = gb[i + j].first;
@@ -3069,6 +3074,7 @@ struct NcEngine::Impl {
                             grp.w2_scale   = m.peer_w2_s(pslot, m.eb);
                             grp.tok_offset = p_tok_off;
                             grp.count      = c;
+                            plan.max_peer_grp_cnt = std::max(plan.max_peer_grp_cnt, c);
                             p_grps_dst[p_grp_cnt++] = grp;
                             for (int j = 0; j < c; ++j) {
                                 p_toks_dst[p_tok_off + j] = pb[i + j].first;
@@ -3218,7 +3224,7 @@ struct NcEngine::Impl {
                         p_toks, p_wts, peer.d_moe_inter, peer.d_latent_accum,
                         L, cfg.expert_hidden_dim, cfg.clamp_scale, peer.stream,
                         (T >= 32 && peer.sm_version >= 80 && !m.slices.empty() && m.slices[0].fmt == ExpertFmt::MXFP4),
-                        T, plan.n_peer_tasks);
+                        T, plan.n_peer_tasks, plan.max_peer_grp_cnt);
                 }
             }
             if (peer_direct_signal) {
@@ -3313,7 +3319,7 @@ struct NcEngine::Impl {
                     dg_toks, dg_wts, g.d_moe_inter, g.d_latent_accum,
                     L, I, cfg.clamp_scale, g.stream,
                     (T >= 32 && g.sm_version >= 80 && !m.slices.empty() && m.slices[0].fmt == ExpertFmt::MXFP4),
-                    T, plan.n_gpu_tasks);
+                    T, plan.n_gpu_tasks, plan.max_gpu_grp_cnt);
             }
         }
 

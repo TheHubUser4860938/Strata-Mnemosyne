@@ -412,3 +412,13 @@ free_b delta after Phase 2, not assumed from gap.
 - Measured tg256: sk1 98-101, sk2 98-101, sk4 97-101 tok/s - neutral
   (small linears are launch/latency bound at decode scale). Default 1.
 - nc_unit_test PASS at BF16_SPLITK=1/2/4; PTXAS 0 spills.
+
+## Phase 11 Part B5 (2026-12-19, CNT=1..4 grouped specialization)
+
+- k_mxfp4_w1_act_grouped / k_mxfp4_w2_accum_grouped templated on
+  CNT_MAX in {1,2,3,4,8}; host dispatches by the plan's true max group
+  count (tracked in MoeDispatchPlan from group formation). Arithmetic
+  per group is unchanged (same FMA order, m<cnt breaks identical).
+- MaxL1 carveout applied to all act/accum grouped instantiations.
+- MTP verify tg (d=2, tg256): before 104/112/114, after 105/114/112
+  tok/s - neutral. Kept always-on (exact dispatch, 0 spills).

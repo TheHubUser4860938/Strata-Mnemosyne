@@ -309,7 +309,8 @@ void nc_mxfp4_w1_act_grouped(
     const GpuExpertGroup* d_groups, int n_groups,
     const int32_t* d_group_tok_ids,
     __nv_bfloat16* inter_out,
-    int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream);
+    int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream,
+    int max_cnt = 8);  // Part B5: caller-guaranteed max group count (<=8)
 
 void nc_mxfp4_experts_gpu_grouped(
     const __nv_bfloat16* latent_in,
@@ -320,7 +321,7 @@ void nc_mxfp4_experts_gpu_grouped(
     float* latent_accum,
     int latent_dim, int inter_dim, float clamp_scale,
     cudaStream_t stream, bool use_tc = false,
-    int n_tokens = 0, int n_task_rows = 0);  // Part B1: >0 enables PREQUANT_A paths
+    int n_tokens = 0, int n_task_rows = 0, int max_cnt = 8);  // Part B1 PREQUANT_A; Part B5 max group count
 
 void nc_kquant_experts_gpu_batched(
     NcQuantType w1_qt, NcQuantType w2_qt,
