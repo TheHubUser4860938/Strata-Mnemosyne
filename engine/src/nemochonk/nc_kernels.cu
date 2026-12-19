@@ -1,5 +1,6 @@
 // engine/src/nemochonk/nc_kernels.cu - Multi-SM (sm_75..sm_120) roofline CUDA kernels for Mistral 5 NemoChonk.
 #include "nc_kernels.cuh"
+#include "nc_sm89_ada.cuh" // Phase 3.3: sm_89 FP8 MMA primitives
 #include "strata/kernels/dp4a.hpp"
 
 #if !defined(STRATA_USE_HIP)
@@ -3599,11 +3600,52 @@ __device__ __forceinline__ void nc_mma_mxfp8_m16n8k32(float (&d)[4], const uint3
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]),
           "r"(b0), "r"(b1), "r"(sfa), "r"(sfb));
 }
+#endif // sm_120-only block-scale MMA helpers (nc_smem_u32/nc_ldsm4/nc_mma_mxfp8)
+
+// Phase 3.3: generic FP8 pack helpers, shared by the sm_120 branch and the
+// sm_89 FP8 kernels below. Scalar RN-even pack is the non-sm_89 fallback.
+__device__ __forceinline__ uint8_t nc_f32_to_e4m3_scalar(float f)
+{
+    if (f != f) return 0x7F; // NaN
+    const uint32_t x = __float_as_uint(f);
+    const uint32_t sign = (x >> 24) & 0x80u;
+    const uint32_t ax = x & 0x7FFFFFFFu;
+    if (ax == 0) return (uint8_t)sign;
+    const int e = (int)((ax >> 23) & 0xFFu) - 127;
+    const uint32_t mant = ax & 0x7FFFFFu;
+    int E = e + 7;
+    if (E >= 0) {
+        uint32_t m = mant >> 20;
+        const uint32_t rem = mant & 0xFFFFFu;
+        if (rem > 0x80000u || (rem == 0x80000u && (m & 1u))) {
+            ++m;
+            if (m == 8) { m = 0; ++E; }
+        }
+        if (E > 15 || (E == 15 && m > 6)) return (uint8_t)(sign | 0x7Eu); // satfinite
+        return (uint8_t)(sign | ((uint32_t)E << 3) | m);
+    }
+    const int shift = 17 - e;
+    if (shift >= 25) return (uint8_t)sign;
+    const uint32_t sig = 0x800000u | mant;
+    uint32_t m = sig >> shift;
+    const uint32_t rem = sig & ((1u << shift) - 1u);
+    const uint32_t halfway = 1u << (shift - 1);
+    if (rem > halfway || (rem == halfway && (m & 1u))) ++m;
+    return (uint8_t)(sign | m);
+}
+
 __device__ __forceinline__ uint32_t nc_pack_e4m3x4(float f0, float f1, float f2, float f3) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890 && !defined(STRATA_USE_HIP)
     uint16_t lo, hi;
     asm("cvt.rn.satfinite.e4m3x2.f32 %0, %2, %1;\n" : "=h"(lo) : "f"(f0), "f"(f1));
     asm("cvt.rn.satfinite.e4m3x2.f32 %0, %2, %1;\n" : "=h"(hi) : "f"(f2), "f"(f3));
     return (uint32_t)lo | ((uint32_t)hi << 16);
+#else
+    return (uint32_t)nc_f32_to_e4m3_scalar(f0) |
+           ((uint32_t)nc_f32_to_e4m3_scalar(f1) << 8) |
+           ((uint32_t)nc_f32_to_e4m3_scalar(f2) << 16) |
+           ((uint32_t)nc_f32_to_e4m3_scalar(f3) << 24);
+#endif
 }
 __device__ __forceinline__ void nc_amax_to_ue8m0(float amax, uint8_t& ue8m0, float& inv) {
     if (amax > 0.0f) {
@@ -3626,7 +3668,6 @@ __device__ __forceinline__ uint8_t nc_e2m1_to_e4m3_u8(uint32_t nib) {
     };
     return LUT[nib & 15u];
 }
-#endif
 
 // Tensor Core Grouped Prefill W1+ReLU^2 (sm_120a native mxf8f6f4 block-scaled MMA, sm_80..sm_90 WMMA BF16)
 template <bool STREAM>
@@ -4059,6 +4100,498 @@ __global__ void __launch_bounds__(64, 8) k_mxfp4_w2_tc_grouped(
 #endif
 }
 
+// ============================================================================
+// 6b2. Phase 3.3: sm_89 FP8 MMA grouped MXFP4 prefill (f32 acc, manual scales)
+// Mirrors the sm_120 branch's A-quantization (per-(token,blk32) UE8M0) but
+// uses mma.sync.aligned.m16n8k32 f32-acc with per-k32 scale epilogues.
+// STRATA_SM89_FP8GEMM=0 disables; default follows STRATA_SM89_FAST (sm_89 only).
+// STRATA_SM89_FP8_BN=64|128 tile rows, STRATA_SM89_FP8_STAGES=2|3|4 cp.async depth.
+// ============================================================================
+template <int STAGES, int BN>
+__global__ void __launch_bounds__(128, 4) k_mxfp4_w1_fp8_grouped(
+    const __nv_bfloat16* __restrict__ latent_in,
+    const GpuExpertGroup* __restrict__ groups,
+    const int32_t* __restrict__ group_tok_ids,
+    __nv_bfloat16* __restrict__ inter_out,
+    int inter_dim, int latent_dim, float clamp_scale, float inv_clamp)
+{
+#if NC_SM89_ADA_DEVICE
+    constexpr int BM = 32;
+    __shared__ __align__(16) uint8_t s_Aq[STAGES][BM * 32];
+    __shared__ uint8_t s_Asc[STAGES][BM];
+    // Phase 3.3 residual correction: second FP8 quantization of the residual
+    // (x - deq(xq)) restores ~7-bit effective mantissa; naive single-pass
+    // FP8 measured KL 0.0146 nats @8K (> 0.008 gate, jitter 0.0036).
+    __shared__ __align__(16) uint8_t s_Aq2[STAGES][BM * 32];
+    __shared__ uint8_t s_Asc2[STAGES][BM];
+    __shared__ __align__(16) uint8_t s_W[STAGES][BN * 16];
+    __shared__ uint8_t s_Wsc[STAGES][BN];
+
+    const GpuExpertGroup grp = groups[blockIdx.y];
+    const int tid = threadIdx.x;
+    const int warp = tid >> 5, lane = tid & 31;
+    const int gid = lane >> 2, ltid = lane & 3;
+    const int row0 = blockIdx.x * BN;
+    const int cnt = grp.count;
+    if (row0 >= inter_dim || cnt <= 0) return;
+    const int wm = warp >> 1, wn = warp & 1;
+    const int n_blocks = latent_dim >> 5;
+
+    auto quantize_A = [&](int stage, int blk, int tc32, int t0) {
+        const int r = tid >> 2;          // 0..31 token row
+        const int ql = tid & 3;
+        float f[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        float amax = 0.f;
+        if (r < tc32) {
+            const int tok = group_tok_ids[grp.tok_offset + t0 + r];
+            const uint4 v = __ldg(reinterpret_cast<const uint4*>(
+                latent_in + (int64_t)tok * latent_dim + blk * 32 + ql * 8));
+            float2 p0 = nc_bf162_to_f32x2_dev(v.x);
+            float2 p1 = nc_bf162_to_f32x2_dev(v.y);
+            float2 p2 = nc_bf162_to_f32x2_dev(v.z);
+            float2 p3 = nc_bf162_to_f32x2_dev(v.w);
+            f[0] = p0.x; f[1] = p0.y; f[2] = p1.x; f[3] = p1.y;
+            f[4] = p2.x; f[5] = p2.y; f[6] = p3.x; f[7] = p3.y;
+            #pragma unroll
+            for (int i = 0; i < 8; ++i) amax = fmaxf(amax, fabsf(f[i]));
+        }
+        amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, 1));
+        amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, 2));
+        uint8_t ue8 = 1u;
+        float inv = 0.f;
+        nc_amax_to_ue8m0(amax, ue8, inv);
+        if (ql == 0) s_Asc[stage][r] = ue8;
+        const uint2 pk = make_uint2(
+            nc_pack_e4m3x4(f[0] * inv, f[1] * inv, f[2] * inv, f[3] * inv),
+            nc_pack_e4m3x4(f[4] * inv, f[5] * inv, f[6] * inv, f[7] * inv));
+        *reinterpret_cast<uint2*>(&s_Aq[stage][r * 32 + ql * 8]) = pk;
+        // Residual pass: r_i = f_i - deq(packed_i) * asc; quantize again.
+        const float asc = d_e8m0_to_f32(ue8);
+        float res[8];
+        float amax2 = 0.f;
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const uint32_t word = (i < 4) ? pk.x : pk.y;
+            const uint8_t byte = (uint8_t)(word >> (8 * (i & 3)));
+            res[i] = f[i] - d_fp8_e4m3_to_f32(byte) * asc;
+            amax2 = fmaxf(amax2, fabsf(res[i]));
+        }
+        amax2 = fmaxf(amax2, __shfl_xor_sync(0xFFFFFFFFu, amax2, 1));
+        amax2 = fmaxf(amax2, __shfl_xor_sync(0xFFFFFFFFu, amax2, 2));
+        uint8_t ue82 = 1u;
+        float inv2 = 0.f;
+        nc_amax_to_ue8m0(amax2, ue82, inv2);
+        if (ql == 0) s_Asc2[stage][r] = ue82;
+        *reinterpret_cast<uint2*>(&s_Aq2[stage][r * 32 + ql * 8]) = make_uint2(
+            nc_pack_e4m3x4(res[0] * inv2, res[1] * inv2, res[2] * inv2, res[3] * inv2),
+            nc_pack_e4m3x4(res[4] * inv2, res[5] * inv2, res[6] * inv2, res[7] * inv2));
+    };
+    auto load_W = [&](int stage, int blk) {
+        if (tid < BN) {
+            const int gr = row0 + tid;
+            uint8_t* dst = &s_W[stage][tid * 16];
+            if (gr < inter_dim) {
+                cp_async_cg_16(dst, grp.w1_packed + (int64_t)gr * (latent_dim >> 1) + blk * 16);
+                s_Wsc[stage][tid] = grp.w1_scale[(int64_t)gr * n_blocks + blk];
+            } else {
+                cp_async_cg_16_zfill(dst, grp.w1_packed);
+                s_Wsc[stage][tid] = 0;
+            }
+        }
+    };
+
+    constexpr int NT = BN / 16;
+    for (int t0 = 0; t0 < cnt; t0 += BM) {
+        const int tc32 = (cnt - t0 < BM) ? (cnt - t0) : BM;
+        float acc[NT][4];
+        #pragma unroll
+        for (int i = 0; i < NT; ++i) acc[i][0] = acc[i][1] = acc[i][2] = acc[i][3] = 0.f;
+        #pragma unroll
+        for (int s = 0; s < STAGES - 1; ++s) {
+            if (s < n_blocks) { quantize_A(s, s, tc32, t0); load_W(s, s); }
+            cp_async_commit();
+        }
+        for (int blk = 0; blk < n_blocks; ++blk) {
+            cp_async_wait_group<STAGES - 2>();
+            __syncthreads();
+            const int stage = blk % STAGES;
+            if (blk + STAGES - 1 < n_blocks) {
+                quantize_A((blk + STAGES - 1) % STAGES, blk + STAGES - 1, tc32, t0);
+                load_W((blk + STAGES - 1) % STAGES, blk + STAGES - 1);
+            }
+            cp_async_commit();
+            const int abase = wm * 16;
+            uint32_t a[4];
+            a[0] = *reinterpret_cast<const uint32_t*>(&s_Aq[stage][(abase + gid) * 32 + ltid * 4]);
+            a[1] = *reinterpret_cast<const uint32_t*>(&s_Aq[stage][(abase + gid + 8) * 32 + ltid * 4]);
+            a[2] = *reinterpret_cast<const uint32_t*>(&s_Aq[stage][(abase + gid) * 32 + 16 + ltid * 4]);
+            a[3] = *reinterpret_cast<const uint32_t*>(&s_Aq[stage][(abase + gid + 8) * 32 + 16 + ltid * 4]);
+            const float asc0 = d_e8m0_to_f32(s_Asc[stage][abase + gid]);
+            const float asc1 = d_e8m0_to_f32(s_Asc[stage][abase + gid + 8]);
+            const float asc2_0 = d_e8m0_to_f32(s_Asc2[stage][abase + gid]);
+            const float asc2_1 = d_e8m0_to_f32(s_Asc2[stage][abase + gid + 8]);
+            uint32_t a2[4];
+            a2[0] = *reinterpret_cast<const uint32_t*>(&s_Aq2[stage][(abase + gid) * 32 + ltid * 4]);
+            a2[1] = *reinterpret_cast<const uint32_t*>(&s_Aq2[stage][(abase + gid + 8) * 32 + ltid * 4]);
+            a2[2] = *reinterpret_cast<const uint32_t*>(&s_Aq2[stage][(abase + gid) * 32 + 16 + ltid * 4]);
+            a2[3] = *reinterpret_cast<const uint32_t*>(&s_Aq2[stage][(abase + gid + 8) * 32 + 16 + ltid * 4]);
+            #pragma unroll
+            for (int in = 0; in < NT; ++in) {
+                const int colB = wn * (BN / 2) + in * 8 + gid;
+                const uint8_t* brow = &s_W[stage][colB * 16];
+                uint32_t flo, fhi, b[2];
+                mxfp4_x8_to_fp8_e4m3_x8(gather8_nib(brow, ltid * 4), flo, fhi);
+                b[0] = flo;
+                mxfp4_x8_to_fp8_e4m3_x8(gather8_nib(brow, 16 + ltid * 4), flo, fhi);
+                b[1] = flo;
+                float d[4];
+                const float z4[4] = {0, 0, 0, 0};
+                mma_fp8_m16n8k32_f32(d, a, b, z4);
+                const int dc0 = wn * (BN / 2) + in * 8 + ltid * 2;
+                const float wsc0 = d_e8m0_to_f32(s_Wsc[stage][dc0]);
+                const float wsc1 = d_e8m0_to_f32(s_Wsc[stage][dc0 + 1]);
+                {   // residual-correction MMA (Phase 3.3)
+                    float d2[4];
+                    mma_fp8_m16n8k32_f32(d2, a2, b, z4);
+                    acc[in][0] += d2[0] * (asc2_0 * wsc0);
+                    acc[in][1] += d2[1] * (asc2_0 * wsc1);
+                    acc[in][2] += d2[2] * (asc2_1 * wsc0);
+                    acc[in][3] += d2[3] * (asc2_1 * wsc1);
+                }
+                acc[in][0] += d[0] * (asc0 * wsc0);
+                acc[in][1] += d[1] * (asc0 * wsc1);
+                acc[in][2] += d[2] * (asc1 * wsc0);
+                acc[in][3] += d[3] * (asc1 * wsc1);
+            }
+            __syncthreads();
+        }
+        #pragma unroll
+        for (int in = 0; in < NT; ++in) {
+            const int cbase = row0 + wn * (BN / 2) + in * 8 + ltid * 2;
+            const int tok0 = wm * 16 + gid, tok1 = tok0 + 8;
+            if (tok0 < tc32 && cbase < inter_dim)
+                inter_out[(int64_t)(grp.tok_offset + t0 + tok0) * inter_dim + cbase] =
+                    nc_f32_to_bf16_dev(d_clamped_relu2(acc[in][0], clamp_scale, inv_clamp));
+            if (tok0 < tc32 && cbase + 1 < inter_dim)
+                inter_out[(int64_t)(grp.tok_offset + t0 + tok0) * inter_dim + cbase + 1] =
+                    nc_f32_to_bf16_dev(d_clamped_relu2(acc[in][1], clamp_scale, inv_clamp));
+            if (tok1 < tc32 && cbase < inter_dim)
+                inter_out[(int64_t)(grp.tok_offset + t0 + tok1) * inter_dim + cbase] =
+                    nc_f32_to_bf16_dev(d_clamped_relu2(acc[in][2], clamp_scale, inv_clamp));
+            if (tok1 < tc32 && cbase + 1 < inter_dim)
+                inter_out[(int64_t)(grp.tok_offset + t0 + tok1) * inter_dim + cbase + 1] =
+                    nc_f32_to_bf16_dev(d_clamped_relu2(acc[in][3], clamp_scale, inv_clamp));
+        }
+        __syncthreads();
+    }
+#else
+    (void)latent_in; (void)groups; (void)group_tok_ids; (void)inter_out;
+    (void)inter_dim; (void)latent_dim; (void)clamp_scale; (void)inv_clamp;
+#endif
+}
+
+template <int STAGES, int BN>
+__global__ void __launch_bounds__(128, 4) k_mxfp4_w2_fp8_grouped(
+    const __nv_bfloat16* __restrict__ inter_in,
+    const GpuExpertGroup* __restrict__ groups,
+    const int32_t* __restrict__ group_tok_ids,
+    const float* __restrict__ group_weights,
+    float* __restrict__ latent_accum,
+    int latent_dim, int inter_dim)
+{
+#if NC_SM89_ADA_DEVICE
+    constexpr int BM = 32;
+    __shared__ __align__(16) uint8_t s_Aq[STAGES][BM * 32];
+    __shared__ uint8_t s_Asc[STAGES][BM];
+    __shared__ __align__(16) uint8_t s_Aq2[STAGES][BM * 32]; // Phase 3.3 residual
+    __shared__ uint8_t s_Asc2[STAGES][BM];
+    __shared__ __align__(16) uint8_t s_W[STAGES][BN * 16];
+    __shared__ uint8_t s_Wsc[STAGES][BN];
+
+    const GpuExpertGroup grp = groups[blockIdx.y];
+    const int tid = threadIdx.x;
+    const int warp = tid >> 5, lane = tid & 31;
+    const int gid = lane >> 2, ltid = lane & 3;
+    const int row0 = blockIdx.x * BN;
+    const int cnt = grp.count;
+    if (row0 >= latent_dim || cnt <= 0) return;
+    const int wm = warp >> 1, wn = warp & 1;
+    const int n_blocks = inter_dim >> 5;
+
+    auto quantize_A = [&](int stage, int blk, int tc32, int t0) {
+        const int r = tid >> 2;
+        const int ql = tid & 3;
+        float f[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        float amax = 0.f;
+        if (r < tc32) {
+            const uint4 v = __ldg(reinterpret_cast<const uint4*>(
+                inter_in + (int64_t)(grp.tok_offset + t0 + r) * inter_dim + blk * 32 + ql * 8));
+            float2 p0 = nc_bf162_to_f32x2_dev(v.x);
+            float2 p1 = nc_bf162_to_f32x2_dev(v.y);
+            float2 p2 = nc_bf162_to_f32x2_dev(v.z);
+            float2 p3 = nc_bf162_to_f32x2_dev(v.w);
+            f[0] = p0.x; f[1] = p0.y; f[2] = p1.x; f[3] = p1.y;
+            f[4] = p2.x; f[5] = p2.y; f[6] = p3.x; f[7] = p3.y;
+            #pragma unroll
+            for (int i = 0; i < 8; ++i) amax = fmaxf(amax, fabsf(f[i]));
+        }
+        amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, 1));
+        amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, 2));
+        uint8_t ue8 = 1u;
+        float inv = 0.f;
+        nc_amax_to_ue8m0(amax, ue8, inv);
+        if (ql == 0) s_Asc[stage][r] = ue8;
+        const uint2 pk = make_uint2(
+            nc_pack_e4m3x4(f[0] * inv, f[1] * inv, f[2] * inv, f[3] * inv),
+            nc_pack_e4m3x4(f[4] * inv, f[5] * inv, f[6] * inv, f[7] * inv));
+        *reinterpret_cast<uint2*>(&s_Aq[stage][r * 32 + ql * 8]) = pk;
+        const float asc = d_e8m0_to_f32(ue8);
+        float res[8];
+        float amax2 = 0.f;
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const uint32_t word = (i < 4) ? pk.x : pk.y;
+            const uint8_t byte = (uint8_t)(word >> (8 * (i & 3)));
+            res[i] = f[i] - d_fp8_e4m3_to_f32(byte) * asc;
+            amax2 = fmaxf(amax2, fabsf(res[i]));
+        }
+        amax2 = fmaxf(amax2, __shfl_xor_sync(0xFFFFFFFFu, amax2, 1));
+        amax2 = fmaxf(amax2, __shfl_xor_sync(0xFFFFFFFFu, amax2, 2));
+        uint8_t ue82 = 1u;
+        float inv2 = 0.f;
+        nc_amax_to_ue8m0(amax2, ue82, inv2);
+        if (ql == 0) s_Asc2[stage][r] = ue82;
+        *reinterpret_cast<uint2*>(&s_Aq2[stage][r * 32 + ql * 8]) = make_uint2(
+            nc_pack_e4m3x4(res[0] * inv2, res[1] * inv2, res[2] * inv2, res[3] * inv2),
+            nc_pack_e4m3x4(res[4] * inv2, res[5] * inv2, res[6] * inv2, res[7] * inv2));
+    };
+    auto load_W = [&](int stage, int blk) {
+        if (tid < BN) {
+            const int gr = row0 + tid;
+            uint8_t* dst = &s_W[stage][tid * 16];
+            if (gr < latent_dim) {
+                cp_async_cg_16(dst, grp.w2_packed + (int64_t)gr * (inter_dim >> 1) + blk * 16);
+                s_Wsc[stage][tid] = grp.w2_scale[(int64_t)gr * n_blocks + blk];
+            } else {
+                cp_async_cg_16_zfill(dst, grp.w2_packed);
+                s_Wsc[stage][tid] = 0;
+            }
+        }
+    };
+
+    constexpr int NT = BN / 16;
+    for (int t0 = 0; t0 < cnt; t0 += BM) {
+        const int tc32 = (cnt - t0 < BM) ? (cnt - t0) : BM;
+        float acc[NT][4];
+        #pragma unroll
+        for (int i = 0; i < NT; ++i) acc[i][0] = acc[i][1] = acc[i][2] = acc[i][3] = 0.f;
+        #pragma unroll
+        for (int s = 0; s < STAGES - 1; ++s) {
+            if (s < n_blocks) { quantize_A(s, s, tc32, t0); load_W(s, s); }
+            cp_async_commit();
+        }
+        for (int blk = 0; blk < n_blocks; ++blk) {
+            cp_async_wait_group<STAGES - 2>();
+            __syncthreads();
+            const int stage = blk % STAGES;
+            if (blk + STAGES - 1 < n_blocks) {
+                quantize_A((blk + STAGES - 1) % STAGES, blk + STAGES - 1, tc32, t0);
+                load_W((blk + STAGES - 1) % STAGES, blk + STAGES - 1);
+            }
+            cp_async_commit();
+            const int abase = wm * 16;
+            uint32_t a[4];
+            a[0] = *reinterpret_cast<const uint32_t*>(&s_Aq[stage][(abase + gid) * 32 + ltid * 4]);
+            a[1] = *reinterpret_cast<const uint32_t*>(&s_Aq[stage][(abase + gid + 8) * 32 + ltid * 4]);
+            a[2] = *reinterpret_cast<const uint32_t*>(&s_Aq[stage][(abase + gid) * 32 + 16 + ltid * 4]);
+            a[3] = *reinterpret_cast<const uint32_t*>(&s_Aq[stage][(abase + gid + 8) * 32 + 16 + ltid * 4]);
+            const float asc0 = d_e8m0_to_f32(s_Asc[stage][abase + gid]);
+            const float asc1 = d_e8m0_to_f32(s_Asc[stage][abase + gid + 8]);
+            const float asc2_0 = d_e8m0_to_f32(s_Asc2[stage][abase + gid]);
+            const float asc2_1 = d_e8m0_to_f32(s_Asc2[stage][abase + gid + 8]);
+            uint32_t a2[4];
+            a2[0] = *reinterpret_cast<const uint32_t*>(&s_Aq2[stage][(abase + gid) * 32 + ltid * 4]);
+            a2[1] = *reinterpret_cast<const uint32_t*>(&s_Aq2[stage][(abase + gid + 8) * 32 + ltid * 4]);
+            a2[2] = *reinterpret_cast<const uint32_t*>(&s_Aq2[stage][(abase + gid) * 32 + 16 + ltid * 4]);
+            a2[3] = *reinterpret_cast<const uint32_t*>(&s_Aq2[stage][(abase + gid + 8) * 32 + 16 + ltid * 4]);
+            #pragma unroll
+            for (int in = 0; in < NT; ++in) {
+                const int colB = wn * (BN / 2) + in * 8 + gid;
+                const uint8_t* brow = &s_W[stage][colB * 16];
+                uint32_t flo, fhi, b[2];
+                mxfp4_x8_to_fp8_e4m3_x8(gather8_nib(brow, ltid * 4), flo, fhi);
+                b[0] = flo;
+                mxfp4_x8_to_fp8_e4m3_x8(gather8_nib(brow, 16 + ltid * 4), flo, fhi);
+                b[1] = flo;
+                float d[4];
+                const float z4[4] = {0, 0, 0, 0};
+                mma_fp8_m16n8k32_f32(d, a, b, z4);
+                const int dc0 = wn * (BN / 2) + in * 8 + ltid * 2;
+                const float wsc0 = d_e8m0_to_f32(s_Wsc[stage][dc0]);
+                const float wsc1 = d_e8m0_to_f32(s_Wsc[stage][dc0 + 1]);
+                {   // residual-correction MMA (Phase 3.3)
+                    float d2[4];
+                    mma_fp8_m16n8k32_f32(d2, a2, b, z4);
+                    acc[in][0] += d2[0] * (asc2_0 * wsc0);
+                    acc[in][1] += d2[1] * (asc2_0 * wsc1);
+                    acc[in][2] += d2[2] * (asc2_1 * wsc0);
+                    acc[in][3] += d2[3] * (asc2_1 * wsc1);
+                }
+                acc[in][0] += d[0] * (asc0 * wsc0);
+                acc[in][1] += d[1] * (asc0 * wsc1);
+                acc[in][2] += d[2] * (asc1 * wsc0);
+                acc[in][3] += d[3] * (asc1 * wsc1);
+            }
+            __syncthreads();
+        }
+        #pragma unroll
+        for (int in = 0; in < NT; ++in) {
+            const int cbase = row0 + wn * (BN / 2) + in * 8 + ltid * 2;
+            const int tok0 = wm * 16 + gid, tok1 = tok0 + 8;
+            auto emit = [&](int tok, int col, float v) {
+                if (tok < tc32 && col < latent_dim) {
+                    const int gi = grp.tok_offset + t0 + tok;
+                    atomicAdd(&latent_accum[(int64_t)group_tok_ids[gi] * latent_dim + col],
+                              group_weights[gi] * v);
+                }
+            };
+            emit(tok0, cbase, acc[in][0]);
+            emit(tok0, cbase + 1, acc[in][1]);
+            emit(tok1, cbase, acc[in][2]);
+            emit(tok1, cbase + 1, acc[in][3]);
+        }
+        __syncthreads();
+    }
+#else
+    (void)inter_in; (void)groups; (void)group_tok_ids; (void)group_weights;
+    (void)latent_accum; (void)latent_dim; (void)inter_dim;
+#endif
+}
+
+// FP8 grouped mode: 0=off, 1=W1 only, 2=W2 only, 3=both.
+// STRATA_SM89_FP8GEMM=0|w1|w2 (unset/other follows STRATA_SM89_FAST). sm_89 only.
+inline int nc_mxfp4_fp8gemm_mode()
+{
+    static const int v = []() {
+        const char* e = std::getenv("STRATA_SM89_FP8GEMM");
+        int mode = 3;
+        if (e) {
+            if (e[0] == '0') mode = 0;
+            else if (std::strcmp(e, "w1") == 0) mode = 1;
+            else if (std::strcmp(e, "w2") == 0) mode = 2;
+        } else {
+            const char* f = std::getenv("STRATA_SM89_FAST");
+            if (f && f[0] == '0') mode = 0;
+        }
+        if (mode == 0) return 0;
+        int dev = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess) { (void)cudaGetLastError(); return 0; }
+        cudaDeviceProp p{};
+        if (cudaGetDeviceProperties(&p, dev) != cudaSuccess) { (void)cudaGetLastError(); return 0; }
+        return (p.major == 8 && p.minor == 9) ? mode : 0;
+    }();
+    return v;
+}
+inline bool nc_mxfp4_fp8gemm_enabled() { return nc_mxfp4_fp8gemm_mode() != 0; }
+inline int nc_mxfp4_fp8_bn()
+{
+    static const int v = []() {
+        const char* e = std::getenv("STRATA_SM89_FP8_BN");
+        if (e) return std::atoi(e) == 64 ? 64 : 128;
+        return 128; // measured best at pp32768 (Phase 3.3 bench matrix)
+    }();
+    return v;
+}
+inline int nc_mxfp4_fp8_stages()
+{
+    static const int v = []() {
+        const char* e = std::getenv("STRATA_SM89_FP8_STAGES");
+        const int n = e ? std::atoi(e) : 3;
+        return (n == 2 || n == 4) ? n : 3;
+    }();
+    return v;
+}
+
+template <int STAGES, int BN>
+static void nc_launch_fp8_w1(
+    const __nv_bfloat16* latent_in, const GpuExpertGroup* d_groups, int n_groups,
+    const int32_t* d_group_tok_ids,
+    __nv_bfloat16* inter_scratch,
+    int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream)
+{
+    dim3 g1((inter_dim + BN - 1) / BN, n_groups);
+    k_mxfp4_w1_fp8_grouped<STAGES, BN><<<g1, 128, 0, stream>>>(
+        latent_in, d_groups, d_group_tok_ids, inter_scratch,
+        inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
+}
+
+template <int STAGES, int BN>
+static void nc_launch_fp8_w2(
+    const GpuExpertGroup* d_groups, int n_groups,
+    const int32_t* d_group_tok_ids, const float* d_group_weights,
+    const __nv_bfloat16* inter_scratch, float* latent_accum,
+    int latent_dim, int inter_dim, cudaStream_t stream)
+{
+    dim3 g2((latent_dim + BN - 1) / BN, n_groups);
+    k_mxfp4_w2_fp8_grouped<STAGES, BN><<<g2, 128, 0, stream>>>(
+        inter_scratch, d_groups, d_group_tok_ids, d_group_weights, latent_accum,
+        latent_dim, inter_dim);
+}
+
+void nc_mxfp4_experts_gpu_fp8(
+    const __nv_bfloat16* latent_in, const GpuExpertGroup* d_groups, int n_groups,
+    const int32_t* d_group_tok_ids, const float* d_group_weights,
+    __nv_bfloat16* inter_scratch, float* latent_accum,
+    int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream)
+{
+    const int mode = nc_mxfp4_fp8gemm_mode();
+    const int bn = nc_mxfp4_fp8_bn();
+    const int st = nc_mxfp4_fp8_stages();
+    const bool ldcs = nc_mxfp4_ldcs_enabled();
+    auto launch_w1_tc = [&]() {
+        dim3 g1((inter_dim + 31) / 32, n_groups);
+        if (ldcs) k_mxfp4_w1_tc_grouped<true><<<g1, 64, 0, stream>>>(
+            latent_in, d_groups, d_group_tok_ids, inter_scratch,
+            inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
+        else k_mxfp4_w1_tc_grouped<false><<<g1, 64, 0, stream>>>(
+            latent_in, d_groups, d_group_tok_ids, inter_scratch,
+            inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
+    };
+    auto launch_w2_tc = [&]() {
+        dim3 g2((latent_dim + 31) / 32, n_groups);
+        if (ldcs) k_mxfp4_w2_tc_grouped<true><<<g2, 64, 0, stream>>>(
+            inter_scratch, d_groups, d_group_tok_ids, d_group_weights, latent_accum,
+            latent_dim, inter_dim);
+        else k_mxfp4_w2_tc_grouped<false><<<g2, 64, 0, stream>>>(
+            inter_scratch, d_groups, d_group_tok_ids, d_group_weights, latent_accum,
+            latent_dim, inter_dim);
+    };
+    auto launch_w1_fp8 = [&]() {
+        if (bn == 128) {
+            if (st == 2)      nc_launch_fp8_w1<2, 128>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream);
+            else if (st == 4) nc_launch_fp8_w1<4, 128>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream);
+            else              nc_launch_fp8_w1<3, 128>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream);
+        } else {
+            if (st == 2)      nc_launch_fp8_w1<2, 64>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream);
+            else if (st == 4) nc_launch_fp8_w1<4, 64>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream);
+            else              nc_launch_fp8_w1<3, 64>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream);
+        }
+    };
+    auto launch_w2_fp8 = [&]() {
+        if (bn == 128) {
+            if (st == 2)      nc_launch_fp8_w2<2, 128>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream);
+            else if (st == 4) nc_launch_fp8_w2<4, 128>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream);
+            else              nc_launch_fp8_w2<3, 128>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream);
+        } else {
+            if (st == 2)      nc_launch_fp8_w2<2, 64>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream);
+            else if (st == 4) nc_launch_fp8_w2<4, 64>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream);
+            else              nc_launch_fp8_w2<3, 64>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream);
+        }
+    };
+    if (mode & 1) launch_w1_fp8(); else launch_w1_tc();
+    if (mode & 2) launch_w2_fp8(); else launch_w2_tc();
+}
+
 void nc_mxfp4_experts_gpu_grouped(
     const __nv_bfloat16* latent_in,
     const GpuExpertGroup* d_groups, int n_groups,
@@ -4067,6 +4600,11 @@ void nc_mxfp4_experts_gpu_grouped(
     int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream,
     bool use_tc) {
     if (n_groups <= 0) return;
+    if (use_tc && (latent_dim & 31) == 0 && (inter_dim & 31) == 0 && nc_mxfp4_fp8gemm_enabled()) {
+        nc_mxfp4_experts_gpu_fp8(latent_in, d_groups, n_groups, d_group_tok_ids, d_group_weights,
+                                 inter_scratch, latent_accum, latent_dim, inter_dim, clamp_scale, stream);
+        return;
+    }
     const bool ldcs = nc_mxfp4_ldcs_enabled(); // Phase 3.2
     if (use_tc && (latent_dim & 31) == 0 && (inter_dim & 31) == 0) {
         dim3 g1((inter_dim + 31) / 32, n_groups);

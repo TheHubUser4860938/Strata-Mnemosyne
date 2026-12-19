@@ -139,6 +139,19 @@ __device__ __forceinline__ void cp_async_cg_16(void* smem_ptr, const void* gmem_
 #endif
 }
 
+// Zero-fill variant (src-size 0): for out-of-range tiles.
+__device__ __forceinline__ void cp_async_cg_16_zfill(void* smem_ptr, const void* gmem_ptr)
+{
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    unsigned smem_addr = static_cast<unsigned>(__cvta_generic_to_shared(smem_ptr));
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, 0;\n"
+                 :: "r"(smem_addr), "l"(gmem_ptr) : "memory");
+#else
+    uint32_t* d = static_cast<uint32_t*>(smem_ptr);
+    d[0] = d[1] = d[2] = d[3] = 0;
+#endif
+}
+
 __device__ __forceinline__ void cp_async_commit()
 {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
@@ -152,4 +165,17 @@ __device__ __forceinline__ void cp_async_wait_group()
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     asm volatile("cp.async.wait_group %0;\n" :: "n"(N) : "memory");
 #endif
+}
+
+// Gather 8 consecutive E2M1 nibbles (kstart..kstart+7) from a packed 16-byte
+// MXFP4 row into a uint32 (nibble j at bits 4j) for mxfp4_x8_to_fp8_e4m3_x8.
+__device__ __forceinline__ uint32_t gather8_nib(const uint8_t* row16, int kstart)
+{
+    uint32_t u = 0;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const int k = kstart + j;
+        u |= ((uint32_t)((row16[k >> 1] >> (4 * (k & 1))) & 0xFu)) << (4 * j);
+    }
+    return u;
 }

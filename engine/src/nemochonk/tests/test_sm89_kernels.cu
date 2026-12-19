@@ -497,28 +497,9 @@ static int test_probe()
 }
 
 // ------------------------------------------------------------------ 2B GEMM
-__device__ __forceinline__ void cp_async_cg_16_zfill(void* smem_ptr, const void* gmem_ptr)
-{
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    unsigned smem_addr = static_cast<unsigned>(__cvta_generic_to_shared(smem_ptr));
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, 0;\n"
-                 :: "r"(smem_addr), "l"(gmem_ptr) : "memory");
-#else
-    uint32_t* d = static_cast<uint32_t*>(smem_ptr);
-    d[0] = d[1] = d[2] = d[3] = 0;
-#endif
-}
+// cp_async_cg_16_zfill now lives in nc_sm89_ada.cuh.
 
-__device__ __forceinline__ uint32_t gather8_nib(const uint8_t* row16, int kstart)
-{
-    uint32_t u = 0;
-    #pragma unroll
-    for (int j = 0; j < 8; ++j) {
-        const int k = kstart + j;
-        u |= ((uint32_t)((row16[k >> 1] >> (4 * (k & 1))) & 0xFu)) << (4 * j);
-    }
-    return u;
-}
+// gather8_nib now lives in nc_sm89_ada.cuh (shared with the engine kernels).
 
 // Tiled FP8 GEMM: C[MxN] = A_f32(E4M3 bytes) x dequant(MXFP4 B), BK=32 aligns
 // one k-step with one MXFP4 block (one E8M0 scale): acc += mma * w_scale.
