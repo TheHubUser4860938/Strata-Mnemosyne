@@ -2979,6 +2979,53 @@ static bool test_decode_serve_path() {
     return ok;
 }
 
+// Part A3: pinned workers must never share a logical CPU.
+static bool test_thread_pin_mapping() {
+    bool ok = true;
+    const std::vector<int> all = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    const std::vector<int> phys = {0, 1, 2, 3, 4, 5, 6, 7};
+    auto distinct = [&](int num_threads, const std::vector<int>& cands) {
+        std::set<int> seen;
+        for (int tid = 1; tid < num_threads; ++tid) {
+            const int cpu = nc_pin_cpu_for_worker(tid, num_threads, phys, all);
+            ok = ok && seen.insert(cpu).second;
+            ok = ok && std::find(cands.begin(), cands.end(), cpu) != cands.end();
+        }
+        return seen;
+    };
+    // num<=phys: unique primaries, CPU 0 (main/coordinator) stays free.
+    const std::set<int> s7 = distinct(7, phys);
+    const std::set<int> s8 = distinct(8, phys);
+    ok = ok && s7.count(0) == 0 && s8.count(0) == 0;
+    // num>phys (auto default 13 on 16-logical): spread over all logical CPUs,
+    // workers 1..12 still on 12 distinct logical CPUs (old code: tid%8 collided).
+    const std::set<int> s13 = distinct(13, all);
+    ok = ok && s13.size() == 12;
+    // Topology primaries: 8 distinct on this 8c/16t-class layout, subset of all.
+#if defined(__linux__)
+    const std::vector<int> prim = nc_physical_primary_cpus(all);
+    std::set<int> pset(prim.begin(), prim.end());
+    ok = ok && (int)pset.size() == (int)prim.size() && !prim.empty();
+    for (int c : prim) ok = ok && std::find(all.begin(), all.end(), c) != all.end();
+    std::printf("[%s] Thread pin mapping (primaries=%zu): %s\n", ok ? "PASS" : "FAIL",
+                prim.size(), ok ? "OK" : "FAIL");
+#else
+    std::printf("[%s] Thread pin mapping: %s\n", ok ? "PASS" : "FAIL", ok ? "OK" : "FAIL");
+#endif
+    return ok;
+}
+
+// Part A5: deterministic-partials capacity covers T<=6 batched tasks.
+static bool test_moe_partials_cap() {
+    bool ok = nc_moe_partials_tasks_cap(10) == 128;
+    ok = ok && nc_moe_partials_tasks_cap(32) == 192;
+    ok = ok && nc_moe_partials_tasks_cap(0) == 128;
+    // Nano: K=10, widest small-T batched caller T=6 -> 60 tasks <= cap.
+    ok = ok && nc_moe_partials_tasks_cap(10) >= 6 * 10;
+    std::printf("[%s] MoE partials cap: %s\n", ok ? "PASS" : "FAIL", ok ? "OK" : "FAIL");
+    return ok;
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     bool ok = true;
@@ -3022,6 +3069,8 @@ int main() {
     ok &= test_rollback_copy();
     ok &= test_prefix_split_pos();
     ok &= test_decode_serve_path();
+    ok &= test_thread_pin_mapping();
+    ok &= test_moe_partials_cap();
     std::printf("ALL UNIT TESTS: %s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }

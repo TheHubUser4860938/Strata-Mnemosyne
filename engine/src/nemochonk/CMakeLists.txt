@@ -239,4 +239,13 @@ if(_nc_standalone AND NOT NEMOCHONK_HIP)
     COMPILE_OPTIONS "-O3;-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mfma;-ffp-contract=off")
   add_test(NAME test_sm89_kernels COMMAND test_sm89_kernels correct)
   add_test(NAME test_cpu_avx512 COMMAND test_cpu_avx512)
+  # Part A1: toggle-parser regression cases (one process per case; the binary
+  # unsets all STRATA_SM89_* keys itself before applying the case env).
+  add_executable(test_sm89_toggles tests/test_sm89_toggles.cpp)
+  foreach(_tc defaults fast0 fast_false fast_prefix vram_empty vram_garbage
+               vram_partial vram_valid vram_zero fp8gemm_1 fp8gemm_2 fp8gemm_3
+               fp8gemm_w1w2 fp8gemm_fast0_explicit fp8gemm_garbage prefix_det
+               splitk_garbage splitk_2 pin_prefix pin_sync)
+    add_test(NAME test_sm89_toggles_${_tc} COMMAND test_sm89_toggles ${_tc})
+  endforeach()
 endif()

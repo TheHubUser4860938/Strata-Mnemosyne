@@ -30,7 +30,9 @@ using std::uint8_t;
 __device__ __forceinline__ void mxfp4_x8_to_fp8_e4m3_x8(
     uint32_t u, uint32_t& fp8_lo, uint32_t& fp8_hi)
 {
-#if NC_SM89_ADA_DEVICE
+#if defined(__CUDA_ARCH__)
+    // __byte_perm (PRMT) exists on sm_20+, so the fast path is NOT Ada-only;
+    // only the host compilation pass (no __CUDA_ARCH__) takes the scalar path.
     constexpr uint32_t LUT_LO = 0x3C383000u; // E4M3 magnitudes for E2M1 {0,1,2,3}
     constexpr uint32_t LUT_HI = 0x4C484440u; // E4M3 magnitudes for E2M1 {4,5,6,7}
 
@@ -77,25 +79,19 @@ __device__ __forceinline__ float mxfp4_nib_to_f32(uint32_t nib)
 //   B[1]: row=tid*4 + 16 + {0..3}, col=groupID
 //   D[0]=(groupID, tid*2), D[1]=(groupID, tid*2+1),
 //   D[2]=(groupID+8, tid*2), D[3]=(groupID+8, tid*2+1)
-__device__ __forceinline__ void mma_fp8_m16n8k32_f32(
+// Scalar warp-shuffle fallback, available on every arch (unit-tested directly
+// on sm_89 by tests/test_sm89_kernels.cu). The Ada wrapper below dispatches
+// here on non-sm_89 builds.
+__device__ __forceinline__ void mma_fp8_m16n8k32_f32_scalar(
     float (&d)[4], const uint32_t (&a)[4], const uint32_t (&b)[2], const float (&c)[4])
 {
-#if NC_SM89_ADA_DEVICE
-    asm volatile(
-        "mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 "
-        "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%11,%12,%13};\n"
-        : "=f"(d[0]), "=f"(d[1]), "=f"(d[2]), "=f"(d[3])
-        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]),
-          "r"(b[0]), "r"(b[1]),
-          "f"(c[0]), "f"(c[1]), "f"(c[2]), "f"(c[3]));
-#else
-    // Scalar fallback (compile-correctness on non-Ada archs): warp-shuffle
-    // gather of the fragment bytes, then a plain k=0..31 FMA loop per lane.
+    // Warp-shuffle gather of the fragment bytes, then a plain k=0..31 FMA
+    // loop per lane.
     const int lane = (int)(threadIdx.x & 31u);
     const int gid = lane >> 2, tid = lane & 3;
     auto e4m3 = [](uint32_t byte) -> float {
         const uint32_t s = (byte >> 7) & 1u, e = (byte >> 3) & 0xFu, m = byte & 7u;
-        float v = (e == 0) ? (m * 0.015625f)            // subnormal: m/8 * 2^-6
+        float v = (e == 0) ? (m * 0.001953125f)         // subnormal: m/8 * 2^-6 = m/512
                            : (1.f + m * 0.125f) * ldexpf(1.f, (int)e - 7);
         return s ? -v : v;
     };
@@ -105,11 +101,13 @@ __device__ __forceinline__ void mma_fp8_m16n8k32_f32(
         const int kh = k >> 4;              // fragment word half (k<16, k>=16)
         const int srctid = (k >> 2) & 3;    // lane tid holding this k's bytes
         const int bytej = k & 3;
-        // A bytes for rows gid and gid+8 live on lanes (gid*4+srctid) in
-        // words a[kh] and a[kh+2]; B bytes for cols tid*2, tid*2+1 live on
-        // lanes ((tid*2)*4+srctid) and ((tid*2+1)*4+srctid) in word b[kh].
-        const uint32_t a0w = __shfl_sync(0xFFFFFFFFu, a[kh], gid * 4 + srctid);
-        const uint32_t a1w = __shfl_sync(0xFFFFFFFFu, a[kh + 2], gid * 4 + srctid);
+        // Fragment layout: A[0]=(gid,k<16), A[1]=(gid+8,k<16), A[2]=(gid,k>=16),
+        // A[3]=(gid+8,k>=16), so rows gid/gid+8 for half kh live in words
+        // a[kh*2] / a[kh*2+1] on lanes (gid*4+srctid). B bytes for cols
+        // tid*2, tid*2+1 live on lanes ((tid*2)*4+srctid) and
+        // ((tid*2+1)*4+srctid) in word b[kh].
+        const uint32_t a0w = __shfl_sync(0xFFFFFFFFu, a[kh * 2], gid * 4 + srctid);
+        const uint32_t a1w = __shfl_sync(0xFFFFFFFFu, a[kh * 2 + 1], gid * 4 + srctid);
         const uint32_t b0w = __shfl_sync(0xFFFFFFFFu, b[kh], tid * 8 + srctid);
         const uint32_t b1w = __shfl_sync(0xFFFFFFFFu, b[kh], tid * 8 + 4 + srctid);
         const float av0 = e4m3((a0w >> (8 * bytej)) & 0xFFu);
@@ -122,6 +120,21 @@ __device__ __forceinline__ void mma_fp8_m16n8k32_f32(
         out[3] += av1 * bv1;
     }
     d[0] = out[0]; d[1] = out[1]; d[2] = out[2]; d[3] = out[3];
+}
+
+__device__ __forceinline__ void mma_fp8_m16n8k32_f32(
+    float (&d)[4], const uint32_t (&a)[4], const uint32_t (&b)[2], const float (&c)[4])
+{
+#if NC_SM89_ADA_DEVICE
+    asm volatile(
+        "mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 "
+        "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%11,%12,%13};\n"
+        : "=f"(d[0]), "=f"(d[1]), "=f"(d[2]), "=f"(d[3])
+        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]),
+          "r"(b[0]), "r"(b[1]),
+          "f"(c[0]), "f"(c[1]), "f"(c[2]), "f"(c[3]));
+#else
+    mma_fp8_m16n8k32_f32_scalar(d, a, b, c);
 #endif
 }
 
@@ -136,6 +149,22 @@ __device__ __forceinline__ void cp_async_cg_16(void* smem_ptr, const void* gmem_
 #else
     // Fallback: plain 16-byte smem copy via uint4 registers.
     *static_cast<uint4*>(smem_ptr) = *static_cast<const uint4*>(gmem_ptr);
+#endif
+}
+
+// Branchless src-size variant: copies `src_bytes` (0,4,8,16; PTX requires a
+// multiple of 4 <= 16) and zero-fills the rest of the 16-byte destination.
+__device__ __forceinline__ void cp_async_cg_16(void* smem_ptr, const void* gmem_ptr, int src_bytes)
+{
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    unsigned smem_addr = static_cast<unsigned>(__cvta_generic_to_shared(smem_ptr));
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
+                 :: "r"(smem_addr), "l"(gmem_ptr), "r"(src_bytes) : "memory");
+#else
+    uint8_t* d = static_cast<uint8_t*>(smem_ptr);
+    const uint8_t* s = static_cast<const uint8_t*>(gmem_ptr);
+    const int n = src_bytes < 0 ? 0 : (src_bytes > 16 ? 16 : src_bytes);
+    for (int i = 0; i < 16; ++i) d[i] = (i < n) ? s[i] : uint8_t{0};
 #endif
 }
 
@@ -165,6 +194,18 @@ __device__ __forceinline__ void cp_async_wait_group()
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     asm volatile("cp.async.wait_group %0;\n" :: "n"(N) : "memory");
 #endif
+}
+
+// Reads 4 nibbles at k0 (byte-aligned multiple of 4) and 4 nibbles at k0+16
+// into one uint32_t (2x uint16_t SMEM loads instead of 16 byte loads), then
+// unpacks both MMA B-words b[0], b[1] in ONE mxfp4_x8_to_fp8_e4m3_x8 call.
+__device__ __forceinline__ void load_mxfp4_mma_b_pair(
+    const uint8_t* brow16, int k0_mul4, uint32_t& b0, uint32_t& b1)
+{
+    const uint16_t h0 = *reinterpret_cast<const uint16_t*>(brow16 + (k0_mul4 >> 1));
+    const uint16_t h1 = *reinterpret_cast<const uint16_t*>(brow16 + 8 + (k0_mul4 >> 1));
+    const uint32_t packed = static_cast<uint32_t>(h0) | (static_cast<uint32_t>(h1) << 16);
+    mxfp4_x8_to_fp8_e4m3_x8(packed, b0, b1);
 }
 
 // Gather 8 consecutive E2M1 nibbles (kstart..kstart+7) from a packed 16-byte

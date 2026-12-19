@@ -937,6 +937,73 @@ int nc_auto_cpu_threads() {
     return std::max(1, hc > 4 ? hc - 2 : hc);   // previous default (non-Linux, or the mask could not be read)
 }
 
+// Part A3: worker pin target. Workers are tid>=1; candidates are the physical
+// primaries when the pool fits on distinct cores, else every affinity CPU, so
+// no two spinning workers ever share one logical CPU while tids < #candidates
+// (the old tid%phys mapping double-booked CPUs 1..4 at the auto size 13).
+int nc_pin_cpu_for_worker(int tid, int num_threads,
+                          const std::vector<int>& phys_primaries,
+                          const std::vector<int>& all_cpus) {
+    const std::vector<int>& cand =
+        (!phys_primaries.empty() && num_threads <= static_cast<int>(phys_primaries.size()))
+            ? phys_primaries : all_cpus;
+    if (cand.empty()) return 0;
+    int idx = tid % static_cast<int>(cand.size());
+    if (idx < 0) idx += static_cast<int>(cand.size());
+    return cand[static_cast<size_t>(idx)];
+}
+
+std::vector<int> nc_physical_primary_cpus(const std::vector<int>& cpus) {
+    if (cpus.empty()) return {};
+#if defined(__linux__)
+    const std::set<int> have(cpus.begin(), cpus.end());
+    std::set<std::string> seen_groups;
+    std::vector<int> prim;
+    for (int cpu : cpus) {
+        char path[96];
+        std::snprintf(path, sizeof(path),
+                      "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
+        std::FILE* f = std::fopen(path, "r");
+        if (!f) continue;
+        char buf[256];
+        const size_t len = std::fread(buf, 1, sizeof(buf) - 1, f);
+        std::fclose(f);
+        buf[len] = '\0';
+        std::string key(buf);
+        while (!key.empty() && (key.back() == '\n' || key.back() == '\r' || key.back() == ' '))
+            key.pop_back();
+        if (key.empty() || !seen_groups.insert(key).second) continue;
+        // Group siblings e.g. "0,8" or "0-3,8-11": primary = lowest member in `have`.
+        int best = -1;
+        const char* p = key.c_str();
+        while (*p) {
+            char* end = nullptr;
+            const long lo = std::strtol(p, &end, 10);
+            if (end == p) break;
+            long hi = lo;
+            p = end;
+            if (*p == '-') {
+                const long v = std::strtol(p + 1, &end, 10);
+                if (end != p + 1) { hi = v; p = end; }
+            }
+            for (long c = lo; c <= hi; ++c)
+                if (have.count(static_cast<int>(c)) && (best < 0 || c < best))
+                    best = static_cast<int>(c);
+            if (*p == ',') ++p; else break;
+        }
+        if (best >= 0) prim.push_back(best);
+    }
+    if (!prim.empty()) {
+        std::sort(prim.begin(), prim.end());
+        return prim;
+    }
+    // Topology unreadable: typical SMT layouts list primaries first
+    // (cpus 0..P-1 on this class of machine), so take the first half.
+#endif
+    const size_t n_prim = (cpus.size() + 1) / 2;
+    return std::vector<int>(cpus.begin(), cpus.begin() + static_cast<long>(n_prim));
+}
+
 CpuMxfp4Pool::CpuMxfp4Pool(int num_threads) {
     use_avx2_ = nc_cpu_has_avx2();
     if (num_threads <= 0) {
@@ -1048,16 +1115,21 @@ void CpuMxfp4Pool::wait_groups_async() {
 
 void CpuMxfp4Pool::worker_loop(int tid) {
     if (nc_sm89_toggles().thread_pin) {
-        // Phase 9: pin to a physical core (SMT siblings excluded when the
-        // online count is even, e.g. 9800X3D 16 logical = 8 physical).
-        const long online = sysconf(_SC_NPROCESSORS_ONLN);
-        if (online >= 2) {
-            const int phys = (online % 2 == 0) ? (int)(online / 2) : (int)online;
+        // Part A3: bind each worker to a DISTINCT logical CPU. Pool fits on
+        // physical cores -> one primary per core (topology thread_siblings);
+        // oversubscribed pool (auto=13 on 16 logical) -> spread over all
+        // affinity CPUs. The old tid%phys mapping put two spinners on the
+        // same logical CPU whenever num_threads exceeded the phys count.
+#if defined(__linux__)
+        static const std::vector<int> pin_all = affinity_cpus();
+        static const std::vector<int> pin_prim = nc_physical_primary_cpus(pin_all);
+        if (!pin_all.empty()) {
             cpu_set_t set;
             CPU_ZERO(&set);
-            CPU_SET(tid % phys, &set);
+            CPU_SET(nc_pin_cpu_for_worker(tid, num_threads_, pin_prim, pin_all), &set);
             (void)sched_setaffinity(0, sizeof(set), &set); // best-effort
         }
+#endif
     }
     uint64_t seen = 0;
     while (true) {

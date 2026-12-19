@@ -318,3 +318,34 @@ free_b delta after Phase 2, not assumed from gap.
   is up; ncu single-metric/short only, internal timeout, no detached
   ncu jobs. Stream-K-lite and remaining profile-gated items deferred
   under these constraints; prevents recurrence.
+
+## Phase 11 Part A (2026-12-19, 5 bugfixes; STOPPED for review before Part B)
+
+- A1 toggles parser hardened (nc_toggles.cuh): empty env = unset; exact
+  0/false/1/true booleans; full-string strtol with warnings (no silent atoi);
+  hugepage/l2 now apply && fast in the struct (print always agreed);
+  FP8GEMM accepts 1/2/3/w1/w2/w1w2/both (explicit wins even under FAST=0);
+  dense_q8 initializer matches the FAST=1 effective default.
+  Tests: new tests/test_sm89_toggles.cpp, 20 cases (11 failed pre-fix).
+- A2 nc_sm89_ada.cuh: scalar MMA fallback extracted as
+  mma_fp8_m16n8k32_f32_scalar and fixed (A words a[kh*2]/a[kh*2+1] were
+  swapped; E4M3 subnormal factor 2^-6 -> 2^-9). Runtime RED pre-fix:
+  max_rel=17.7; post-fix 0.0. __byte_perm unpack widened to all __CUDA_ARCH__
+  (host pass keeps scalar). Added load_mxfp4_mma_b_pair + cp_async_cg_16
+  src_bytes overload (B1 uses both). Host oracle subnormal fixed too.
+- A3 THREAD_PIN: nc_pin_cpu_for_worker + topology primaries from
+  thread_siblings_list. Pool<=phys -> distinct primaries (CPU0 free);
+  oversubscribed -> spread over all affinity CPUs. Live check (auto=13,
+  PIN=1): workers on CPUs 1..12, one each (old tid%8 doubled 1..4).
+- A4 cold-prefill gate: dropped eff_cpu_thr<=12 (auto=13 on 9800X3D turned
+  it OFF at probe 26.8 GB/s). A/B pp tok/s PCIE=1 vs 0: 512: 440/486,
+  2048: 1552/740, 8192: 3079/642, 32768: 3196/717. Auto now ON.
+- A5 partials: alloc cap nc_moe_partials_tasks_cap(K)=max(128,6K) +
+  caller guard (excess tasks fall back to atomics). Batched path is T==1
+  today (tasks=K=10) so this was latent, now structurally bounded.
+- Gates: test_sm89_toggles 20/20, test_sm89_kernels correct PASS,
+  nc_unit_test ALL PASS (incl. pin-mapping + cap), test_cpu_avx512 PASS,
+  PTXAS 127 kernels 0/0/0, settings_register --check rc=0.
+  KL vs FAST=0: short 1.5e-08, ~50.8k-token prompt 0.00105 (argmax equal).
+  Greedy text jitter unchanged from pre-existing floor (same-binary reruns
+  diverge at the same token as cross-config runs).

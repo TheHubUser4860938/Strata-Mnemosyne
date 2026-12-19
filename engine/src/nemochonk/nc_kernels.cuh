@@ -28,6 +28,15 @@ inline void nc_check_cublas(cublasStatus_t st, const char* where) {
     }
 }
 
+// Part A5: device rows reserved for deterministic MoE W2 partials [tasks][L].
+// The batched path runs at T==1 today (tasks == K), but reserve for the widest
+// small-T caller (T<=6, the SINGLE_D2H_MAX_T bound) so widening that gate can
+// never overrun the buffer; the engine additionally falls back to atomics
+// whenever a plan would exceed this cap.
+inline int nc_moe_partials_tasks_cap(int num_experts_per_tok) noexcept {
+    return std::max(128, 6 * std::max(0, num_experts_per_tok));
+}
+
 // Decode Q8_1 activation image geometry (16-byte aligned: int8 q[K], float d[K/32], float s[K/32])
 inline size_t nc_act_img_dsz(int K) noexcept {
     return ((((size_t)(K >> 5)) * 4u) + 15u) & ~size_t(15);

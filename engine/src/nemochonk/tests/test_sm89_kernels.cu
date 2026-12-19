@@ -39,7 +39,7 @@ static uint32_t lcg_u32()
 static double e4m3_to_f64(uint32_t byte)
 {
     const uint32_t s = (byte >> 7) & 1u, e = (byte >> 3) & 0xFu, m = byte & 7u;
-    double v = (e == 0) ? (m * 0.015625) : (1.0 + m * 0.125) * std::ldexp(1.0, (int)e - 7);
+    double v = (e == 0) ? (m * 0.001953125) : (1.0 + m * 0.125) * std::ldexp(1.0, (int)e - 7);  // subnormal m/8*2^-6 = m/512
     return s ? -v : v;
 }
 
@@ -884,6 +884,187 @@ static int test_2c()
 
 // === PHASE2-APPEND-MARKER ===
 
+// ------------------------------------------- Part A2 regression tests
+// Scalar (non-Ada fallback) MMA must match the FP64 oracle on ANY arch,
+// including E4M3 subnormal bytes and the A[1]/A[2] fragment rows.
+__global__ void k_mma_scalar_tile(const uint32_t* A, const uint32_t* B, float* D)
+{
+    const int lane = threadIdx.x & 31;
+    const int gid = lane >> 2, tid = lane & 3;
+    uint32_t a[4], b[2];
+    a[0] = A[gid * 8 + tid];
+    a[1] = A[(gid + 8) * 8 + tid];
+    a[2] = A[gid * 8 + 4 + tid];
+    a[3] = A[(gid + 8) * 8 + 4 + tid];
+    b[0] = B[gid * 4 + tid];
+    b[1] = B[32 + gid * 4 + tid];
+    float d[4] = {0, 0, 0, 0};
+    const float c[4] = {0, 0, 0, 0};
+    mma_fp8_m16n8k32_f32_scalar(d, a, b, c);
+    D[gid * 8 + tid * 2] = d[0];
+    D[gid * 8 + tid * 2 + 1] = d[1];
+    D[(gid + 8) * 8 + tid * 2] = d[2];
+    D[(gid + 8) * 8 + tid * 2 + 1] = d[3];
+}
+
+static int test_mma_scalar()
+{
+    int fails = 0;
+    uint8_t Aval[16][32], Bval[32][8];
+    for (int r = 0; r < 16; ++r)
+        for (int k = 0; k < 32; ++k) {
+            // Mix subnormal (e=0), tiny-normal and mid-range bytes, both signs.
+            uint32_t b = (lcg_u32() % 4 == 0) ? (lcg_u32() % 8)          // subnormal
+                          : (lcg_u32() % 3 == 0) ? (0x08u + lcg_u32() % 0x18u)
+                                                 : (0x30u + lcg_u32() % 0x19u);
+            if (lcg_u32() & 1) b |= 0x80u;
+            Aval[r][k] = (uint8_t)b;
+        }
+    for (int k = 0; k < 32; ++k)
+        for (int c = 0; c < 8; ++c) {
+            uint32_t b = (lcg_u32() % 4 == 0) ? (lcg_u32() % 8)
+                          : (0x28u + lcg_u32() % 0x18u);
+            if (lcg_u32() & 1) b |= 0x80u;
+            Bval[k][c] = (uint8_t)b;
+        }
+    uint32_t hA[16 * 8], hB[2 * 32];
+    for (int r = 0; r < 16; ++r)
+        for (int w = 0; w < 8; ++w) {
+            uint32_t v = 0;
+            for (int j = 0; j < 4; ++j) v |= (uint32_t)Aval[r][w * 4 + j] << (8 * j);
+            hA[r * 8 + w] = v;
+        }
+    for (int half = 0; half < 2; ++half)
+        for (int c = 0; c < 8; ++c)
+            for (int t = 0; t < 4; ++t) {
+                uint32_t v = 0;
+                for (int j = 0; j < 4; ++j)
+                    v |= (uint32_t)Bval[half * 16 + t * 4 + j][c] << (8 * j);
+                hB[half * 32 + c * 4 + t] = v;
+            }
+    uint32_t *dA, *dB;
+    float *dD;
+    CUDA_CHECK(cudaMalloc(&dA, sizeof(hA)));
+    CUDA_CHECK(cudaMalloc(&dB, sizeof(hB)));
+    CUDA_CHECK(cudaMalloc(&dD, 16 * 8 * 4));
+    CUDA_CHECK(cudaMemcpy(dA, hA, sizeof(hA), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(dB, hB, sizeof(hB), cudaMemcpyHostToDevice));
+    k_mma_scalar_tile<<<1, 32>>>(dA, dB, dD);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    std::vector<float> hD(16 * 8);
+    CUDA_CHECK(cudaMemcpy(hD.data(), dD, hD.size() * 4, cudaMemcpyDeviceToHost));
+    double max_rel = 0;
+    for (int r = 0; r < 16; ++r)
+        for (int c = 0; c < 8; ++c) {
+            double ref = 0;
+            for (int k = 0; k < 32; ++k)
+                ref += e4m3_to_f64(Aval[r][k]) * e4m3_to_f64(Bval[k][c]);
+            const double got = hD[r * 8 + c];
+            max_rel = std::fmax(max_rel, std::fabs(got - ref) / (1.0 + std::fabs(ref)));
+        }
+    std::printf("[mma-scalar] max_rel=%.2e\n", max_rel);
+    if (max_rel >= 1e-6) ++fails;
+    CUDA_CHECK(cudaFree(dA));
+    CUDA_CHECK(cudaFree(dB));
+    CUDA_CHECK(cudaFree(dD));
+    std::printf("[mma-scalar] %s\n", fails ? "FAIL" : "PASS");
+    return fails;
+}
+
+__global__ void k_pair_loader(const uint8_t* row16, uint32_t* out)
+{
+    // One warp: lane i covers k0_mul4 = (i%4)*4, repeated over 8 groups.
+    const int k0 = (threadIdx.x & 3) * 4;
+    uint32_t b0, b1;
+    load_mxfp4_mma_b_pair(row16, k0, b0, b1);
+    const int slot = (threadIdx.x >> 2) * 8 + (k0 >> 2) * 2;
+    out[slot] = b0;
+    out[slot + 1] = b1;
+}
+
+static int test_pair_loader()
+{
+    int fails = 0;
+    uint8_t row[16];
+    for (int i = 0; i < 16; ++i) row[i] = (uint8_t)(lcg_u32() & 0xFFu);
+    uint8_t *drow;
+    uint32_t *dout;
+    CUDA_CHECK(cudaMalloc(&drow, 16));
+    CUDA_CHECK(cudaMalloc(&dout, 64 * 4));
+    CUDA_CHECK(cudaMemcpy(drow, row, 16, cudaMemcpyHostToDevice));
+    k_pair_loader<<<1, 32>>>(drow, dout);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    std::vector<uint32_t> hout(64);
+    CUDA_CHECK(cudaMemcpy(hout.data(), dout, hout.size() * 4, cudaMemcpyDeviceToHost));
+    for (int g = 0; g < 8; ++g)
+        for (int k0i = 0; k0i < 4; ++k0i) {
+            const int k0 = k0i * 4;
+            auto unpack_lo = [&](int kk) {  // host oracle via e2m1_expected_e4m3
+                uint32_t lo = 0;
+                for (int j = 0; j < 4; ++j) {
+                    const int k = kk + j;
+                    const uint32_t nib = (row[k >> 1] >> (4 * (k & 1))) & 0xFu;
+                    lo |= e2m1_expected_e4m3(nib) << (8 * j);
+                }
+                return lo;
+            };
+            const uint32_t want0 = unpack_lo(k0), want1 = unpack_lo(k0 + 16);
+            const uint32_t got0 = hout[g * 8 + k0i * 2], got1 = hout[g * 8 + k0i * 2 + 1];
+            if (got0 != want0 || got1 != want1) {
+                std::printf("[pair] k0=%d got %08X/%08X want %08X/%08X\n", k0, got0, got1,
+                            want0, want1);
+                ++fails;
+            }
+        }
+    CUDA_CHECK(cudaFree(drow));
+    CUDA_CHECK(cudaFree(dout));
+    std::printf("[pair] %s\n", fails ? "FAIL" : "PASS");
+    return fails;
+}
+
+__global__ void k_cp_async_sb(const uint8_t* src, uint8_t* out, int src_bytes)
+{
+    __shared__ __align__(16) uint8_t dst[16];
+    if (threadIdx.x < 16) dst[threadIdx.x] = 0xFF;
+    __syncthreads();
+    if (threadIdx.x == 0) cp_async_cg_16(dst, src, src_bytes);
+    cp_async_commit();
+    cp_async_wait_group<0>();
+    __syncthreads();
+    if (threadIdx.x < 16) out[threadIdx.x] = dst[threadIdx.x];
+}
+
+static int test_cp_async_sb()
+{
+    int fails = 0;
+    uint8_t src[16];
+    for (int i = 0; i < 16; ++i) src[i] = (uint8_t)(0xA0u + i);
+    uint8_t *dsrc, *dout;
+    CUDA_CHECK(cudaMalloc(&dsrc, 16));
+    CUDA_CHECK(cudaMalloc(&dout, 16));
+    CUDA_CHECK(cudaMemcpy(dsrc, src, 16, cudaMemcpyHostToDevice));
+    const int cases[] = {16, 0, 8};
+    for (int ci = 0; ci < 3; ++ci) {
+        const int sb = cases[ci];
+        k_cp_async_sb<<<1, 32>>>(dsrc, dout, sb);
+        CUDA_CHECK(cudaDeviceSynchronize());
+        uint8_t hout[16];
+        CUDA_CHECK(cudaMemcpy(hout, dout, 16, cudaMemcpyDeviceToHost));
+        for (int i = 0; i < 16; ++i) {
+            const uint8_t want = (i < sb) ? src[i] : 0x00;  // tail zero-filled
+            if (hout[i] != want) {
+                std::printf("[cpasync-sb] src=%d byte %d got %02X want %02X\n", sb, i, hout[i],
+                            want);
+                ++fails;
+            }
+        }
+    }
+    CUDA_CHECK(cudaFree(dsrc));
+    CUDA_CHECK(cudaFree(dout));
+    std::printf("[cpasync-sb] %s\n", fails ? "FAIL" : "PASS");
+    return fails;
+}
+
 int main(int argc, char** argv)
 {
     const char* what = (argc > 1) ? argv[1] : "all";
@@ -897,7 +1078,10 @@ int main(int argc, char** argv)
     if (std::strcmp(what, "probe") == 0 || std::strcmp(what, "all") == 0) fails += test_probe();
     if (std::strcmp(what, "2b") == 0 || std::strcmp(what, "all") == 0 || std::strcmp(what, "correct") == 0) fails += test_2b();
     if (std::strcmp(what, "2c") == 0 || std::strcmp(what, "all") == 0 || std::strcmp(what, "correct") == 0) fails += test_2c();
-    // "correct" = clock-independent numerics gates (unpack+2b+2c); "all" also
+    if (std::strcmp(what, "scalar") == 0 || std::strcmp(what, "all") == 0 || std::strcmp(what, "correct") == 0) fails += test_mma_scalar();
+    if (std::strcmp(what, "pair") == 0 || std::strcmp(what, "all") == 0 || std::strcmp(what, "correct") == 0) fails += test_pair_loader();
+    if (std::strcmp(what, "cpasync") == 0 || std::strcmp(what, "all") == 0 || std::strcmp(what, "correct") == 0) fails += test_cp_async_sb();
+    // "correct" = clock-independent numerics gates; "all" also
     // runs DVFS-sensitive 2a/probe performance gates.
     std::printf("RESULT: %s (fails=%d)\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;

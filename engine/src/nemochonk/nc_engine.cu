@@ -469,7 +469,8 @@ struct GpuCtx {
     // Phase 3.3b: shared-expert grouped-FP8 scratch (1 group + identity ids).
     GpuExpertGroup* d_shared_grp = nullptr;
     int32_t* d_identity_ids = nullptr;
-    float* d_moe_partials = nullptr; // Phase 3.4+ deterministic W2 partials [128][L]
+    float* d_moe_partials = nullptr; // Phase 3.4+ deterministic W2 partials [cap][L] (Part A5)
+    int moe_partials_cap = 0;        // allocated task rows of d_moe_partials
 
     __nv_bfloat16* d_gdp_fused = nullptr;
     __nv_bfloat16* d_gdp_q = nullptr;
@@ -3260,7 +3261,10 @@ struct NcEngine::Impl {
                     g.d_latent_in, dp_w1, dp_s1, dp_w2, dp_s2,
                     dp_tk, dp_wt, g.d_moe_inter, g.d_latent_accum,
                     plan.n_gpu_tasks, L, I, cfg.clamp_scale, g.stream,
-                    nc_moe_deterministic_enabled() ? g.d_moe_partials : nullptr, T);
+                    // Part A5: never hand the kernel more task rows than the
+                    // partials buffer holds; excess falls back to atomics.
+                    (nc_moe_deterministic_enabled() && plan.n_gpu_tasks <= g.moe_partials_cap)
+                        ? g.d_moe_partials : nullptr, T);
             } else {
                 nc_mxfp4_experts_gpu_grouped(
                     g.d_latent_in, dg_grps, plan.n_gpu_groups,
@@ -3977,7 +3981,8 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!(g.d_task_wt  = g.dev_alloc<float>((size_t)Tmax * K, err))) return false;
         if (!(g.d_groups   = g.dev_alloc<GpuExpertGroup>((size_t)Tmax * K, err))) return false;
         if (!(g.d_shared_grp = g.dev_alloc<GpuExpertGroup>(1, err))) return false;
-        if (!(g.d_moe_partials = g.dev_alloc<float>((size_t)128 * (size_t)L, err))) return false;
+        g.moe_partials_cap = nc_moe_partials_tasks_cap(K);
+        if (!(g.d_moe_partials = g.dev_alloc<float>((size_t)g.moe_partials_cap * (size_t)L, err))) return false;
         if (!(g.d_identity_ids = g.dev_alloc<int32_t>((size_t)Tmax, err))) return false;
         {
             std::vector<int32_t> ids((size_t)Tmax);
@@ -4316,7 +4321,14 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                     if (gbps >= 36.0) {
                         enable_cold_stage = true;
                         cold_min_t = 32;
-                    } else if (gbps >= 22.0 && Tmax >= 512 && eff_cpu_thr <= 12) {
+                    } else if (gbps >= 22.0 && Tmax >= 512) {
+                        // Part A4: the old eff_cpu_thr<=12 term silently disabled
+                        // GPU cold-prefill on 16-thread hosts (auto pool = 13).
+                        // Measured on 9800X3D + Gen4 x16 (probe 26.8 GB/s):
+                        // PCIE=1 vs CPU pp tok/s = 1552/740 @2048, 3079/642 @8192,
+                        // 3196/717 @32768 (2.1x/4.8x/4.5x; only pp512 loses ~10%).
+                        // The GB/s probe already prices the link; CPU thread
+                        // count must not cliff-edge the decision.
                         enable_cold_stage = true;
                         cold_min_t = 512;
                     }

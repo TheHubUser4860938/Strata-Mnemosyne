@@ -66,6 +66,17 @@ int nc_usable_cpu_count();
 // Default CpuMxfp4Pool size when --cpu-threads is not given. The pool's workers spin while they wait for work,
 // so this must not oversubscribe the CPUs counted by nc_usable_cpu_count(). Always >= 1.
 int nc_auto_cpu_threads();
+// Part A3: pick the logical CPU a pin-mode miss-pool worker (tid >= 1) binds to.
+// Pure mapping over explicit candidate lists (unit-testable without a pool):
+// num_threads <= #physical primaries -> unique primary cores; else all affinity
+// CPUs. tid starts at 1, so CPU 0 stays free for the main/coordinator thread.
+int nc_pin_cpu_for_worker(int tid, int num_threads,
+                          const std::vector<int>& phys_primaries,
+                          const std::vector<int>& all_cpus);
+// Part A3 (Linux): one primary logical CPU per physical core, intersected with
+// `cpus`, from /sys topology thread_siblings_list (falls back to first
+// min(phys,|cpus|) entries of `cpus` when topology is unreadable).
+std::vector<int> nc_physical_primary_cpus(const std::vector<int>& cpus);
 
 // Runtime-dispatched K-quant CPU activation quantizer & dot products (used by CpuMxfp4Pool & unit tests)
 void nc_quant_f32_to_q8_1_cpu(const float* x, NcCpuActQ8_1* out, int K) noexcept;
