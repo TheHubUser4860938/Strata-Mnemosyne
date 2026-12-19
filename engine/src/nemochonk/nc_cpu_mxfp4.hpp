@@ -178,6 +178,13 @@ float nc_mxfp4_dot_f32_avx2_impl(const uint8_t* packed_row, const uint8_t* scale
 bool nc_cpu_mxfp4q8_avx512_ok();
 float nc_mxfp4_dot_f32_avx512_impl(const uint8_t* packed_row, const uint8_t* scale_row,
                                    const float* x, int K) noexcept;
+// Part B6: true 4-row AVX-512 GEMV + row-multi-token (shared activation /
+// weight unpacks, one horizontal reduction per row at the end).
+void nc_mxfp4_gemv_4rows_avx512_impl(const uint8_t* packed_base, size_t packed_stride,
+                                     const uint8_t* scale_base, size_t scale_stride,
+                                     const float* x, int K, float out4[4]) noexcept;
+void nc_mxfp4_row_multi_tok_avx512_impl(const uint8_t* packed_row, const uint8_t* scale_row,
+                                        const float* const* x_ptrs, int cnt, int K, float* out_m) noexcept;
 void nc_mxfp4_gemv_4rows_avx2_impl(const uint8_t* packed_base, size_t packed_stride,
                                    const uint8_t* scale_base,  size_t scale_stride,
                                    const float* x, int K, float out4[4]) noexcept;

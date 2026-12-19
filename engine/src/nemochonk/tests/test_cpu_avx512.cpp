@@ -6,6 +6,7 @@
 // Scale rows are UE8M0 bytes, one per 32-weight block. Exit != 0 on failure.
 #include "nc_cpu_mxfp4.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -18,6 +19,12 @@ float nc_mxfp4_dot_f32_avx512_impl(const uint8_t* packed_row, const uint8_t* sca
                                    const float* x, int K) noexcept;
 float nc_mxfp4q8_dot_avx512_impl(const uint8_t* packed_row, const uint8_t* scale_row,
                                  const NcCpuActQ8_1* act, int K) noexcept;
+// Part B6: 4-row GEMV + row-multi-token AVX-512 impls.
+void nc_mxfp4_gemv_4rows_avx512_impl(const uint8_t* packed_base, size_t packed_stride,
+                                     const uint8_t* scale_base, size_t scale_stride,
+                                     const float* x, int K, float out4[4]) noexcept;
+void nc_mxfp4_row_multi_tok_avx512_impl(const uint8_t* packed_row, const uint8_t* scale_row,
+                                        const float* const* x_ptrs, int cnt, int K, float* out_m) noexcept;
 } // namespace strata::nemochonk
 
 using namespace strata::nemochonk;
@@ -137,6 +144,144 @@ int main()
         }
     }
     std::printf("[2D] worst rel err: f32=%.2e q8=%.2e (tol 2e-4)\n", worst_rel_f32, worst_rel_q8);
+
+    // Part B6: 4-row GEMV + row-multi-token correctness vs FP64 oracle.
+    {
+        double worst4 = 0, worstm = 0;
+        for (int K : Ks) {
+            for (int rep = 0; rep < 4; ++rep) {
+                // 4 independent rows, contiguous with per-row strides.
+                std::vector<std::vector<uint8_t>> pk4(4), sc4(4);
+                std::vector<std::vector<float>> xs(1);
+                gen_row(pk4[0], sc4[0], xs[0], K);
+                std::vector<float> xw = xs[0];
+                for (int r = 1; r < 4; ++r) {
+                    std::vector<float> xd;
+                    gen_row(pk4[r], sc4[r], xd, K);
+                }
+                const size_t pstride = pk4[0].size(), sstride = sc4[0].size();
+                std::vector<uint8_t> pkall(4 * pstride), scall(4 * sstride);
+                for (int r = 0; r < 4; ++r) {
+                    std::copy(pk4[r].begin(), pk4[r].end(), pkall.begin() + r * (long)pstride);
+                    std::copy(sc4[r].begin(), sc4[r].end(), scall.begin() + r * (long)sstride);
+                }
+                float refs[4];
+                for (int r = 0; r < 4; ++r) {
+                    double ref = 0;
+                    for (int i = 0; i < K; ++i)
+                        ref += e8m0_to_f64(sc4[r][i / 32]) * nib_at(pk4[r].data(), i) * (double)xw[i];
+                    refs[r] = (float)ref;
+                }
+                float out4[4] = {0, 0, 0, 0}, out4b[4] = {0, 0, 0, 0};
+                nc_mxfp4_gemv_4rows_avx512_impl(pkall.data(), pstride, scall.data(), sstride,
+                                                xw.data(), K, out4);
+                nc_mxfp4_gemv_4rows_avx2_impl(pkall.data(), pstride, scall.data(), sstride,
+                                             xw.data(), K, out4b);
+                for (int r = 0; r < 4; ++r) {
+                    const double rel = std::fabs((double)out4[r] - refs[r]) / (1.0 + std::fabs((double)refs[r]));
+                    worst4 = std::fmax(worst4, rel);
+                    if (rel > 2e-4) {
+                        std::printf("[b6] FAIL gemv4 K=%d rep=%d row=%d ref=%.6f got=%.6f rel=%.2e\n",
+                                    K, rep, r, refs[r], out4[r], rel);
+                        ++fails;
+                    }
+                    if (K % 32 == 0) {
+                        const double relb = std::fabs((double)out4b[r] - refs[r]) / (1.0 + std::fabs((double)refs[r]));
+                        if (relb > 2e-4) { std::printf("[b6] FAIL gemv4-avx2 K=%d row=%d rel=%.2e\n", K, r, relb); ++fails; }
+                    }
+                }
+                // Row-multi-token: one row, cnt=4 distinct activation vectors.
+                const int CNT = 4;
+                std::vector<std::vector<float>> xvs(CNT);
+                const float* xptrs[4];
+                float refm[4], outm[4] = {0, 0, 0, 0}, outmb[4] = {0, 0, 0, 0};
+                for (int m = 0; m < CNT; ++m) {
+                    xvs[m].assign(K, 0);
+                    for (int i = 0; i < K; ++i) xvs[m][i] = (float)((lcg_u32() % 2000) / 1000.0 - 1.0);
+                    xptrs[m] = xvs[m].data();
+                    double ref = 0;
+                    for (int i = 0; i < K; ++i)
+                        ref += e8m0_to_f64(sc4[0][i / 32]) * nib_at(pk4[0].data(), i) * (double)xvs[m][i];
+                    refm[m] = (float)ref;
+                }
+                nc_mxfp4_row_multi_tok_avx512_impl(pk4[0].data(), sc4[0].data(), xptrs, CNT, K, outm);
+                nc_mxfp4_row_multi_tok_avx2_impl(pk4[0].data(), sc4[0].data(), xptrs, CNT, K, outmb);
+                for (int m = 0; m < CNT; ++m) {
+                    const double rel = std::fabs((double)outm[m] - refm[m]) / (1.0 + std::fabs((double)refm[m]));
+                    worstm = std::fmax(worstm, rel);
+                    if (rel > 2e-4) {
+                        std::printf("[b6] FAIL multitok K=%d m=%d ref=%.6f got=%.6f rel=%.2e\n", K, m, refm[m], outm[m], rel);
+                        ++fails;
+                    }
+                    if (K % 32 == 0) {
+                        const double relb = std::fabs((double)outmb[m] - refm[m]) / (1.0 + std::fabs((double)refm[m]));
+                        if (relb > 2e-4) { std::printf("[b6] FAIL multitok-avx2 K=%d m=%d rel=%.2e\n", K, m, relb); ++fails; }
+                    }
+                }
+            }
+        }
+        std::printf("[b6] worst rel err: gemv4=%.2e multitok=%.2e (tol 2e-4)\n", worst4, worstm);
+
+        // Throughput: 4-row GEMV over a >L3 buffer, AVX2 vs AVX-512.
+        const int K = 3072, GROUPS = 100000;
+        std::vector<uint8_t> pk((size_t)GROUPS * 4 * (K / 32) * 16);
+        std::vector<uint8_t> sc((size_t)GROUPS * 4 * (K / 32));
+        std::vector<float> x(K);
+        for (auto& v : pk) v = (uint8_t)lcg_u32();
+        for (auto& v : sc) v = (uint8_t)(124 + (lcg_u32() % 7));
+        for (auto& v : x) v = (float)((lcg_u32() % 2000) / 1000.0 - 1.0);
+        auto bench4 = [&](const char* name, auto&& fn) {
+            const auto t0 = std::chrono::steady_clock::now();
+            double acc = 0;
+            float o4[4];
+            for (int g = 0; g < GROUPS; ++g) {
+                fn(pk.data() + (size_t)g * 4 * (K / 32) * 16, (size_t)(K / 32) * 16,
+                   sc.data() + (size_t)g * 4 * (K / 32), (size_t)(K / 32), o4);
+                acc += o4[0] + o4[1] + o4[2] + o4[3];
+            }
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::printf("[b6] %s: %.2f GB/s (%.3f s, acc=%.3f)\n", name, (double)pk.size() / s / 1e9, s, acc);
+            return (double)pk.size() / s / 1e9;
+        };
+        const double g2 = bench4("avx2 gemv4", [&](const uint8_t* p, size_t ps, const uint8_t* s, size_t ss, float* o) {
+            nc_mxfp4_gemv_4rows_avx2_impl(p, ps, s, ss, x.data(), K, o);
+        });
+        const double g5 = bench4("avx512 gemv4", [&](const uint8_t* p, size_t ps, const uint8_t* s, size_t ss, float* o) {
+            nc_mxfp4_gemv_4rows_avx512_impl(p, ps, s, ss, x.data(), K, o);
+        });
+        std::printf("[b6] gemv4 avx512/avx2 ratio: %.2fx\n", g5 / g2);
+        // Multi-token throughput (1 row x cnt=4 tokens): deinterleave per
+        // token may eat the gain - measure, don't guess.
+        {
+            const int CNT = 4, R2 = 400000;
+            std::vector<std::vector<float>> xvs(CNT, std::vector<float>(K));
+            const float* xptrs[4];
+            for (int m = 0; m < CNT; ++m) {
+                for (auto& v : xvs[m]) v = (float)((lcg_u32() % 2000) / 1000.0 - 1.0);
+                xptrs[m] = xvs[m].data();
+            }
+            auto benchm = [&](const char* name, auto&& fn) {
+                const auto t0 = std::chrono::steady_clock::now();
+                double acc = 0;
+                float om[4];
+                for (int r = 0; r < R2; ++r) {
+                    fn(pk.data() + (size_t)(r % GROUPS) * 4 * (K / 32) * 16, sc.data() + (size_t)(r % GROUPS) * 4 * (K / 32), om);
+                    acc += om[0] + om[1] + om[2] + om[3];
+                }
+                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                const double gbs = (double)R2 * (K / 32) * 16 / s / 1e9;
+                std::printf("[b6] %s: %.2f GB/s (%.3f s, acc=%.3f)\n", name, gbs, s, acc);
+                return gbs;
+            };
+            const double m2 = benchm("avx2 multitok4", [&](const uint8_t* p, const uint8_t* s, float* o) {
+                nc_mxfp4_row_multi_tok_avx2_impl(p, s, xptrs, CNT, K, o);
+            });
+            const double m5 = benchm("avx512 multitok4", [&](const uint8_t* p, const uint8_t* s, float* o) {
+                nc_mxfp4_row_multi_tok_avx512_impl(p, s, xptrs, CNT, K, o);
+            });
+            std::printf("[b6] multitok4 avx512/avx2 ratio: %.2fx\n", m5 / m2);
+        }
+    }
 
     // throughput: single pass over a >L3 weight buffer, both ISAs
     {

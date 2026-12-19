@@ -11,6 +11,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 
 namespace strata::nemochonk {
 
@@ -152,6 +153,121 @@ float nc_mxfp4q8_dot_avx512_impl(const uint8_t* packed_row, const uint8_t* scale
         total += act[blk].d * block_scale_u8(scale_row[blk]) * w * (float)act[blk].qs[j];
     }
     return total;
+}
+
+// Part B6: 4-row GEMV. One shared x deinterleave per 32-block, four
+// independent ZMM accumulators, ONE horizontal reduction per row at the
+// end of K (no reduce inside the block loop).
+__attribute__((target("avx512f,avx512bw,avx512vl,avx512dq,fma")))
+void nc_mxfp4_gemv_4rows_avx512_impl(const uint8_t* packed_base, size_t packed_stride,
+                                     const uint8_t* scale_base, size_t scale_stride,
+                                     const float* x, int K, float out4[4]) noexcept
+{
+    const int nblk = K / 32;
+    const __m512i lut = e2m1_mag_bits();
+    const __m512i idx_lo = _mm512_set_epi32(30, 28, 26, 24, 22, 20, 18, 16,
+                                            14, 12, 10, 8, 6, 4, 2, 0);
+    const __m512i idx_hi = _mm512_set_epi32(31, 29, 27, 25, 23, 21, 19, 17,
+                                            15, 13, 11, 9, 7, 5, 3, 1);
+    __m512 tot0 = _mm512_setzero_ps(), tot1 = _mm512_setzero_ps();
+    __m512 tot2 = _mm512_setzero_ps(), tot3 = _mm512_setzero_ps();
+    const uint8_t* p0 = packed_base, *p1 = p0 + packed_stride,
+                   *p2 = p1 + packed_stride, *p3 = p2 + packed_stride;
+    const uint8_t* s0 = scale_base, *s1 = s0 + scale_stride,
+                   *s2 = s1 + scale_stride, *s3 = s2 + scale_stride;
+    auto scale_ps = [](uint8_t e) -> __m512 {
+        // UE8M0 bit trick (e==0 -> 0.0f falls out of the bit pattern).
+        const uint32_t bits = (uint32_t)e << 23;
+        float f;
+        std::memcpy(&f, &bits, sizeof(f));
+        return _mm512_set1_ps(f);
+    };
+    for (int b = 0; b < nblk; ++b) {
+        const __m512 x_lo = _mm512_loadu_ps(x + b * 32);
+        const __m512 x_hi = _mm512_loadu_ps(x + b * 32 + 16);
+        const __m512 xe = _mm512_permutex2var_ps(x_lo, idx_lo, x_hi);
+        const __m512 xo = _mm512_permutex2var_ps(x_lo, idx_hi, x_hi);
+        auto accum_row = [&](const uint8_t* pr, uint8_t e, __m512& tot) {
+            if (e == 0) return;
+            __m512 lo_ps, hi_ps;
+            unpack_block_ps(pr + b * 16, lut, lo_ps, hi_ps);
+            const __m512 acc = _mm512_fmadd_ps(lo_ps, xe, _mm512_mul_ps(hi_ps, xo));
+            tot = _mm512_fmadd_ps(acc, scale_ps(e), tot);
+        };
+        accum_row(p0, s0[b], tot0); accum_row(p1, s1[b], tot1);
+        accum_row(p2, s2[b], tot2); accum_row(p3, s3[b], tot3);
+        if (b + 1 < nblk) _mm_prefetch((const char*)(p0 + (b + 1) * 16), _MM_HINT_T0);
+    }
+    out4[0] = _mm512_reduce_add_ps(tot0); out4[1] = _mm512_reduce_add_ps(tot1);
+    out4[2] = _mm512_reduce_add_ps(tot2); out4[3] = _mm512_reduce_add_ps(tot3);
+    // Scalar tail (K % 32), matching the single-row impl contract.
+    if (K != nblk * 32) {
+        static constexpr float MAG[8] = {0.f, .5f, 1.f, 1.5f, 2.f, 3.f, 4.f, 6.f};
+        const uint8_t* rows_p[4] = {p0, p1, p2, p3};
+        const uint8_t* rows_s[4] = {s0, s1, s2, s3};
+        for (int r = 0; r < 4; ++r) {
+            float total = out4[r];
+            for (int i = nblk * 32; i < K; ++i) {
+                const int blk = i / 32, j = i % 32;
+                const uint32_t nib = (rows_p[r][blk * 16 + j / 2] >> (4 * (j & 1))) & 0xFu;
+                const float w = MAG[nib & 7u] * ((nib & 8u) ? -1.f : 1.f);
+                total += block_scale_u8(rows_s[r][blk]) * w * x[i];
+            }
+            out4[r] = total;
+        }
+    }
+}
+
+// Part B6: one weight row x cnt activation vectors. Weight unpack ONCE per
+// block shared across tokens; per-token deinterleave + FMA into cnt
+// independent accumulators (cnt <= 8 by engine contract).
+__attribute__((target("avx512f,avx512bw,avx512vl,avx512dq,fma")))
+void nc_mxfp4_row_multi_tok_avx512_impl(const uint8_t* packed_row, const uint8_t* scale_row,
+                                        const float* const* x_ptrs, int cnt, int K, float* out_m) noexcept
+{
+    if (cnt <= 0) return;
+    if (cnt > 8) cnt = 8;
+    const int nblk = K / 32;
+    const __m512i lut = e2m1_mag_bits();
+    const __m512i idx_lo = _mm512_set_epi32(30, 28, 26, 24, 22, 20, 18, 16,
+                                            14, 12, 10, 8, 6, 4, 2, 0);
+    const __m512i idx_hi = _mm512_set_epi32(31, 29, 27, 25, 23, 21, 19, 17,
+                                            15, 13, 11, 9, 7, 5, 3, 1);
+    __m512 tot[8];
+    for (int m = 0; m < cnt; ++m) tot[m] = _mm512_setzero_ps();
+    for (int b = 0; b < nblk; ++b) {
+        const uint8_t e = scale_row[b];
+        if (e == 0) continue;
+        __m512 lo_ps, hi_ps;
+        unpack_block_ps(packed_row + b * 16, lut, lo_ps, hi_ps);
+        const uint32_t sbits = (uint32_t)e << 23;
+        float sf;
+        std::memcpy(&sf, &sbits, sizeof(sf));
+        const __m512 sc = _mm512_set1_ps(sf);
+        for (int m = 0; m < cnt; ++m) {
+            const float* xb = x_ptrs[m] + b * 32;
+            const __m512 x_lo = _mm512_loadu_ps(xb);
+            const __m512 x_hi = _mm512_loadu_ps(xb + 16);
+            const __m512 xe = _mm512_permutex2var_ps(x_lo, idx_lo, x_hi);
+            const __m512 xo = _mm512_permutex2var_ps(x_lo, idx_hi, x_hi);
+            const __m512 acc = _mm512_fmadd_ps(lo_ps, xe, _mm512_mul_ps(hi_ps, xo));
+            tot[m] = _mm512_fmadd_ps(acc, sc, tot[m]);
+        }
+    }
+    for (int m = 0; m < cnt; ++m) out_m[m] = _mm512_reduce_add_ps(tot[m]);
+    if (K != nblk * 32) {
+        static constexpr float MAG[8] = {0.f, .5f, 1.f, 1.5f, 2.f, 3.f, 4.f, 6.f};
+        for (int m = 0; m < cnt; ++m) {
+            float total = out_m[m];
+            for (int i = nblk * 32; i < K; ++i) {
+                const int blk = i / 32, j = i % 32;
+                const uint32_t nib = (packed_row[blk * 16 + j / 2] >> (4 * (j & 1))) & 0xFu;
+                const float w = MAG[nib & 7u] * ((nib & 8u) ? -1.f : 1.f);
+                total += block_scale_u8(scale_row[blk]) * w * x_ptrs[m][i];
+            }
+            out_m[m] = total;
+        }
+    }
 }
 
 } // namespace strata::nemochonk

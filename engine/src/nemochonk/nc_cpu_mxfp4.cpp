@@ -192,16 +192,20 @@ static float mxfp4_dot_f32_scalar(const uint8_t* packed_row, const uint8_t* scal
     return total;
 }
 
+static bool cpu_avx512_wanted() {
+    static const bool v = []() {
+        const char* e = std::getenv("STRATA_CPU_AVX512");
+        return e && e[0] == '1';
+    }();
+    return v;
+}
+
 float mxfp4_dot_f32_avx2(const uint8_t* packed_row, const uint8_t* scale_row,
                          const float* x, int K) noexcept {
 #if defined(NC_HAVE_AVX2_TU)
     // Phase 3.7: AVX-512 dot is opt-in only (STRATA_CPU_AVX512=1): measured
     // 0.50x AVX2 throughput on Zen 5 (Phase 2D sandbox), parity ~1e-6.
-    static const bool force512 = []() {
-        const char* e = std::getenv("STRATA_CPU_AVX512");
-        return e && e[0] == '1';
-    }();
-    if (force512 && nc_cpu_mxfp4q8_avx512_ok()) {
+    if (cpu_avx512_wanted() && nc_cpu_mxfp4q8_avx512_ok()) {
         return nc_mxfp4_dot_f32_avx512_impl(packed_row, scale_row, x, K);
     }
     if (nc_cpu_has_avx2()) {
@@ -221,6 +225,10 @@ static inline void mxfp4_gemv_4rows(
     const uint8_t* scale_base,  size_t scale_stride,
     const float* x, int K, float out4[4]) noexcept {
 #if defined(NC_HAVE_AVX2_TU)
+    if (cpu_avx512_wanted() && nc_cpu_mxfp4q8_avx512_ok()) {
+        nc_mxfp4_gemv_4rows_avx512_impl(packed_base, packed_stride, scale_base, scale_stride, x, K, out4);
+        return;
+    }
     if (use_avx2) {
         nc_mxfp4_gemv_4rows_avx2_impl(packed_base, packed_stride, scale_base, scale_stride, x, K, out4);
         return;
@@ -239,6 +247,9 @@ static inline void mxfp4_row_multi_tok(
     const uint8_t* packed_row, const uint8_t* scale_row,
     const float* const* x_ptrs, int cnt, int K, float* out_m) noexcept {
 #if defined(NC_HAVE_AVX2_TU)
+    // Part B6 measured: AVX-512 multi-token is 0.76x AVX2 (per-token
+    // deinterleave dominates), so this path stays on AVX2 even under
+    // STRATA_CPU_AVX512=1. Only gemv_4rows (shared activation) wins.
     if (use_avx2) {
         nc_mxfp4_row_multi_tok_avx2_impl(packed_row, scale_row, x_ptrs, cnt, K, out_m);
         return;

@@ -422,3 +422,21 @@ free_b delta after Phase 2, not assumed from gap.
 - MaxL1 carveout applied to all act/accum grouped instantiations.
 - MTP verify tg (d=2, tg256): before 104/112/114, after 105/114/112
   tok/s - neutral. Kept always-on (exact dispatch, 0 spills).
+
+## Phase 11 Part B6 (2026-12-19, true 4-row AVX-512)
+
+- nc_mxfp4_gemv_4rows_avx512_impl: ONE shared activation deinterleave per
+  32-block, four independent ZMM accumulators, one horizontal reduction
+  per row at end of K. Micro (test_cpu_avx512, >L3 buffer): AVX2 gemv4
+  10.1-11.1 GB/s vs AVX-512 13.7-16.1 GB/s = 1.35-1.45x. Correctness vs
+  FP64 oracle worst rel err 3.0e-06.
+- nc_mxfp4_row_multi_tok_avx512_impl implemented + tested (worst rel
+  9.6e-06) but measured 0.76x AVX2 (per-token deinterleave) -> dispatch
+  keeps AVX2 for multi-token even under STRATA_CPU_AVX512=1.
+- Single-row AVX-512 dot unchanged: 0.49x AVX2 (known).
+- E2E (PCIE cold off, pp8192 rep1): thr8 AVX512(gemv4-only) 869 vs AVX2
+  thr8 798 / thr13 760-979 tok/s - directionally positive, within the
+  large run-to-run variance. Thread counts 7/8/13 indistinguishable
+  e2e (thr13 identical-config spread 760-979). STRATA_CPU_AVX512 stays
+  opt-in (default off); serve config uses --cpu-threads 8.
+- nc_unit_test PASS with STRATA_CPU_AVX512 unset and =1.
