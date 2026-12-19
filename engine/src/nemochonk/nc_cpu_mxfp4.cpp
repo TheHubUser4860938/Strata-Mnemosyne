@@ -90,7 +90,12 @@ bool nc_cpu_has_avx512() noexcept {
 #endif
 }
 
+static bool cpu_avx512_wanted();
+
 const char* active_mxfp4_cpu_isa() noexcept {
+    // gemv_4rows (decode) takes the AVX-512 impl when the toggle is on; the
+    // label previously always reported avx2-fma, hiding the active tier.
+    if (cpu_avx512_wanted() && nc_cpu_mxfp4q8_avx512_ok()) return "avx512(gemv4)";
     if (nc_cpu_has_avx2()) return "avx2-fma";
 #if defined(__aarch64__) || defined(_M_ARM64)
     return "neon";
