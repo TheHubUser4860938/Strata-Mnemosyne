@@ -2,6 +2,7 @@
 // Supports Mistral 5 NemoChonk-Nano-95B AND NemoChonk-Flash-422B (BF16 + FP8-E4M3 block-32 dense,
 // MXFP4 + Strata S4_K/S3_K/S2_K routed experts, GDP, DSA MQA, Wide Residual, MTP).
 #include "nc_engine.hpp"
+#include "nc_toggles.cuh" // Phase 8: frozen toggle table
 #include "nc_elastic.hpp"
 #define NC_MMPROJ_STB_IMPL
 #include "nc_mmproj.hpp"
@@ -129,22 +130,14 @@ struct HostExpertSlice {
 // --- Phase 3.1a: huge-page + pinned host expert arenas (STRATA_SM89_FAST) ---
 // Master toggle STRATA_SM89_FAST=0 disables every Phase 3 sm_89 fast path
 // (A/B testing). STRATA_SM89_HUGEPAGE=0 disables just this arena treatment.
-inline bool nc_sm89_fast_enabled()
-{
-    const char* e = std::getenv("STRATA_SM89_FAST");
-    return !(e && e[0] == '0');
-}
+inline bool nc_sm89_fast_enabled() { return nc_sm89_toggles().fast; }
 inline bool nc_sm89_hugepage_enabled()
 {
-    if (!nc_sm89_fast_enabled()) return false;
-    const char* e = std::getenv("STRATA_SM89_HUGEPAGE");
-    return !(e && e[0] == '0');
+    return nc_sm89_toggles().fast && nc_sm89_toggles().hugepage;
 }
 inline bool nc_sm89_l2_enabled()
 {
-    if (!nc_sm89_fast_enabled()) return false;
-    const char* e = std::getenv("STRATA_SM89_L2");
-    return !(e && e[0] == '0');
+    return nc_sm89_toggles().fast && nc_sm89_toggles().l2;
 }
 // Phase 3.7+: dense/shared FFN BF16->Q8_0 load-time conversion (see upload_linear).
 // Default ON under STRATA_SM89_FAST (measured: KL 2.5e-06 short / 0.0030 @8K
@@ -153,20 +146,11 @@ inline bool nc_moe_deterministic_enabled()
 {
     // Opt-in only for now: batched-W2 determinism alone does not make greedy
     // runs bit-identical (grouped-prefill atomics + placement timing remain).
-    static const bool v = []() {
-        const char* e = std::getenv("STRATA_SM89_DETERMINISTIC");
-        return e && e[0] == '1';
-    }();
-    return v;
+    return nc_sm89_toggles().deterministic;
 }
 inline bool nc_dense_q8_enabled()
 {
-    static const bool v = []() {
-        const char* e = std::getenv("STRATA_SM89_DENSE_Q8");
-        if (e && e[0] == '0') return false;
-        return nc_sm89_fast_enabled();
-    }();
-    return v;
+    return nc_sm89_toggles().dense_q8;
 }
 struct NcHostArenaDeleter {
     bool pinned = false;
@@ -198,8 +182,7 @@ inline uint8_t* nc_host_arena_alloc(size_t bytes, int dev_id, bool& pinned_out)
             // load ~55 s for 45 GiB, measured Phase 3.1), "0" = never, unset/
             // "bg" = deferred to the background pinning thread (default;
             // promotions use the pinned fast path per-arena as it lands).
-            const char* pe = std::getenv("STRATA_SM89_PIN");
-            if (pe && std::strcmp(pe, "sync") == 0) {
+            if (nc_sm89_toggles().pin_mode == Sm89Toggles::PIN_SYNC) {
 #if defined(__linux__)
                 (void)madvise(p, bytes, MADV_HUGEPAGE);
 #endif
@@ -1079,10 +1062,7 @@ struct NcEngine::Impl {
     bool alloc_dsa_cache(GpuCtx& g, DsaCache& dc, const NcConfig& cfg, const NcEngineOpts& opts, std::string& err) {
         dc.kv_type = opts.kv_type;
         {   // Phase 6 (c2): opt-in FP8 idx-K cache alongside BF16 (rescore source)
-            static const bool idx_fp8_on = []() {
-                const char* e = std::getenv("STRATA_SM89_IDX_FP8");
-                return e && e[0] == '1';
-            }();
+            const bool idx_fp8_on = nc_sm89_toggles().idx_fp8;
             if (idx_fp8_on && cfg.dsa_head_dim == 128) {
                 if (!(dc.idx_k_fp8 = g.dev_alloc<uint8_t>((size_t)opts.max_ctx * 128, err))) return false;
                 if (!(dc.idx_k_scale = g.dev_alloc<float>((size_t)opts.max_ctx, err))) return false;
@@ -1270,8 +1250,7 @@ struct NcEngine::Impl {
     {
 #if defined(__linux__) && !defined(STRATA_USE_HIP)
         if (!nc_sm89_hugepage_enabled()) return;
-        const char* pe = std::getenv("STRATA_SM89_PIN");
-        if (pe && (pe[0] == '0' || std::strcmp(pe, "sync") == 0)) return;
+        if (nc_sm89_toggles().pin_mode != Sm89Toggles::PIN_BG) return;
         struct Target { MoeLayerWeights* moe; int dev; };
         std::vector<Target> targets;
         for (auto& bw : blocks) {
@@ -1429,10 +1408,7 @@ struct NcEngine::Impl {
                 // 5.2e-04@32k / 5.8e-08@128k / <=4.2e-06 adversarial short,
                 // tg +5-7% @32k, dense -0.71 GiB (+6 slots). Default ON with
                 // the FFN scope; STRATA_SM89_DENSE_Q8_HEAD=0 opts out.
-                static const bool q8_head = []() {
-                    const char* e = std::getenv("STRATA_SM89_DENSE_Q8_HEAD");
-                    return !(e && e[0] == '0');
-                }();
+                const bool q8_head = nc_sm89_toggles().dense_head;
                 // Phase 7 fix (spec axis): HEAD scope is lm_head ONLY
                 // ("output.weight"); previously q8_head short-circuited the
                 // scope test and converted every BF16 linear.
@@ -2928,16 +2904,8 @@ struct NcEngine::Impl {
                                          (cfg.expert_latent_dim & 31) == 0 && (cfg.expert_hidden_dim & 31) == 0);
             const size_t base_gpu_g = (cfg.expert_latent_dim > 1024) ? 4 : 8;
             // Phase 6: group-cap sweep hooks (defaults unchanged: base 4/8, TC 64)
-            static const int grp_cap_tc = []() {
-                const char* e = std::getenv("STRATA_SM89_GRP_CAP_TC");
-                const int v = e ? std::atoi(e) : 64;
-                return v > 0 ? v : 64;
-            }();
-            static const int grp_cap_base = []() {
-                const char* e = std::getenv("STRATA_SM89_GRP_CAP_BASE");
-                const int v = e ? std::atoi(e) : 0;
-                return v > 0 ? v : 0; // 0 = latent-dim-derived default above
-            }();
+            const int grp_cap_tc = nc_sm89_toggles().grp_cap_tc;
+            const int grp_cap_base = nc_sm89_toggles().grp_cap_base; // 0 = latent-dim-derived default
             const size_t eff_base_g = grp_cap_base > 0 ? (size_t)grp_cap_base : base_gpu_g;
             const size_t max_gpu_g  = (T >= 32 && g.sm_version >= 80 && mxfp4_tc_shape) ? (size_t)grp_cap_tc : eff_base_g;
             const size_t max_peer_g = (T >= 32 && peer.active() && peer.sm_version >= 80 && mxfp4_tc_shape) ? (size_t)grp_cap_tc : eff_base_g;
@@ -3596,6 +3564,7 @@ NcHostLink nc_probe_host_link(int dev) {
 }
 
 bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+    nc_sm89_toggles_print(); // Phase 8: resolved toggle table, once per load
     unload();
     opts_ = opts;
     {
@@ -4466,11 +4435,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             // fluctuates ±hundreds of MiB with desktop/other processes,
             // swinging slots ±5 run-to-run). 768 MiB allowance covers CUDA
             // context + VMM-mapped KV + fragmentation not seen by dev_alloc.
-            size_t kAllowance = (size_t)768 << 20;
-            if (const char* ea = std::getenv("STRATA_SM89_VRAM_ALLOWANCE_MIB")) {
-                const long v = std::strtol(ea, nullptr, 10);
-                if (v >= 0) kAllowance = (size_t)v << 20;
-            }
+            const size_t kAllowance = (size_t)nc_sm89_toggles().vram_allowance_mib << 20;
             const size_t analytic_used = g.total_requested + reserve_b + kAllowance;
             const size_t analytic_avail = (tot_b > analytic_used) ? (tot_b - analytic_used) : 0;
             avail_b = std::min(avail_b, analytic_avail);

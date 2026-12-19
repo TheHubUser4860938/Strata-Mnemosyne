@@ -177,3 +177,49 @@ free_b delta after Phase 2, not assumed from gap.
   single-token PPL partial, BASE-cap unswept. Shadow-scorer and
   scorer-clone duplication addressed by deletion/dedup above; templated
   scorer merge is an architecture candidate (see HTML report).
+
+## Phase 8 execution results (2026-12-19, toggles registry + nb fix + templated scorer + 262k)
+
+- #2 Sm89Toggles registry DONE: nc_toggles.cuh parses all 19
+  STRATA_SM89_* sites once into a frozen struct; startup print verified
+  (defaults and FAST=0 both resolve correctly); bench parity tg@32k
+  81.3/83.2 (was 82.6/83.8). No getenv("STRATA_SM89_*") remains outside
+  the parser.
+- #4 nb cap FIXED: hardcoded 82 (RTX 3090 SM count) replaced by
+  cudaDevAttrMultiProcessorCount (128 on RTX 4090) inside a new
+  DsaTopkLayout struct owning all topk_scratch offsets. hist11/emit11
+  are grid-stride so coverage was never truncated; blocks were simply
+  fewer than SMs. tg@262k parity (79.0 vs 78.8 mean, different reserve
+  arms) - safety/clarity fix, no speed claim. KL@262k vs pre-change
+  1.0e-07 PASS.
+- 262k testing ADDED (going forward): KL opt-vs-FAST0 PASS 1.3e-07
+  (argmax equal, next-token NLL 0 both); FAST0 pp@262k 1329 vs opt
+  1593-1618 (+20% from FAST set). c2 tg@262k parity (78.5 vs 78.8,
+  slots -4) - stays off; spec 262k gate closed with data. NOTE: FAST=0
+  @262k needs --vram-reserve-gb 2.75 (BF16 dense leaves no room for KV
+  map growth past 196608; bench@262k is slot-jitter fragile).
+- #1 Templated scorer DONE: k_dsa_scorer<SRC> replaces vec/fp8cache/
+  rescore clones (one body; BF16+Gather LDG.E.128, FP8 64-bit+dequant
+  traits preserved). TC prefill scorer untouched. PTXAS PASS all 3
+  instantiations (109 instances total, 0 spills). KL@128k vs
+  pre-refactor: BF16 2.7e-08, FP8 2.1e-08 PASS; FP8 greedy identical.
+- Model/PR research (background agent): docs/benchmarks/
+  2026-12-19-nemochonk-model-pr10138-research.md. Local params.json:
+  dsa.fp8_indexer=true, wq_b FP8-block-quantized in checkpoint
+  (qscale_weight present) - engine dequantizes at load; BF16 rescore
+  design remains the safe form. PR#10138 HEAD 2215db7 via REST (no gh
+  token): load-time FP8 conversion KL 1.8e-3 -> 7.5e-5 on 4090 in PR.
+- Category-list audit (done = in code+measured; see final report):
+  Cat1 mostly done (SMEM<=48K measured max 41.5K, MaxL1, no mbarrier,
+  no cuBLASLt FP8). Cat2: PTXAS gate done (manual), uint4/unpack done,
+  DLTO/uniform-regs/ILP-systematic/GDDR-sweep NOT done; global
+  --use_fast_math IS used by CMake (contra the list's advice, with
+  documented finite-math exception). Cat3: FP8 mma done, Split-K done
+  (neutral/off), Stream-K/swizzle/Marlin/warp-spec NOT done, access
+  window + ldcs done. Cat4: router warp topk, MTP dedup inherent,
+  fused W1+ReLU2, WY-TC done; counting-sort/ReplaySSM/deterministic
+  grouped/MLI/full renorm sampling NOT done (first three researched
+  NO-GO/defer). Cat5: VMM KV+elastic done (static arena not), stream
+  priorities/hugepages done; zero-copy dual-path, ADAPT_OVERLAP,
+  megakernel, io_uring, thread pinning, locked clocks, connection
+  tuning NOT done; CPU_MISS_MAX_M reserved-unimplemented.
