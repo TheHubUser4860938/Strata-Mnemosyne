@@ -146,6 +146,19 @@ inline bool nc_sm89_l2_enabled()
     const char* e = std::getenv("STRATA_SM89_L2");
     return !(e && e[0] == '0');
 }
+// Phase 3.7+: dense/shared FFN BF16->Q8_0 load-time conversion (see upload_linear).
+// Default ON under STRATA_SM89_FAST (measured: KL 2.5e-06 short / 0.0030 @8K
+// paired, tg +3..9%, pp neutral); STRATA_SM89_DENSE_Q8=0 disables.
+inline bool nc_dense_q8_enabled()
+{
+    static const bool v = []() {
+        const char* e = std::getenv("STRATA_SM89_DENSE_Q8");
+        if (e && e[0] == '0') return false;
+        if (e && e[0] == '1') return true;
+        return nc_sm89_fast_enabled();
+    }();
+    return v;
+}
 struct NcHostArenaDeleter {
     bool pinned = false;
     void operator()(uint8_t* p) const
@@ -1318,6 +1331,57 @@ struct NcEngine::Impl {
         if (!loc) { err = "missing linear weight: " + weight_name; return false; }
 
         if (loc->dtype == "BF16") {
+            // Phase 3.7+: optional dense-FFN BF16->Q8_0 load-time conversion.
+            // Frees ~47% of dense/shared FFN weight VRAM for expert slots
+            // (slot sizing re-measures free VRAM after uploads). Gated by
+            // STRATA_SM89_DENSE_Q8=1; KL-gated in Phase 4 measurements.
+            {
+                const bool dense_q8 = nc_dense_q8_enabled();
+                const bool is_dense_ffn =
+                    weight_name.find(".ffn.ffn.w") != std::string::npos ||
+                    weight_name.find("shared_experts.w") != std::string::npos;
+                if (dense_q8 && is_dense_ffn && K > 0 && (K & 31) == 0) {
+                    const size_t elems = (size_t)N * (size_t)K;
+                    std::vector<uint16_t> buf(elems);
+                    if (!st.read_bf16(weight_name, buf.data(), elems, err)) return false;
+                    if (!apply_qscale_if_present(weight_name, N, K, buf.data(), err)) return false;
+                    const size_t nblk = (size_t)N * (size_t)(K / 32);
+                    std::vector<uint8_t> qbuf(nblk * 34);
+                    for (size_t b = 0; b < nblk; ++b) {
+                        const uint16_t* row = buf.data() + b * 32;
+                        float amax = 0.f;
+                        for (int j = 0; j < 32; ++j)
+                            amax = std::fmax(amax, std::fabs(host_bf16_to_f32(row[j])));
+                        uint8_t* blk = qbuf.data() + b * 34;
+                        if (amax <= 0.f) {
+                            blk[0] = blk[1] = 0;
+                            std::memset(blk + 2, 0, 32);
+                            continue;
+                        }
+                        // Q8_0 block scales are FP16 (not BF16) in GGUF layout.
+                        const __half sc_h = __float2half(amax / 127.f);
+                        uint16_t sc_bits;
+                        std::memcpy(&sc_bits, &sc_h, 2);
+                        std::memcpy(blk, &sc_bits, 2);
+                        const float scale = __half2float(sc_h);
+                        const float inv = 1.f / scale;
+                        for (int j = 0; j < 32; ++j) {
+                            int q = (int)std::lrint(host_bf16_to_f32(row[j]) * inv);
+                            q = q < -127 ? -127 : (q > 127 ? 127 : q);
+                            blk[2 + j] = (uint8_t)(int8_t)q;
+                        }
+                    }
+                    out.qtype = NcQuantType::Q8_0;
+                    out.is_fp8 = false;
+                    // Ensure the prefill dequant scratch is sized for Q8_0.
+                    if (track_prefill_deq)
+                        g.max_deq_elems = std::max(g.max_deq_elems, elems);
+                    out.raw = g.dev_alloc<uint8_t>(qbuf.size(), err);
+                    if (!out.raw) return false;
+                    NC_CUDA_CHECK(cudaMemcpy(out.raw, qbuf.data(), qbuf.size(), cudaMemcpyHostToDevice));
+                    return true;
+                }
+            }
             out.qtype = NcQuantType::BF16;
             out.is_fp8 = false;
             if (find_qscale_tensor(weight_name)) {
@@ -3784,7 +3848,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!(g.d_task_tok = g.dev_alloc<int32_t>((size_t)Tmax * K, err))) return false;
         if (!(g.d_task_wt  = g.dev_alloc<float>((size_t)Tmax * K, err))) return false;
         if (!(g.d_groups   = g.dev_alloc<GpuExpertGroup>((size_t)Tmax * K, err))) return false;
-        if (impl_->is_gguf) {
+        if (impl_->is_gguf || nc_dense_q8_enabled()) {
             const int max_act_k = std::max({2 * H, cfg_.hidden_dim, I, cfg_.n_heads * cfg_.head_dim, cfg_.gdp_o_dim()});
             if (!(g.d_act_q8       = g.dev_alloc<uint8_t>((size_t)6 * nc_act_img_col_bytes(max_act_k), err))) return false;
             if (!(g.d_moe_lat_q8   = g.dev_alloc<uint8_t>((size_t)Tmax * nc_act_img_col_bytes(L), err))) return false;
