@@ -1059,6 +1059,56 @@ struct NcEngine::Impl {
 #endif
     }
 
+    // Phase 10 (#3): single span table for the fixed-layout middle section
+    // of the session blob (GDP states, last hidden, DSA KV, MTP KV).
+    // Serialize emits spans in table order; deserialize walks the same table
+    // for offsets - byte layout is identical to the pre-refactor format
+    // (header magic/version/config checks remain in deserialize_state).
+    struct StateSpan {
+        void* dev_ptr = nullptr; // nullptr only for LAST_H when absent
+        size_t bytes = 0;
+        int gpu_slot = 0;
+        enum Kind { GDP_Q, GDP_K, GDP_V, GDP_S, LAST_H, DSA_K, DSA_V, DSA_IDX, MTP_K, MTP_V, MTP_IDX } kind = GDP_Q;
+        int index = 0;
+    };
+    std::vector<StateSpan> build_state_spans(const NcConfig& cfg, int pos, int mtp_pos,
+                                             const std::vector<int>& gdp_gpu,
+                                             const std::vector<int>& dsa_gpu,
+                                             size_t kv_row_b, size_t idx_row_b) const {
+        const size_t q_bytes = (size_t)cfg.gdp_q_dim() * 3 * 2;
+        const size_t k_bytes = (size_t)cfg.gdp_k_dim() * 3 * 2;
+        const size_t v_bytes = (size_t)cfg.gdp_v_dim() * 3 * 2;
+        const size_t s_bytes = (size_t)cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_qk_head_dim * sizeof(float);
+        std::vector<StateSpan> spans;
+        for (int gi = 0; gi < cfg.num_gdp_layers; ++gi) {
+            const auto& gs = gdp_states[(size_t)gi];
+            const int slot = (gi < (int)gdp_gpu.size()) ? gdp_gpu[(size_t)gi] : 0;
+            spans.push_back({gs.q_conv, q_bytes, slot, StateSpan::GDP_Q, gi});
+            spans.push_back({gs.k_conv, k_bytes, slot, StateSpan::GDP_K, gi});
+            spans.push_back({gs.v_conv, v_bytes, slot, StateSpan::GDP_V, gi});
+            spans.push_back({gs.ssm, s_bytes, slot, StateSpan::GDP_S, gi});
+        }
+        {
+            auto& gl = gpus.back();
+            spans.push_back({gl.d_saved_last_h, (size_t)cfg.dim * 2,
+                             (int)gpus.size() - 1, StateSpan::LAST_H, 0});
+        }
+        for (int di = 0; di < cfg.num_dsa_layers; ++di) {
+            const auto& dc = dsa_caches[(size_t)di];
+            const int slot = (di < (int)dsa_gpu.size()) ? dsa_gpu[(size_t)di] : 0;
+            spans.push_back({dc.k_cache, (size_t)pos * kv_row_b, slot, StateSpan::DSA_K, di});
+            spans.push_back({dc.v_cache, (size_t)pos * kv_row_b, slot, StateSpan::DSA_V, di});
+            spans.push_back({dc.idx_k_cache, (size_t)pos * idx_row_b, slot, StateSpan::DSA_IDX, di});
+        }
+        if (mtp.loaded) {
+            const auto& dc = mtp.cache;
+            spans.push_back({dc.k_cache, (size_t)mtp_pos * kv_row_b, mtp.gpu_slot, StateSpan::MTP_K, 0});
+            spans.push_back({dc.v_cache, (size_t)mtp_pos * kv_row_b, mtp.gpu_slot, StateSpan::MTP_V, 0});
+            spans.push_back({dc.idx_k_cache, (size_t)mtp_pos * idx_row_b, mtp.gpu_slot, StateSpan::MTP_IDX, 0});
+        }
+        return spans;
+    }
+
     bool alloc_dsa_cache(GpuCtx& g, DsaCache& dc, const NcConfig& cfg, const NcEngineOpts& opts, std::string& err) {
         dc.kv_type = opts.kv_type;
         {   // Phase 6 (c2): opt-in FP8 idx-K cache alongside BF16 (rescore source)
@@ -4828,34 +4878,17 @@ bool NcEngine::serialize_state(std::vector<uint8_t>& out, std::string& err) {
     put(active_tokens_.data(), (size_t)pos * sizeof(int));
     put(impl_->prefix_kv.kv_tokens.data(), impl_->prefix_kv.kv_tokens.size() * sizeof(int));
     put(impl_->prefix_kv.mtp_kv_tokens.data(), impl_->prefix_kv.mtp_kv_tokens.size() * sizeof(int));
-    for (int gi = 0; gi < cfg_.num_gdp_layers; ++gi) {
-        const auto& gs = impl_->gdp_states[(size_t)gi];
-        const int slot = gdp_gpu[(size_t)gi];
-        if (!copy_out(gs.q_conv, q_bytes, slot) || !copy_out(gs.k_conv, k_bytes, slot) ||
-            !copy_out(gs.v_conv, v_bytes, slot) || !copy_out(gs.ssm, s_bytes, slot)) return false;
-    }
-    {
-        auto& gl = impl_->gpus.back();
-        std::vector<uint8_t> zeros((size_t)cfg_.dim * 2, 0);
-        if (gl.d_saved_last_h != nullptr) {
-            if (!copy_out(gl.d_saved_last_h, (size_t)cfg_.dim * 2, (int)impl_->gpus.size() - 1)) return false;
-        } else {
-            put(zeros.data(), zeros.size());
+    {   // Phase 10 (#3): fixed-layout middle section from the shared span table
+        const auto spans = impl_->build_state_spans(cfg_, pos, mtp_pos, gdp_gpu, dsa_gpu, kv_row_b, idx_row_b);
+        std::vector<uint8_t> zeros;
+        for (const auto& sp : spans) {
+            if (sp.dev_ptr == nullptr) { // LAST_H absent: emit zeros (pre-refactor semantics)
+                zeros.assign(sp.bytes, 0);
+                put(zeros.data(), zeros.size());
+            } else if (!copy_out(sp.dev_ptr, sp.bytes, sp.gpu_slot)) {
+                return false;
+            }
         }
-    }
-    for (int di = 0; di < cfg_.num_dsa_layers; ++di) {
-        const auto& dc = impl_->dsa_caches[(size_t)di];
-        const int slot = dsa_gpu[(size_t)di];
-        if (!copy_out(dc.k_cache, (size_t)pos * kv_row_b, slot) ||
-            !copy_out(dc.v_cache, (size_t)pos * kv_row_b, slot) ||
-            !copy_out(dc.idx_k_cache, (size_t)pos * idx_row_b, slot)) return false;
-    }
-    if (impl_->mtp.loaded) {
-        const auto& dc = impl_->mtp.cache;
-        const int slot = impl_->mtp.gpu_slot;
-        if (!copy_out(dc.k_cache, (size_t)mtp_pos * kv_row_b, slot) ||
-            !copy_out(dc.v_cache, (size_t)mtp_pos * kv_row_b, slot) ||
-            !copy_out(dc.idx_k_cache, (size_t)mtp_pos * idx_row_b, slot)) return false;
     }
     // Checkpoint ring (host-side GDP snapshots + token vectors): restoring these brings back the
     // standing-prefix checkpoint, so a fresh conversation reuses the standing KV after a restart
@@ -4913,29 +4946,45 @@ bool NcEngine::deserialize_state(const uint8_t* data, size_t size, std::string& 
         !r.take(mtp_tokens.data(), mtp_tokens.size() * sizeof(int))) { err = "session restore: truncated token vectors"; return false; }
     struct Span { size_t off = 0; size_t bytes = 0; };
     struct GdpSpan { Span q, k, v, s; };
-    std::vector<GdpSpan> gdp_spans((size_t)std::max(0, h.num_gdp));
-    for (auto& sp : gdp_spans) {
-        sp.q.bytes = q_bytes; sp.k.bytes = k_bytes; sp.v.bytes = v_bytes; sp.s.bytes = s_bytes;
-        size_t cur = r.off;
-        sp.q.off = cur; cur += sp.q.bytes;
-        sp.k.off = cur; cur += sp.k.bytes;
-        sp.v.off = cur; cur += sp.v.bytes;
-        sp.s.off = cur; cur += sp.s.bytes;
-        if (!r.skip(gdp_each)) { err = "session restore: truncated GDP state"; return false; }
-    }
-    const size_t h_off = r.off;
-    if (!r.skip((size_t)cfg_.dim * 2)) { err = "session restore: truncated hidden state"; return false; }
     struct DsaSpan { size_t k, v, idx; };
-    std::vector<DsaSpan> dsa_spans;
-    for (int di = 0; di < h.num_dsa; ++di) {
-        DsaSpan sp{r.off, r.off + (size_t)h.pos * kv_row_b, r.off + (size_t)h.pos * (2 * kv_row_b)};
-        if (!r.skip((size_t)h.pos * (2 * kv_row_b + idx_row_b))) { err = "session restore: truncated DSA KV"; return false; }
-        dsa_spans.push_back(sp);
-    }
+    // Phase 10 (#3): offsets walked from the same span table serialize emits.
+    size_t h_off = 0;
+    std::vector<GdpSpan> gdp_spans((size_t)std::max(0, h.num_gdp));
+    std::vector<DsaSpan> dsa_spans((size_t)std::max(0, h.num_dsa));
     DsaSpan mtp_span{0, 0, 0};
-    if (impl_->mtp.loaded) {
-        mtp_span = {r.off, r.off + (size_t)h.mtp_pos * kv_row_b, r.off + (size_t)h.mtp_pos * (2 * kv_row_b)};
-        if (!r.skip((size_t)h.mtp_pos * (2 * kv_row_b + idx_row_b))) { err = "session restore: truncated MTP KV"; return false; }
+    {
+        std::vector<int> gdp_gpu0((size_t)std::max(0, cfg_.num_gdp_layers), 0);
+        std::vector<int> dsa_gpu0((size_t)std::max(0, cfg_.num_dsa_layers), 0);
+        const auto spans = impl_->build_state_spans(cfg_, h.pos, h.mtp_pos, gdp_gpu0, dsa_gpu0, kv_row_b, idx_row_b);
+        size_t cur = r.off;
+        for (const auto& sp : spans) {
+            const char* what = "state";
+            switch (sp.kind) {
+                case Impl::StateSpan::GDP_Q: case Impl::StateSpan::GDP_K:
+                case Impl::StateSpan::GDP_V: case Impl::StateSpan::GDP_S:
+                    what = "GDP state"; break;
+                case Impl::StateSpan::LAST_H: what = "hidden state"; break;
+                case Impl::StateSpan::DSA_K: case Impl::StateSpan::DSA_V:
+                case Impl::StateSpan::DSA_IDX: what = "DSA KV"; break;
+                case Impl::StateSpan::MTP_K: case Impl::StateSpan::MTP_V:
+                case Impl::StateSpan::MTP_IDX: what = "MTP KV"; break;
+            }
+            if (!r.skip(sp.bytes)) { err = std::string("session restore: truncated ") + what; return false; }
+            switch (sp.kind) {
+                case Impl::StateSpan::GDP_Q: gdp_spans[(size_t)sp.index].q = {cur, sp.bytes}; break;
+                case Impl::StateSpan::GDP_K: gdp_spans[(size_t)sp.index].k = {cur, sp.bytes}; break;
+                case Impl::StateSpan::GDP_V: gdp_spans[(size_t)sp.index].v = {cur, sp.bytes}; break;
+                case Impl::StateSpan::GDP_S: gdp_spans[(size_t)sp.index].s = {cur, sp.bytes}; break;
+                case Impl::StateSpan::LAST_H: h_off = cur; break;
+                case Impl::StateSpan::DSA_K: dsa_spans[(size_t)sp.index].k = cur; break;
+                case Impl::StateSpan::DSA_V: dsa_spans[(size_t)sp.index].v = cur; break;
+                case Impl::StateSpan::DSA_IDX: dsa_spans[(size_t)sp.index].idx = cur; break;
+                case Impl::StateSpan::MTP_K: mtp_span.k = cur; break;
+                case Impl::StateSpan::MTP_V: mtp_span.v = cur; break;
+                case Impl::StateSpan::MTP_IDX: mtp_span.idx = cur; break;
+            }
+            cur += sp.bytes;
+        }
     }
     uint32_t cp_count = 0;
     if (!r.take(&cp_count, sizeof(cp_count)) || cp_count > 64) { err = "session restore: truncated checkpoint ring"; return false; }

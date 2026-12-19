@@ -294,3 +294,27 @@ free_b delta after Phase 2, not assumed from gap.
   Overflow-only benefit unquantified; needs the same blocked profile.
 - Warp specialization: agree NO-GO on sm_89 (no TMA/setmaxnreg;
   ZINC MMQ evidence). Closed.
+
+## Phase 10b (2026-12-19, span-table #3 + ncu crash root cause)
+
+- Session span-table DONE: Impl::build_state_spans() owns the fixed-layout
+  middle section (GDP x4, LAST_H, DSA x3, MTP x3); serialize emits via the
+  table, deserialize walks it for offsets (per-kind truncation messages
+  preserved), existing copy loops + requantize lambda unchanged. Header
+  magic/version/config validation was already present.
+  Verification (serve line protocol, 4096-token prompt, greedy):
+  SAVE size identical pre/post (111,829,400 B); NEW binary restores OLD
+  file and vice versa, continuations match direct runs through the
+  measured jitter floor (common-prefix 10 cross-binary vs 8 self-restore;
+  SAVE bytes themselves jitter at KV low bits run-to-run, pre-existing).
+- ncu crash root cause (user asked): (1) each engine instance holds
+  ~50 GB RSS (44.6 GiB pinned host arenas); serve auto-restarts, so any
+  profiling bench instance overlapped it -> ~100 GB committed of 125 GB
+  -> swap thrash (49 GiB swap used, load avg >20) -> session stalls.
+  (2) Multi-metric ncu replay on k_mxfp4_w1_fp8_grouped stalls at 0%
+  reproducibly (3 attempts); single-metric (duration) on W2 grouped
+  completes (16.32 ms, 714 blocks @pp512) and unit-binary profiling
+  works. Rules adopted: never run a second engine instance while serve
+  is up; ncu single-metric/short only, internal timeout, no detached
+  ncu jobs. Stream-K-lite and remaining profile-gated items deferred
+  under these constraints; prevents recurrence.
