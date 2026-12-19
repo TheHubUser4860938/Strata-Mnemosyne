@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <random>
 #include <string>
@@ -325,12 +326,14 @@ public:
                         bool need_full_logits,
                         std::vector<float>* out_last_logits,
                         int* out_greedy_id,
-                        std::string& err);
+                        std::string& err,
+                        const std::function<bool(int, int)>& progress_cb = {});
 
     // GPU-side sampling path (eliminates 1 MiB/token D2H logits copy when temp > 0).
     bool forward_and_sample(const int* token_ids, int T,
                             float temp, float top_p, float min_p, int top_k,
-                            uint64_t rng_seed, int* out_id, std::string& err);
+                            uint64_t rng_seed, int* out_id, std::string& err,
+                            const std::function<bool(int, int)>& progress_cb = {});
 
     // Process a batch of pre-projected BF16 embeddings (T * config().dim uint16_t elements, e.g. from
     // an external vision projector) without touching the token embedding table.
@@ -338,7 +341,8 @@ public:
                                  bool need_full_logits,
                                  std::vector<float>* out_last_logits,
                                  int* out_greedy_id,
-                                 std::string& err);
+                                 std::string& err,
+                                 const std::function<bool(int, int)>& progress_cb = {});
 
     bool has_mmproj() const;
     bool encode_image_file(const std::string& path, std::vector<uint16_t>& out_bf16,
@@ -373,7 +377,8 @@ private:
                             bool need_full_logits,
                             std::vector<float>* out_last_logits,
                             int* out_greedy_id,
-                            std::string& err);
+                            std::string& err,
+                            const std::function<bool(int, int)>& progress_cb = {});
 
     struct Impl;
     std::unique_ptr<Impl> impl_;

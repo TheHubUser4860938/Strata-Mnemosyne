@@ -36,6 +36,7 @@ static inline void nc_close_sock(nc_sock_t s) { if (s != INVALID_SOCKET) closeso
 #  include <arpa/inet.h>
 #  include <netinet/in.h>
 #  include <netinet/tcp.h>
+#  include <poll.h>
 #  include <signal.h>
 #  include <sys/socket.h>
 #  include <sys/types.h>
@@ -420,6 +421,31 @@ static inline bool send_str(nc_sock_t fd, const std::string& s) {
     return send_all(fd, s.data(), s.size());
 }
 
+// Non-blocking check whether the TCP peer has already closed/reset the connection (e.g. CLOSE_WAIT zombie).
+static inline bool sock_peer_closed(nc_sock_t fd) {
+#ifdef _WIN32
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(fd, &rfds);
+    timeval tv{0, 0};
+    int r = ::select(0, &rfds, nullptr, nullptr, &tv);
+    if (r <= 0) return false;
+    char dummy = 0;
+    int n = ::recv(fd, &dummy, 1, MSG_PEEK);
+    return (n <= 0);
+#else
+    struct pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    int r = ::poll(&pfd, 1, 0);
+    if (r <= 0) return false;
+    if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) return true;
+    char dummy = 0;
+    ssize_t n = ::recv(fd, &dummy, 1, MSG_PEEK | MSG_DONTWAIT);
+    return (n == 0);
+#endif
+}
+
 static inline bool is_loopback_host(const std::string& host) {
     if (host == "localhost" || host == "::1") return true;
     if (host.empty() || host == "0.0.0.0") return false;
@@ -792,6 +818,13 @@ inline int run_openai_http_server(NcEngine& eng,
             continue;
         }
 
+        if (sock_peer_closed(cli)) {
+            std::fprintf(stderr, "[nc-http] skipped already-disconnected client before prefill\n");
+            std::fflush(stderr);
+            nc_close_sock(cli);
+            continue;
+        }
+
         JVal jreq;
         JParser parser{req.body, 0};
         if (!parser.parse_value(jreq) || jreq.type != JVal::Obj) {
@@ -866,6 +899,9 @@ inline int run_openai_http_server(NcEngine& eng,
 
         std::string reasoning_effort = scfg.default_reasoning_effort;
         if (const auto* re = jreq.get("reasoning_effort")) reasoning_effort = re->as_str(reasoning_effort);
+        if (const auto* et0 = jreq.get("enable_thinking")) {
+            if (et0->type == JVal::Bool && !et0->b) reasoning_effort = "none";
+        }
         if (const auto* ctk = jreq.get("chat_template_kwargs")) {
             if (const auto* et = ctk->get("enable_thinking")) {
                 if (et->type == JVal::Bool && !et->b) reasoning_effort = "none";
@@ -911,6 +947,43 @@ inline int run_openai_http_server(NcEngine& eng,
         int next_id = 0;
         auto t_pp0 = std::chrono::steady_clock::now();
 
+        // For SSE streams, send HTTP 200 headers + immediate keepalive BEFORE prefill and emit
+        // `: keepalive\n\n` every 5s during long prefills so clients/proxies never time out on long contexts.
+        bool client_alive = true;
+        auto last_keepalive = std::chrono::steady_clock::now();
+        if (stream) {
+            std::string sse_hdr =
+                "HTTP/1.1 200 OK\r\n"
+                "Content-Type: text/event-stream; charset=utf-8\r\n"
+                "Cache-Control: no-cache\r\n"
+                "X-Accel-Buffering: no\r\n" +
+                cors_hdrs +
+                "Connection: close\r\n\r\n"
+                ": keepalive\n\n";
+            client_alive = send_str(cli, sse_hdr);
+            if (!client_alive) {
+                nc_close_sock(cli);
+                continue;
+            }
+        }
+
+        auto prefill_progress = [&](int /*done*/, int /*tot*/) -> bool {
+            if (sock_peer_closed(cli)) {
+                client_alive = false;
+                return false;
+            }
+            if (!stream) return true;
+            auto now = std::chrono::steady_clock::now();
+            if (now - last_keepalive >= std::chrono::seconds(5)) {
+                last_keepalive = now;
+                if (!send_str(cli, ": keepalive\n\n")) {
+                    client_alive = false;
+                    return false;
+                }
+            }
+            return true;
+        };
+
         // Save a prefix checkpoint at the deepest turn boundary ([/INST] or EOS) before the tail so
         // follow-up turns and branched retries reuse the KV+GDP prefix even when Mistral v15 appends
         // [THINK][/THINK] (reasoning_effort=none) or omits historical [THINK]...[/THINK] blocks.
@@ -927,7 +1000,7 @@ inline int run_openai_http_server(NcEngine& eng,
             }
             if (sys_end_pos > cur_n && sys_end_pos < (int)prompt_ids.size() &&
                 (split_pos <= cur_n || sys_end_pos < split_pos)) {
-                if (!eng.forward_tokens(prompt_ids.data() + cur_n, sys_end_pos - cur_n, false, nullptr, nullptr, err)) {
+                if (!eng.forward_tokens(prompt_ids.data() + cur_n, sys_end_pos - cur_n, false, nullptr, nullptr, err, prefill_progress)) {
                     send_json_response(cli, 500, "Internal Server Error", "{\"error\":{\"message\":\"" + json_escape(err) + "\",\"type\":\"server_error\"}}", cors_hdrs);
                     nc_close_sock(cli);
                     continue;
@@ -936,74 +1009,67 @@ inline int run_openai_http_server(NcEngine& eng,
                 cur_n = sys_end_pos;
             }
         }
+        bool prefill_ok = true;
         if (split_pos > cur_n && split_pos < (int)prompt_ids.size()) {
-            if (!eng.forward_tokens(prompt_ids.data() + cur_n, split_pos - cur_n, false, nullptr, nullptr, err)) {
-                send_json_response(cli, 500, "Internal Server Error", "{\"error\":{\"message\":\"" + json_escape(err) + "\",\"type\":\"server_error\"}}", cors_hdrs);
-                nc_close_sock(cli);
-                continue;
+            prefill_ok = eng.forward_tokens(prompt_ids.data() + cur_n, split_pos - cur_n, false, nullptr, nullptr, err, prefill_progress);
+            if (prefill_ok) {
+                eng.save_prefix_checkpoint();
+                prefill_ok = eng.forward_and_sample(prompt_ids.data() + split_pos, (int)prompt_ids.size() - split_pos,
+                                                    temp, top_p, min_p, top_k, rng(), &next_id, err, prefill_progress);
             }
-            eng.save_prefix_checkpoint();
-            if (!eng.forward_and_sample(prompt_ids.data() + split_pos, (int)prompt_ids.size() - split_pos,
-                                        temp, top_p, min_p, top_k, rng(), &next_id, err)) {
-                send_json_response(cli, 500, "Internal Server Error", "{\"error\":{\"message\":\"" + json_escape(err) + "\",\"type\":\"server_error\"}}", cors_hdrs);
-                nc_close_sock(cli);
-                continue;
+        } else if (!image_urls.empty() && eng.has_mmproj() && cache_n == 0) {
+            int inst_split = 1;
+            for (int i = (int)prompt_ids.size() - 1; i >= 0; --i) {
+                if (prompt_ids[(size_t)i] == TekkenTokenizer::ID_INST) { inst_split = i + 1; break; }
+            }
+            prefill_ok = eng.forward_tokens(prompt_ids.data(), inst_split, false, nullptr, nullptr, err, prefill_progress);
+            for (const auto& u : image_urls) {
+                if (!prefill_ok) break;
+                std::vector<uint16_t> img_bf16;
+                int img_toks = 0;
+                prefill_ok = eng.encode_image_url(u, img_bf16, img_toks, err) &&
+                             eng.forward_embeddings_bf16(img_bf16.data(), img_toks, false, nullptr, nullptr, err, prefill_progress);
+                if (prefill_ok) {
+                    const int img_end_id = 13; // [IMG_END]
+                    prefill_ok = eng.forward_tokens(&img_end_id, 1, false, nullptr, nullptr, err, prefill_progress);
+                }
+            }
+            if (prefill_ok) {
+                prefill_ok = eng.forward_and_sample(prompt_ids.data() + inst_split, (int)prompt_ids.size() - inst_split,
+                                                    temp, top_p, min_p, top_k, rng(), &next_id, err, prefill_progress);
             }
         } else {
-            if (!image_urls.empty() && eng.has_mmproj() && cache_n == 0) {
-                int inst_split = 1;
-                for (int i = (int)prompt_ids.size() - 1; i >= 0; --i) {
-                    if (prompt_ids[(size_t)i] == TekkenTokenizer::ID_INST) { inst_split = i + 1; break; }
-                }
-                bool img_ok = eng.forward_tokens(prompt_ids.data(), inst_split, false, nullptr, nullptr, err);
-                for (const auto& u : image_urls) {
-                    if (!img_ok) break;
-                    std::vector<uint16_t> img_bf16;
-                    int img_toks = 0;
-                    img_ok = eng.encode_image_url(u, img_bf16, img_toks, err) &&
-                             eng.forward_embeddings_bf16(img_bf16.data(), img_toks, false, nullptr, nullptr, err);
-                    if (img_ok) {
-                        const int img_end_id = 13; // [IMG_END]
-                        img_ok = eng.forward_tokens(&img_end_id, 1, false, nullptr, nullptr, err);
-                    }
-                }
-                if (img_ok) {
-                    img_ok = eng.forward_and_sample(prompt_ids.data() + inst_split, (int)prompt_ids.size() - inst_split,
-                                                    temp, top_p, min_p, top_k, rng(), &next_id, err);
-                }
-                if (!img_ok) {
-                    send_json_response(cli, 500, "Internal Server Error", "{\"error\":{\"message\":\"" + json_escape(err) + "\",\"type\":\"server_error\"}}", cors_hdrs);
-                    nc_close_sock(cli);
-                    continue;
-                }
-            } else if (!eng.forward_and_sample(prompt_ids.data() + cur_n, (int)prompt_ids.size() - cur_n,
-                                               temp, top_p, min_p, top_k, rng(), &next_id, err)) {
-                send_json_response(cli, 500, "Internal Server Error", "{\"error\":{\"message\":\"" + json_escape(err) + "\",\"type\":\"server_error\"}}", cors_hdrs);
-                nc_close_sock(cli);
-                continue;
-            }
+            prefill_ok = eng.forward_and_sample(prompt_ids.data() + cur_n, (int)prompt_ids.size() - cur_n,
+                                                temp, top_p, min_p, top_k, rng(), &next_id, err, prefill_progress);
         }
+        if (!prefill_ok) {
+            if (!client_alive) {
+                if (eng.cur_pos() >= 4096) {
+                    eng.save_prefix_checkpoint();
+                }
+                std::fprintf(stderr, "[nc-http] #%llu client disconnected during prefill at pos=%d/%d\n",
+                             (unsigned long long)req_counter, eng.cur_pos(), (int)prompt_ids.size());
+                std::fflush(stderr);
+            } else if (stream) {
+                send_str(cli, "data: {\"error\":{\"message\":\"" + json_escape(err) +
+                              "\",\"type\":\"server_error\"}}\n\ndata: [DONE]\n\n");
+            } else {
+                send_json_response(cli, 500, "Internal Server Error", "{\"error\":{\"message\":\"" + json_escape(err) + "\",\"type\":\"server_error\"}}", cors_hdrs);
+            }
+            nc_close_sock(cli);
+            continue;
+        }
+
         auto t_pp1 = std::chrono::steady_clock::now();
         double pp_ms = std::chrono::duration<double, std::milli>(t_pp1 - t_pp0).count();
         if ((int)prompt_ids.size() >= 16) eng.save_prefix_checkpoint();
 
-        bool client_alive = true;
-        if (stream) {
-            std::string sse_hdr =
-                "HTTP/1.1 200 OK\r\n"
-                "Content-Type: text/event-stream; charset=utf-8\r\n"
-                "Cache-Control: no-cache\r\n"
-                "X-Accel-Buffering: no\r\n" +
-                cors_hdrs +
-                "Connection: close\r\n\r\n";
-            client_alive = send_str(cli, sse_hdr);
-            if (client_alive) {
-                std::ostringstream c0;
-                c0 << "data: {\"id\":\"" << comp_id << "\",\"object\":\"chat.completion.chunk\",\"created\":"
-                   << created_ts << ",\"model\":\"" << json_escape(model_id)
-                   << "\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n";
-                client_alive = send_str(cli, c0.str());
-            }
+        if (stream && client_alive) {
+            std::ostringstream c0;
+            c0 << "data: {\"id\":\"" << comp_id << "\",\"object\":\"chat.completion.chunk\",\"created\":"
+               << created_ts << ",\"model\":\"" << json_escape(model_id)
+               << "\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n";
+            client_alive = send_str(cli, c0.str());
         }
 
         eng.reset_stats();
