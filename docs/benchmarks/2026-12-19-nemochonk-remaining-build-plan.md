@@ -543,3 +543,18 @@ free_b delta after Phase 2, not assumed from gap.
   The lever with headroom is occupancy itself (regs/smem per block in
   the grouped kernels, or more ILP per warp) - separate item, needs its
   own design + KL gate before building.
+- Occupancy follow-through (same day): grouped W1+W2 are 93% of sampled
+  prefill GPU time (duration profile). Both were capped at 4 blocks/SM by
+  __launch_bounds__(128,4) at 116-118 regs. Raising to (128,6): regs
+  68-78, 0 spills (ptxas gate), theoretical occupancy 33%->50% (achieved
+  47.8%), bench pp8192 826/823 vs 775/765 baseline (+8%), KL PASS at
+  4096/32768. STAGES=2/BN=64 env variants measured neutral on top.
+- Latent OOB found by the occupancy experiment (fixed same day):
+  Part G shrank d_routed_out to Tsub*H while finish_moe_tail/wide_write
+  address it at +s0*H up to the full chunk. Every slice past the first
+  wrote past the allocation (into overwritten-before-read scratch at
+  chunk<=16384; faults at >=24576 depending on layout). compute-sanitizer
+  memcheck at chunk 24576 is the regression gate (0 errors post-fix;
+  bounds4 showed the same 77k errors pre-fix). No unit seam exists for
+  engine-level slicing. Lesson: sanitizer-check chunk>=24576 after any
+  Part G-class buffer-resize change.
