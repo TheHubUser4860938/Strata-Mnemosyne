@@ -4936,7 +4936,6 @@ bool NcEngine::deserialize_state(const uint8_t* data, size_t size, std::string& 
     const size_t s_bytes = (size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim * sizeof(float);
     const size_t kv_row_b = nc_kv_row_bytes(cfg_.head_dim, opts_.kv_type);
     const size_t idx_row_b = (size_t)cfg_.dsa_head_dim * 2;
-    const size_t gdp_each = q_bytes + k_bytes + v_bytes + s_bytes;
     // Exact size is verified by the bounds-checked reader plus the final offset==size check
     // after the checkpoint section (its length is data-dependent, so no upfront total).}
 
