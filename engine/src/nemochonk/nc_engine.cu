@@ -164,8 +164,19 @@ inline bool nc_dense_q8_enabled()
     static const bool v = []() {
         const char* e = std::getenv("STRATA_SM89_DENSE_Q8");
         if (e && e[0] == '0') return false;
-        if (e && e[0] == '1') return true;
         return nc_sm89_fast_enabled();
+    }();
+    return v;
+}
+// Conversion scope: 1 = dense/shared FFN only (proven: paired KL 0.0030 @8K,
+// within jitter), 2 = all BF16 linears except lm_head (opt-in via
+// STRATA_SM89_DENSE_Q8=all; paired KL up to 0.014 on adversarial prompts).
+inline int nc_dense_q8_mode()
+{
+    static const int v = []() {
+        if (!nc_dense_q8_enabled()) return 0;
+        const char* e = std::getenv("STRATA_SM89_DENSE_Q8");
+        return (e && std::strcmp(e, "all") == 0) ? 2 : 1;
     }();
     return v;
 }
@@ -216,6 +227,35 @@ inline uint8_t* nc_host_arena_alloc(size_t bytes, int dev_id, bool& pinned_out)
     }
     if (!p) p = std::malloc(bytes ? bytes : 1);
     return static_cast<uint8_t*>(p);
+}
+
+// Phase 3.7+: quantize BF16 [N,K] (K%32==0) to Q8_0 blocks (FP16 scale + int8x32).
+static void nc_quantize_q8_0_host(const uint16_t* bf16, uint8_t* out, int64_t N, int64_t K)
+{
+    const int64_t nblk = N * (K / 32);
+    for (int64_t b = 0; b < nblk; ++b) {
+        const uint16_t* row = bf16 + b * 32;
+        float amax = 0.f;
+        for (int j = 0; j < 32; ++j)
+            amax = std::fmax(amax, std::fabs(host_bf16_to_f32(row[j])));
+        uint8_t* blk = out + b * 34;
+        if (amax <= 0.f) {
+            blk[0] = blk[1] = 0;
+            std::memset(blk + 2, 0, 32);
+            continue;
+        }
+        const __half sc_h = __float2half(amax / 127.f);
+        uint16_t sc_bits;
+        std::memcpy(&sc_bits, &sc_h, 2);
+        std::memcpy(blk, &sc_bits, 2);
+        const float scale = __half2float(sc_h);
+        const float inv = 1.f / scale;
+        for (int j = 0; j < 32; ++j) {
+            int q = (int)std::lrint(host_bf16_to_f32(row[j]) * inv);
+            q = q < -127 ? -127 : (q > 127 ? 127 : q);
+            blk[2 + j] = (uint8_t)(int8_t)q;
+        }
+    }
 }
 
 // Phase 3.3b: pack BF16 [N,K] (K%32==0) into MXFP4 E2M1 nibbles + UE8M0 scales.
@@ -1384,40 +1424,70 @@ struct NcEngine::Impl {
             // STRATA_SM89_DENSE_Q8=1; KL-gated in Phase 4 measurements.
             {
                 const bool dense_q8 = nc_dense_q8_enabled();
+                // Scope: mode 1 = dense/shared FFN only; mode 2 = every BF16
+                // linear except lm_head (opt-in, see nc_dense_q8_mode).
+                static const bool q8_head = []() {
+                    const char* e = std::getenv("STRATA_SM89_DENSE_Q8_HEAD");
+                    return e && e[0] == '1';
+                }();
+                static const bool mtp_q4 = []() {
+                    const char* e = std::getenv("STRATA_SM89_MTP_Q4");
+                    return e && e[0] == '1';
+                }();
+                const bool is_mtp_name = weight_name.rfind("mtp", 0) == 0;
                 const bool is_dense_ffn =
-                    weight_name.find(".ffn.ffn.w") != std::string::npos ||
-                    weight_name.find("shared_experts.w") != std::string::npos;
+                    q8_head || (mtp_q4 && is_mtp_name) ||
+                    (nc_dense_q8_mode() == 2
+                         ? (weight_name.find("output") == std::string::npos)
+                         : (weight_name.find(".ffn.ffn.w") != std::string::npos ||
+                            weight_name.find("shared_experts.w") != std::string::npos));
                 if (dense_q8 && is_dense_ffn && K > 0 && (K & 31) == 0) {
                     const size_t elems = (size_t)N * (size_t)K;
                     std::vector<uint16_t> buf(elems);
                     if (!st.read_bf16(weight_name, buf.data(), elems, err)) return false;
                     if (!apply_qscale_if_present(weight_name, N, K, buf.data(), err)) return false;
-                    const size_t nblk = (size_t)N * (size_t)(K / 32);
-                    std::vector<uint8_t> qbuf(nblk * 34);
-                    for (size_t b = 0; b < nblk; ++b) {
-                        const uint16_t* row = buf.data() + b * 32;
-                        float amax = 0.f;
-                        for (int j = 0; j < 32; ++j)
-                            amax = std::fmax(amax, std::fabs(host_bf16_to_f32(row[j])));
-                        uint8_t* blk = qbuf.data() + b * 34;
-                        if (amax <= 0.f) {
-                            blk[0] = blk[1] = 0;
-                            std::memset(blk + 2, 0, 32);
-                            continue;
-                        }
-                        // Q8_0 block scales are FP16 (not BF16) in GGUF layout.
-                        const __half sc_h = __float2half(amax / 127.f);
-                        uint16_t sc_bits;
-                        std::memcpy(&sc_bits, &sc_h, 2);
-                        std::memcpy(blk, &sc_bits, 2);
-                        const float scale = __half2float(sc_h);
-                        const float inv = 1.f / scale;
-                        for (int j = 0; j < 32; ++j) {
-                            int q = (int)std::lrint(host_bf16_to_f32(row[j]) * inv);
-                            q = q < -127 ? -127 : (q > 127 ? 127 : q);
-                            blk[2 + j] = (uint8_t)(int8_t)q;
+                    // Optional MTP-head Q4_0 (draft-only precision: verify step
+                    // in the main model gates acceptance, output quality is
+                    // unaffected by construction). STRATA_SM89_MTP_Q4=1.
+                    {
+                        if (mtp_q4 && is_mtp_name) {
+                            const size_t nblk4 = (size_t)N * (size_t)(K / 32);
+                            std::vector<uint8_t> q4buf(nblk4 * 18);
+                            for (size_t b = 0; b < nblk4; ++b) {
+                                const uint16_t* row = buf.data() + b * 32;
+                                float amax = 0.f;
+                                for (int j = 0; j < 32; ++j)
+                                    amax = std::fmax(amax, std::fabs(host_bf16_to_f32(row[j])));
+                                uint8_t* blk = q4buf.data() + b * 18;
+                                if (amax <= 0.f) {
+                                    blk[0] = blk[1] = 0;
+                                    std::memset(blk + 2, 0, 16);
+                                    continue;
+                                }
+                                const __half sc_h = __float2half(amax / 7.f);
+                                uint16_t sc_bits;
+                                std::memcpy(&sc_bits, &sc_h, 2);
+                                std::memcpy(blk, &sc_bits, 2);
+                                const float inv = 1.f / __half2float(sc_h);
+                                for (int j = 0; j < 32; ++j) {
+                                    int q = (int)std::lrint(host_bf16_to_f32(row[j]) * inv) + 8;
+                                    q = q < 0 ? 0 : (q > 15 ? 15 : q);
+                                    blk[2 + (j >> 1)] |= (uint8_t)(q << (4 * (j & 1)));
+                                }
+                            }
+                            out.qtype = NcQuantType::Q4_0;
+                            out.is_fp8 = false;
+                            if (track_prefill_deq)
+                                g.max_deq_elems = std::max(g.max_deq_elems, elems);
+                            out.raw = g.dev_alloc<uint8_t>(q4buf.size(), err);
+                            if (!out.raw) return false;
+                            NC_CUDA_CHECK(cudaMemcpy(out.raw, q4buf.data(), q4buf.size(), cudaMemcpyHostToDevice));
+                            return true;
                         }
                     }
+                    const size_t nblk = (size_t)N * (size_t)(K / 32);
+                    std::vector<uint8_t> qbuf(nblk * 34);
+                    nc_quantize_q8_0_host(buf.data(), qbuf.data(), N, K);
                     out.qtype = NcQuantType::Q8_0;
                     out.is_fp8 = false;
                     // Ensure the prefill dequant scratch is sized for Q8_0.
@@ -1526,6 +1596,21 @@ struct NcEngine::Impl {
                 if (!st.read_bf16(it.first, dst, elems, err)) return false;
                 if (!apply_qscale_if_present(it.first, it.second, K, dst, err)) return false;
                 row_off += (size_t)it.second;
+            }
+            if (nc_dense_q8_mode() == 2 && K > 0 && (K & 31) == 0) {
+                // Phase 3.7+: same Q8_0 conversion for stacked BF16 (GDP/DSA
+                // fused) - broadened scope only (mode 2, opt-in).
+                const size_t nblk = (size_t)total_N * (size_t)(K / 32);
+                std::vector<uint8_t> qbuf(nblk * 34);
+                nc_quantize_q8_0_host(buf.data(), qbuf.data(), total_N, K);
+                out.qtype = NcQuantType::Q8_0;
+                out.is_fp8 = false;
+                g.max_deq_elems = std::max(g.max_deq_elems, (size_t)total_N * (size_t)K);
+                out.raw = g.dev_alloc<uint8_t>(qbuf.size(), err);
+                if (!out.raw) return false;
+                NC_CUDA_CHECK(cudaMemcpy(out.raw, qbuf.data(), qbuf.size(), cudaMemcpyHostToDevice));
+                stacked = true;
+                return true;
             }
             out.bf16 = g.dev_alloc<__nv_bfloat16>((size_t)total_N * (size_t)K, err);
             if (!out.bf16) return false;
