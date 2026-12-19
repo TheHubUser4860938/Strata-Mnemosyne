@@ -498,7 +498,6 @@ public:
                 for (float& v_i : p1) {
                     v_i = 0.5f * v_i * (1.0f + std::erf(v_i * 0.7071067811865475f));
                 }
-
                 ok = gpu_linear("mm.2.weight", p1, M, cfg_.projection_dim, cfg_.projection_dim, p2);
             }
             if (ok) {

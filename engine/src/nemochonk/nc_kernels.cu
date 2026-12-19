@@ -634,8 +634,10 @@ __global__ void k_add_f32(float* dst, const float* src, int64_t n) {
 // sub-chunked prefill with async CPU overlap). __ldcv still hits L2; use
 // ld.volatile (bypasses L1+L2) so device reads always fetch coherent sysmem.
 __global__ void k_add_f32_zc(float* dst, const float* src, int64_t n) {
-    int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) {
+    // Grid-stride (launcher caps the grid): scalar volatile loads cannot
+    // vectorize, but the grid must not overflow at large prefill T (~25M).
+    const int64_t stride = (int64_t)gridDim.x * blockDim.x;
+    for (int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
         float v;
         asm volatile("ld.volatile.global.f32 %0, [%1];\n" : "=f"(v) : "l"(src + i));
         dst[i] += v;
@@ -653,7 +655,11 @@ void nc_add_f32(float* dst, const float* src, int64_t n, cudaStream_t stream) {
 }
 
 void nc_add_f32_zc(float* dst, const float* src, int64_t n, cudaStream_t stream) {
-    k_add_f32_zc<<<(int)((n + 255) / 256), 256, 0, stream>>>(dst, src, n);
+    if (n <= 0) return;
+    int blocks = (int)((n + 255) / 256);
+    if (blocks < 1) blocks = 1;
+    if (blocks > 65535) blocks = 65535;
+    k_add_f32_zc<<<blocks, 256, 0, stream>>>(dst, src, n);
 }
 
 __global__ void k_bf16_to_f32(const __nv_bfloat16* __restrict__ in, float* __restrict__ out,
