@@ -4948,7 +4948,7 @@ __global__ void __launch_bounds__(128, 4) k_quant_bf16_dual_fp8(
 // STRATA_SM89_FP8_BN=64|128 tile rows, STRATA_SM89_FP8_STAGES=2|3|4 cp.async depth.
 // ============================================================================
 template <int STAGES, int BN>
-__global__ void __launch_bounds__(128, 4) k_mxfp4_w1_fp8_grouped(
+__global__ void __launch_bounds__(128, 6) k_mxfp4_w1_fp8_grouped(
     const __nv_bfloat16* __restrict__ latent_in,
     const GpuExpertGroup* __restrict__ groups,
     const int32_t* __restrict__ group_tok_ids,
@@ -5156,7 +5156,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_fp8_grouped(
 }
 
 template <int STAGES, int BN>
-__global__ void __launch_bounds__(128, 4) k_mxfp4_w2_fp8_grouped(
+__global__ void __launch_bounds__(128, 6) k_mxfp4_w2_fp8_grouped(
     const __nv_bfloat16* __restrict__ inter_in,
     const GpuExpertGroup* __restrict__ groups,
     const int32_t* __restrict__ group_tok_ids,
