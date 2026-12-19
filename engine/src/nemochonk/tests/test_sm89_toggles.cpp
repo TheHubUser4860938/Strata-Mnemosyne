@@ -22,6 +22,7 @@ const char* kKeys[] = {
     "STRATA_SM89_FP8_BN", "STRATA_SM89_FP8_STAGES", "STRATA_SM89_VRAM_ALLOWANCE_MIB",
     "STRATA_SM89_GDP_Q8", "STRATA_SM89_PREQUANT_A",
     "STRATA_SM89_KCOPY", "STRATA_SM89_CPU_ZEROCOPY", "STRATA_SM89_BF16_SPLITK",
+    "STRATA_SM89_L2_SCRATCH",
 };
 
 int g_fails = 0;
@@ -103,6 +104,8 @@ int main(int argc, char** argv) {
         S("STRATA_SM89_BF16_SPLITK=2");
     } else if (std::strcmp(kase, "bf16splitk_garbage") == 0) {
         S("STRATA_SM89_BF16_SPLITK=3x");  // unrecognized -> warn + default 1
+    } else if (std::strcmp(kase, "l2scratch_on") == 0) {
+        S("STRATA_SM89_L2_SCRATCH=1");
     } else if (std::strcmp(kase, "defaults") != 0) {
         std::printf("unknown case %s\n", kase);
         return 2;
@@ -165,6 +168,8 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(kase, "bf16splitk_2") == 0) chk("bf16_splitk", t.bf16_splitk, 2);
     if (std::strcmp(kase, "bf16splitk_garbage") == 0) chk("bf16_splitk", t.bf16_splitk, 1);
+    if (std::strcmp(kase, "l2scratch_on") == 0) chk("l2_scratch", t.l2_scratch, 1);
+    if (std::strcmp(kase, "defaults") == 0) chk("l2_scratch", t.l2_scratch, 0);
 
     std::printf("[toggles:%s] %s\n", kase, g_fails ? "FAIL" : "PASS");
     return g_fails ? 1 : 0;

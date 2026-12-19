@@ -440,3 +440,20 @@ free_b delta after Phase 2, not assumed from gap.
   e2e (thr13 identical-config spread 760-979). STRATA_CPU_AVX512 stays
   opt-in (default off); serve config uses --cpu-threads 8.
 - nc_unit_test PASS with STRATA_CPU_AVX512 unset and =1.
+
+## Phase 11 Part B7 (2026-12-19, L2 arena expansion + CUDA graphs)
+
+- STRATA_SM89_L2_SCRATCH=1: decode-sized hot scratch (streams, latent
+  accum/in/normed for <=64 tokens, ~2.6 MiB) carved FIRST in the GDP SSM
+  arena so it always sits inside the persisting window; set-aside raised
+  from persistingMax/2 (24.8 MiB) to the 36 MiB cap. Per-chunk RAII swap
+  of the four GpuCtx pointers in forward_input_impl (restored on all
+  exits; graph capture sees the swapped pointers).
+- Measured tg256: L2_SCRATCH on vs off neutral (pp512 ~93-94 both;
+  pp8192 94.8-97.4 vs 89.7-93.0). Stays opt-in default OFF.
+- --cuda-graph 1 vs 0 (tg256): neutral (92-95 tok/s both at pp512/8192).
+  Serve default stays graph=1 (no regression; first-rep pp512 worse
+  graph-off: 179 vs 239).
+- KL L2_SCRATCH on vs FAST=0 chat reference: 5.7e-06 PASS.
+- Arena note: bench (no MTP/lookup hist) arena is 24 MiB; serve (hist)
+  168 MiB - window coverage is from offset 0 either way.

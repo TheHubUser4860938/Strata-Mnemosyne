@@ -466,6 +466,12 @@ struct GpuCtx {
     size_t gdp_arena_bytes = 0;
     size_t gdp_arena_off = 0;
     size_t gdp_arena_stride = 0;
+    // Part B7: decode-sized hot scratch carved FIRST in the arena (offset 0,
+    // always inside the persisting window). Swapped in per small chunk.
+    float* d_streams_l2 = nullptr;
+    float* d_latent_accum_l2 = nullptr;
+    __nv_bfloat16* d_latent_in_l2 = nullptr;
+    __nv_bfloat16* d_latent_normed_l2 = nullptr;
     // Phase 3.3b: shared-expert grouped-FP8 scratch (1 group + identity ids).
     GpuExpertGroup* d_shared_grp = nullptr;
     int32_t* d_identity_ids = nullptr;
@@ -1006,10 +1012,35 @@ struct NcEngine::Impl {
                               ? gdp_states_per_gpu[(size_t)gpu_idx] : 0;
                 if (cnt <= 0) cnt = cfg.num_gdp_layers;
                 g.gdp_arena_bytes = (size_t)cnt * stride;
+                size_t scratch_bytes = 0;
+                if (nc_sm89_toggles().l2_scratch) {
+                    // Part B7: reserve decode scratch (<=64 tokens) at arena
+                    // offset 0 so it is always inside the persisting window.
+                    constexpr int DEC_TOK = 64;
+                    auto align256 = [](size_t n) { return (n + 255) & ~size_t(255); };
+                    const size_t sb_streams = align256((size_t)DEC_TOK * cfg.num_residuals * cfg.dim * sizeof(float));
+                    const size_t sb_accum = align256((size_t)DEC_TOK * cfg.expert_latent_dim * sizeof(float));
+                    const size_t sb_lat = align256((size_t)DEC_TOK * cfg.expert_latent_dim * sizeof(__nv_bfloat16));
+                    scratch_bytes = sb_streams + sb_accum + 2 * sb_lat;
+                    g.gdp_arena_bytes += scratch_bytes;
+                }
                 g.d_gdp_arena = g.dev_alloc<uint8_t>(g.gdp_arena_bytes, err);
                 if (!g.d_gdp_arena) return false;
                 g.gdp_arena_stride = stride;
                 g.gdp_arena_off = 0;
+                if (scratch_bytes > 0) {
+                    constexpr int DEC_TOK = 64;
+                    auto align256 = [](size_t n) { return (n + 255) & ~size_t(255); };
+                    const size_t sb_streams = align256((size_t)DEC_TOK * cfg.num_residuals * cfg.dim * sizeof(float));
+                    const size_t sb_accum = align256((size_t)DEC_TOK * cfg.expert_latent_dim * sizeof(float));
+                    const size_t sb_lat = align256((size_t)DEC_TOK * cfg.expert_latent_dim * sizeof(__nv_bfloat16));
+                    uint8_t* base = g.d_gdp_arena;
+                    g.d_streams_l2 = reinterpret_cast<float*>(base);
+                    g.d_latent_accum_l2 = reinterpret_cast<float*>(base + sb_streams);
+                    g.d_latent_in_l2 = reinterpret_cast<__nv_bfloat16*>(base + sb_streams + sb_accum);
+                    g.d_latent_normed_l2 = reinterpret_cast<__nv_bfloat16*>(base + sb_streams + sb_accum + sb_lat);
+                    g.gdp_arena_off = scratch_bytes;
+                }
             }
             if (g.gdp_arena_off + stride <= g.gdp_arena_bytes) {
                 float* base = reinterpret_cast<float*>(g.d_gdp_arena + g.gdp_arena_off);
@@ -1040,7 +1071,11 @@ struct NcEngine::Impl {
             }
             if (!(prop.major == 8 && prop.minor == 9) || prop.persistingL2CacheMaxSize == 0)
                 continue;
-            size_t set_aside = prop.persistingL2CacheMaxSize / 2;
+            // Part B7: with L2_SCRATCH, raise the set-aside to the full 36 MiB
+            // cap so the arena-head decode scratch stays resident.
+            size_t set_aside = nc_sm89_toggles().l2_scratch
+                                   ? prop.persistingL2CacheMaxSize
+                                   : prop.persistingL2CacheMaxSize / 2;
             if (set_aside > (36ull << 20)) set_aside = 36ull << 20;
             if (cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, set_aside) != cudaSuccess) {
                 (void)cudaGetLastError();
@@ -5447,6 +5482,33 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
     while (done < T) {
         int chunk = std::min(T - done, opts_.max_chunk);
         if (!impl_->ensure_kv_mapped(cur_pos_ + chunk, cfg_, opts_, stats_, err)) return false;
+        // Part B7: for small chunks, swap hot scratch fields to the
+        // arena-resident (persisting-L2) decode buffers; RAII restores on
+        // every exit path. Graph capture sees the swapped pointers.
+        struct L2Swap {
+            struct Saved { GpuCtx* g; float* streams; float* accum; __nv_bfloat16* lat; __nv_bfloat16* norm; };
+            Saved saved[8];
+            int n = 0;
+            ~L2Swap() {
+                for (int i = 0; i < n; ++i) {
+                    saved[i].g->d_streams = saved[i].streams;
+                    saved[i].g->d_latent_accum = saved[i].accum;
+                    saved[i].g->d_latent_in = saved[i].lat;
+                    saved[i].g->d_latent_normed = saved[i].norm;
+                }
+            }
+        } l2swap;
+        if (chunk <= 64 && nc_sm89_toggles().l2_scratch) {
+            for (auto& gg : impl_->gpus) {
+                if (!gg.d_streams_l2 || l2swap.n >= 8) continue;
+                auto& s = l2swap.saved[l2swap.n++];
+                s = {&gg, gg.d_streams, gg.d_latent_accum, gg.d_latent_in, gg.d_latent_normed};
+                gg.d_streams = gg.d_streams_l2;
+                gg.d_latent_accum = gg.d_latent_accum_l2;
+                gg.d_latent_in = gg.d_latent_in_l2;
+                gg.d_latent_normed = gg.d_latent_normed_l2;
+            }
+        }
         bool is_last_chunk = (done + chunk == T);
         const int H = cfg_.dim;
         const int R = cfg_.num_residuals;
