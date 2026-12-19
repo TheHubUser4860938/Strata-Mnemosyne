@@ -80,6 +80,7 @@ void nc_add_bf16(const __nv_bfloat16* a, const __nv_bfloat16* b,
                  __nv_bfloat16* out, int64_t n, cudaStream_t stream);
 
 void nc_add_f32(float* dst, const float* src, int64_t n, cudaStream_t stream);
+void nc_add_f32_zc(float* dst, const float* src, int64_t n, cudaStream_t stream);  // volatile loads for mapped sysmem
 
 void nc_bf16_to_f32(const __nv_bfloat16* in, float* out, int64_t n, cudaStream_t stream,
                     uint8_t* out_act_q8 = nullptr, int K_per_tok = 0);

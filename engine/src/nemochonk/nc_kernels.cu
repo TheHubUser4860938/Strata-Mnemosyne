@@ -614,8 +614,25 @@ __global__ void k_add_f32(float* dst, const float* src, int64_t n) {
     if (i < n) dst[i] += src[i];
 }
 
+// Part B3/G fix: zerocopy mapped-ring reads must not hit stale L2 lines from
+// a previous cycle of the same slot (garbage outputs observed at chunk>2048
+// sub-chunked prefill with async CPU overlap). __ldcv still hits L2; use
+// ld.volatile (bypasses L1+L2) so device reads always fetch coherent sysmem.
+__global__ void k_add_f32_zc(float* dst, const float* src, int64_t n) {
+    int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) {
+        float v;
+        asm volatile("ld.volatile.global.f32 %0, [%1];\n" : "=f"(v) : "l"(src + i));
+        dst[i] += v;
+    }
+}
+
 void nc_add_f32(float* dst, const float* src, int64_t n, cudaStream_t stream) {
     k_add_f32<<<(int)((n + 255) / 256), 256, 0, stream>>>(dst, src, n);
+}
+
+void nc_add_f32_zc(float* dst, const float* src, int64_t n, cudaStream_t stream) {
+    k_add_f32_zc<<<(int)((n + 255) / 256), 256, 0, stream>>>(dst, src, n);
 }
 
 __global__ void k_bf16_to_f32(const __nv_bfloat16* __restrict__ in, float* __restrict__ out,

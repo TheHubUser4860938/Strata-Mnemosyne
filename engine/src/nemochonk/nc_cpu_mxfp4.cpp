@@ -1087,6 +1087,12 @@ void CpuMxfp4Pool::async_loop() {
         if (stop_.load(std::memory_order_acquire)) break;
         run_groups(async_groups_, async_n_groups_, async_latent_all_, async_out_,
                    async_n_tokens_, async_latent_dim_, async_inter_dim_, async_clamp_);
+        // Zero-copy visibility: drain this thread's store buffer before the
+        // completion signal so a device kernel reading mapped memory (the
+        // ZC add) cannot observe stale lines from a previous slot cycle.
+        // Workers' writes happened-before via done_count acquire in run_phase;
+        // this fence makes the whole chain device-visible.
+        std::atomic_thread_fence(std::memory_order_seq_cst);
         async_done_.store(true, std::memory_order_release);
     }
 }
@@ -1181,6 +1187,10 @@ void CpuMxfp4Pool::worker_loop(int tid) {
         seen = cur;
         if (stop_.load(std::memory_order_acquire)) break;
         run_single_range(tid);
+        // Zero-copy visibility: drain this worker's store buffer before
+        // signaling, so mapped-memory writes are device-visible by the
+        // time the completion chain reaches the add kernel launch.
+        __builtin_ia32_sfence();
         done_count_.fetch_add(1, std::memory_order_release);
     }
 }
