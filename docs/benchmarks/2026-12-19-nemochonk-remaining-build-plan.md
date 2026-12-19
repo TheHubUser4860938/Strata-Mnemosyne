@@ -372,3 +372,20 @@ free_b delta after Phase 2, not assumed from gap.
   128 the kernel selects at pos>=512,T=1; production allocates >=256).
   compute-sanitizer memcheck now required to confirm; previously 100
   invalid writes in k_mqa_attn_mqa16 from test buffers.
+
+## Phase 11 Part B2 (2026-12-19, GDP-only Q8_0)
+
+- STRATA_SM89_GDP_Q8 scope enum (off|wo|full), GDP weights only:
+  try_upload_linear_stacked quantizes the stacked w_fused_in (FULL only,
+  allow_gdp_q8 caller-gated; DSA stacks never eligible) and upload_linear
+  takes gdp_q8_mode for GDP wo (WO|FULL) and the non-stacked fallback six
+  (FULL). Independent of DENSE_Q8. d_act_q8 allocated whenever scope != off.
+  BF16 prefill cache already covers Q8_0 GDP weights in leftover VRAM.
+- Measured (bench rescues tg): off slots 123 dense 6.80 GiB tg 85-91;
+  wo slots 125 tg ~same (KL@~50k 0.00531 PASS, no gain -> not default);
+  full slots 143-145 dense ~5.1 GiB tg 98-109 (+18%), pp8192 +2%.
+- KL vs FAST=0: full @~50k tokens 0.00251, @152k tokens 0.00518 (both
+  PASS < 0.008, argmax equal). FULL is now the default (unset/garbage ->
+  FULL with warning; =0/off disables, =wo restricts).
+- Gates: toggles tests incl. 3 new GDP_Q8 cases PASS, nc_unit_test PASS
+  (incl. STRATA_SM89_GDP_Q8=full), PTXAS 0 spills, settings rc=0.

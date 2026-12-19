@@ -20,6 +20,7 @@ const char* kKeys[] = {
     "STRATA_SM89_THREAD_PIN", "STRATA_SM89_PIN", "STRATA_SM89_SPLITK",
     "STRATA_SM89_GRP_CAP_TC", "STRATA_SM89_GRP_CAP_BASE", "STRATA_SM89_FP8GEMM",
     "STRATA_SM89_FP8_BN", "STRATA_SM89_FP8_STAGES", "STRATA_SM89_VRAM_ALLOWANCE_MIB",
+    "STRATA_SM89_GDP_Q8", "STRATA_SM89_PREQUANT_A",
 };
 
 int g_fails = 0;
@@ -88,6 +89,12 @@ int main(int argc, char** argv) {
         S("STRATA_SM89_PIN=00");  // unrecognized -> warn + default bg
     } else if (std::strcmp(kase, "pin_sync") == 0) {
         S("STRATA_SM89_PIN=sync");
+    } else if (std::strcmp(kase, "gdpq8_full") == 0) {
+        S("STRATA_SM89_GDP_Q8=1");
+    } else if (std::strcmp(kase, "gdpq8_wo") == 0) {
+        S("STRATA_SM89_GDP_Q8=wo");
+    } else if (std::strcmp(kase, "gdpq8_garbage") == 0) {
+        S("STRATA_SM89_GDP_Q8=bogus");  // unrecognized -> warn + OFF (defaults)
     } else if (std::strcmp(kase, "defaults") != 0) {
         std::printf("unknown case %s\n", kase);
         return 2;
@@ -98,7 +105,8 @@ int main(int argc, char** argv) {
 
     if (std::strcmp(kase, "defaults") == 0 || std::strcmp(kase, "vram_empty") == 0 ||
         std::strcmp(kase, "vram_garbage") == 0 || std::strcmp(kase, "vram_partial") == 0 ||
-        std::strcmp(kase, "fast_prefix") == 0 || std::strcmp(kase, "pin_prefix") == 0) {
+        std::strcmp(kase, "fast_prefix") == 0 || std::strcmp(kase, "pin_prefix") == 0 ||
+        std::strcmp(kase, "gdpq8_garbage") == 0) {
         // Shared "all defaults" expectations (fast_prefix/pin_prefix fall back
         // to defaults after warning).
         chk("fast", t.fast, 1);
@@ -134,6 +142,10 @@ int main(int argc, char** argv) {
     if (std::strcmp(kase, "splitk_garbage") == 0) chk("splitk", t.splitk, 1);
     if (std::strcmp(kase, "splitk_2") == 0) chk("splitk", t.splitk, 2);
     if (std::strcmp(kase, "pin_sync") == 0) chk("pin_mode", t.pin_mode, Sm89Toggles::PIN_SYNC);
+    if (std::strcmp(kase, "gdpq8_full") == 0) chk("gdp_q8_scope", t.gdp_q8_scope, Sm89Toggles::GDP_Q8_FULL);
+    if (std::strcmp(kase, "gdpq8_wo") == 0) chk("gdp_q8_scope", t.gdp_q8_scope, Sm89Toggles::GDP_Q8_WO);
+    if (std::strcmp(kase, "gdpq8_garbage") == 0) chk("gdp_q8_scope", t.gdp_q8_scope, Sm89Toggles::GDP_Q8_FULL);
+    if (std::strcmp(kase, "defaults") == 0) chk("gdp_q8_scope", t.gdp_q8_scope, Sm89Toggles::GDP_Q8_FULL);
 
     std::printf("[toggles:%s] %s\n", kase, g_fails ? "FAIL" : "PASS");
     return g_fails ? 1 : 0;

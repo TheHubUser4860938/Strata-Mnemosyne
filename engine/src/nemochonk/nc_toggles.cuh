@@ -24,6 +24,9 @@ struct Sm89Toggles {
     bool dense_head = true;      // DENSE_Q8_HEAD=0 off (raw; gated by dense_q8)
     bool idx_fp8 = false;        // IDX_FP8=1 on
     bool prequant_a = false;     // PREQUANT_A=1 on (Part B1: FP8 grouped pre-quantized A)
+    // Part B2: GDP-only Q8_0 scope. Default FULL (measured: tg +18%, +20
+    // expert slots, KL 0.0025@50k / 0.0052@128k vs FAST=0, gate 0.008).
+    enum GdpQ8Scope { GDP_Q8_OFF, GDP_Q8_WO, GDP_Q8_FULL } gdp_q8_scope = GDP_Q8_FULL;  // GDP_Q8=0|wo|1|full
     bool thread_pin = false;     // THREAD_PIN=1 pin miss-pool workers to physical cores
     enum PinMode { PIN_BG, PIN_SYNC, PIN_OFF } pin_mode = PIN_BG;
     int splitk = 1;              // SPLITK 2|4 else 1
@@ -75,6 +78,15 @@ inline const Sm89Toggles& nc_sm89_toggles()
         v.dense_head = parse_bool("STRATA_SM89_DENSE_Q8_HEAD", true);
         v.idx_fp8 = parse_bool("STRATA_SM89_IDX_FP8", false);
         v.prequant_a = parse_bool("STRATA_SM89_PREQUANT_A", false);
+        v.gdp_q8_scope = Sm89Toggles::GDP_Q8_FULL;  // unset -> FULL (measured default-on, Part B2)
+        if (const char* ge = env_nonempty("STRATA_SM89_GDP_Q8")) {
+            if (std::strcmp(ge, "1") == 0 || std::strcmp(ge, "true") == 0 ||
+                std::strcmp(ge, "full") == 0) v.gdp_q8_scope = Sm89Toggles::GDP_Q8_FULL;
+            else if (std::strcmp(ge, "wo") == 0) v.gdp_q8_scope = Sm89Toggles::GDP_Q8_WO;
+            else if (std::strcmp(ge, "0") == 0 || std::strcmp(ge, "false") == 0 ||
+                     std::strcmp(ge, "off") == 0) v.gdp_q8_scope = Sm89Toggles::GDP_Q8_OFF;
+            else warn("STRATA_SM89_GDP_Q8", ge, "expected 0/wo/1/full, using full");
+        }
         v.thread_pin = parse_bool("STRATA_SM89_THREAD_PIN", false);
         if (const char* pe = env_nonempty("STRATA_SM89_PIN")) {
             if (std::strcmp(pe, "sync") == 0) v.pin_mode = Sm89Toggles::PIN_SYNC;
@@ -116,12 +128,14 @@ inline void nc_sm89_toggles_print()
     const Sm89Toggles& t = nc_sm89_toggles();
     std::fprintf(stderr,
         "[nc] sm89 toggles: fast=%d hugepage=%d l2=%d ldcs=%d maxl1=%d pin=%s det=%d "
-        "dense_q8=%d head=%d idx_fp8=%d preq=%d tpin=%d splitk=%d grp_tc=%d grp_base=%d fp8gemm=%d "
+        "dense_q8=%d head=%d idx_fp8=%d preq=%d gdpq8=%s tpin=%d splitk=%d grp_tc=%d grp_base=%d fp8gemm=%d "
         "fp8_bn=%d fp8_stages=%d vrallow_mib=%ld\n",
         (int)t.fast, (int)t.hugepage, (int)t.l2, (int)t.ldcs,
         (int)t.maxl1, t.pin_mode == Sm89Toggles::PIN_SYNC ? "sync"
                       : t.pin_mode == Sm89Toggles::PIN_OFF ? "off" : "bg",
-        (int)t.deterministic, (int)t.dense_q8, (int)t.dense_head, (int)t.idx_fp8, (int)t.prequant_a, (int)t.thread_pin,
+        (int)t.deterministic, (int)t.dense_q8, (int)t.dense_head, (int)t.idx_fp8, (int)t.prequant_a,
+        t.gdp_q8_scope == Sm89Toggles::GDP_Q8_FULL ? "full"
+                      : t.gdp_q8_scope == Sm89Toggles::GDP_Q8_WO ? "wo" : "off", (int)t.thread_pin,
         t.splitk, t.grp_cap_tc, t.grp_cap_base, t.fp8gemm_raw, t.fp8_bn,
         t.fp8_stages, t.vram_allowance_mib);
 }

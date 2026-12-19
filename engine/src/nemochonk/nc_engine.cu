@@ -1436,7 +1436,8 @@ struct NcEngine::Impl {
     }
 
     bool upload_linear(GpuCtx& g, const std::string& weight_name, int N, int K, NcLinearWeight& out, std::string& err,
-                       bool track_prefill_deq = true) {
+                       bool track_prefill_deq = true, int gdp_q8_mode = 0) {
+        // gdp_q8_mode: 0=never GDP-Q8, 1=eligible at WO scope, 2=eligible at FULL scope (Part B2).
         out = NcLinearWeight{};
         out.N = N;
         out.K = K;
@@ -1468,7 +1469,13 @@ struct NcEngine::Impl {
                     (q8_head && is_head_name) ||
                     weight_name.find(".ffn.ffn.w") != std::string::npos ||
                     weight_name.find("shared_experts.w") != std::string::npos;
-                if (dense_q8 && is_dense_ffn && K > 0 && (K & 31) == 0) {
+                // Part B2: GDP-only Q8_0 scope (caller-verified mixer==GDP;
+                // never DSA/routers/latent). Independent of DENSE_Q8.
+                const auto gscope = nc_sm89_toggles().gdp_q8_scope;
+                const bool is_gdp_q8 =
+                    (gdp_q8_mode == 1 && gscope != Sm89Toggles::GDP_Q8_OFF) ||
+                    (gdp_q8_mode == 2 && gscope == Sm89Toggles::GDP_Q8_FULL);
+                if (((dense_q8 && is_dense_ffn) || is_gdp_q8) && K > 0 && (K & 31) == 0) {
                     const size_t elems = (size_t)N * (size_t)K;
                     std::vector<uint16_t> buf(elems);
                     if (!st.read_bf16(weight_name, buf.data(), elems, err)) return false;
@@ -1549,7 +1556,9 @@ struct NcEngine::Impl {
 
     // Stack multiple same-K linear matrices vertically into ONE contiguous GPU matrix (reads x_in ONCE, 1 launch!)
     bool try_upload_linear_stacked(GpuCtx& g, const std::vector<std::pair<std::string, int>>& items,
-                                   int K, NcLinearWeight& out, bool& stacked, std::string& err) {
+                                   int K, NcLinearWeight& out, bool& stacked, std::string& err,
+                                   bool allow_gdp_q8 = false) {
+        // allow_gdp_q8: GDP caller only, FULL scope (Part B2). DSA stacks never pass it.
         stacked = false;
         if (items.empty()) return true;
         const TensorLoc* loc0 = st.find(items[0].first);
@@ -1584,6 +1593,23 @@ struct NcEngine::Impl {
                 if (!st.read_bf16(it.first, dst, elems, err)) return false;
                 if (!apply_qscale_if_present(it.first, it.second, K, dst, err)) return false;
                 row_off += (size_t)it.second;
+            }
+            if (allow_gdp_q8 && nc_sm89_toggles().gdp_q8_scope == Sm89Toggles::GDP_Q8_FULL &&
+                K > 0 && (K & 31) == 0) {
+                // Part B2: quantize the stacked GDP fused_in once (rows are
+                // independent Q8_0 blocks, so stacking order is preserved).
+                const size_t elems = (size_t)total_N * (size_t)K;
+                const size_t nblk = (size_t)total_N * (size_t)(K / 32);
+                std::vector<uint8_t> qbuf(nblk * 34);
+                nc_quantize_q8_0_host(buf.data(), qbuf.data(), total_N, K);
+                out.qtype = NcQuantType::Q8_0;
+                out.is_fp8 = false;
+                g.max_deq_elems = std::max(g.max_deq_elems, elems);
+                out.raw = g.dev_alloc<uint8_t>(qbuf.size(), err);
+                if (!out.raw) return false;
+                NC_CUDA_CHECK(cudaMemcpy(out.raw, qbuf.data(), qbuf.size(), cudaMemcpyHostToDevice));
+                stacked = true;
+                return true;
             }
             out.bf16 = g.dev_alloc<__nv_bfloat16>((size_t)total_N * (size_t)K, err);
             if (!out.bf16) return false;
@@ -3992,7 +4018,8 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             NC_CUDA_CHECK(cudaMemcpy(g.d_identity_ids, ids.data(),
                                        (size_t)Tmax * sizeof(int32_t), cudaMemcpyHostToDevice));
         }
-        if (impl_->is_gguf || nc_dense_q8_enabled()) {
+        if (impl_->is_gguf || nc_dense_q8_enabled() ||
+            nc_sm89_toggles().gdp_q8_scope != Sm89Toggles::GDP_Q8_OFF) {
             const int max_act_k = std::max({2 * H, cfg_.hidden_dim, I, cfg_.n_heads * cfg_.head_dim, cfg_.gdp_o_dim()});
             if (!(g.d_act_q8       = g.dev_alloc<uint8_t>((size_t)6 * nc_act_img_col_bytes(max_act_k), err))) return false;
             // moe_*_q8 activation images serve k-quant EXPERTS only (GGUF path);
@@ -4110,15 +4137,15 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                     {ap + ".w_beta.weight", cfg_.gdp_n_v_heads * cfg_.gdp_num_householder},
                 };
                 bool stacked = false;
-                if (!impl_->try_upload_linear_stacked(g, gdp_items, H, bw.gdp.w_fused_in, stacked, err)) return false;
+                if (!impl_->try_upload_linear_stacked(g, gdp_items, H, bw.gdp.w_fused_in, stacked, err, true)) return false;
                 bw.gdp.fused_in_mode = stacked ? 6 : 0;
                 if (!stacked) {
-                    if (!impl_->upload_linear(g, ap + ".wq.weight", cfg_.gdp_q_dim(), H, bw.gdp.wq, err)) return false;
-                    if (!impl_->upload_linear(g, ap + ".wk.weight", cfg_.gdp_k_dim(), H, bw.gdp.wk, err)) return false;
-                    if (!impl_->upload_linear(g, ap + ".wv.weight", cfg_.gdp_v_dim(), H, bw.gdp.wv, err)) return false;
-                    if (!impl_->upload_linear(g, ap + ".wo_gate.weight", cfg_.gdp_o_dim(), H, bw.gdp.wo_gate, err)) return false;
-                    if (!impl_->upload_linear(g, ap + ".w_decay.weight", cfg_.gdp_n_v_heads, H, bw.gdp.w_decay, err)) return false;
-                    if (!impl_->upload_linear(g, ap + ".w_beta.weight", cfg_.gdp_n_v_heads * cfg_.gdp_num_householder, H, bw.gdp.w_beta, err)) return false;
+                    if (!impl_->upload_linear(g, ap + ".wq.weight", cfg_.gdp_q_dim(), H, bw.gdp.wq, err, true, 2)) return false;
+                    if (!impl_->upload_linear(g, ap + ".wk.weight", cfg_.gdp_k_dim(), H, bw.gdp.wk, err, true, 2)) return false;
+                    if (!impl_->upload_linear(g, ap + ".wv.weight", cfg_.gdp_v_dim(), H, bw.gdp.wv, err, true, 2)) return false;
+                    if (!impl_->upload_linear(g, ap + ".wo_gate.weight", cfg_.gdp_o_dim(), H, bw.gdp.wo_gate, err, true, 2)) return false;
+                    if (!impl_->upload_linear(g, ap + ".w_decay.weight", cfg_.gdp_n_v_heads, H, bw.gdp.w_decay, err, true, 2)) return false;
+                    if (!impl_->upload_linear(g, ap + ".w_beta.weight", cfg_.gdp_n_v_heads * cfg_.gdp_num_householder, H, bw.gdp.w_beta, err, true, 2)) return false;
                 }
                 if (!impl_->upload_bf16(g, ap + ".q_conv1d.weight", (size_t)cfg_.gdp_q_dim() * 4, bw.gdp.q_conv1d, err)) return false;
                 if (!impl_->upload_bf16(g, ap + ".k_conv1d.weight", (size_t)cfg_.gdp_k_dim() * 4, bw.gdp.k_conv1d, err)) return false;
@@ -4126,7 +4153,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                 if (!impl_->upload_f32(g, ap + ".decay.A_log", cfg_.gdp_n_v_heads, bw.gdp.A_log, err)) return false;
                 if (!impl_->upload_f32(g, ap + ".decay.dt_bias", cfg_.gdp_n_v_heads, bw.gdp.dt_bias, err)) return false;
                 if (!impl_->upload_bf16(g, ap + ".o_norm.weight", cfg_.gdp_o_dim(), bw.gdp.o_norm, err)) return false;
-                if (!impl_->upload_linear(g, ap + ".wo.weight", H, cfg_.gdp_o_dim(), bw.gdp.wo, err)) return false;
+                if (!impl_->upload_linear(g, ap + ".wo.weight", H, cfg_.gdp_o_dim(), bw.gdp.wo, err, true, 1)) return false;
 
                 auto& gs = impl_->gdp_states[(size_t)spec.gdp_idx];
                 if (!(gs.q_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_q_dim() * 3, err))) return false;
