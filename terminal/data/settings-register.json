@@ -50726,7 +50726,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 3685,
+     "line": 3722,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -50759,7 +50759,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 2664,
+     "line": 2701,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -53825,7 +53825,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 4350,
+     "line": 4387,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -54259,7 +54259,7 @@
     },
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 3773,
+     "line": 3810,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -83218,6 +83218,42 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_SM89_ARENA",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 627,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:46",
+    "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:96"
+   ],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "",
+   "owner": "",
+   "note": "",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_SM89_DENSE_Q8",
    "backends": [
     "cuda-hip"
@@ -83264,7 +83300,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 1432,
+     "line": 1469,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83311,7 +83347,9 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/benchmarks/2026-12-18-nemochonk-ada-vram-kernel-research.md:448"
+    "docs/benchmarks/2026-12-18-nemochonk-ada-vram-kernel-research.md:448",
+    "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:57",
+    "docs/benchmarks/2026-12-19-nemochonk-remaining-backlog-research.md:334"
    ],
    "first_commit": "3199d4a914",
    "first_date": "2026-12-18",
@@ -83338,13 +83376,13 @@
     },
     {
      "file": "engine/src/nemochonk/nc_kernels.cu",
-     "line": 3627,
+     "line": 3633,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/nemochonk/nc_kernels.cu",
-     "line": 4552,
+     "line": 4558,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83357,7 +83395,9 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:35"
+   ],
    "first_commit": "f4188752b4",
    "first_date": "2026-12-18",
    "since": null,
@@ -83377,7 +83417,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_kernels.cu",
-     "line": 4545,
+     "line": 4551,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83410,7 +83450,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_kernels.cu",
-     "line": 4568,
+     "line": 4574,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83443,7 +83483,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_kernels.cu",
-     "line": 4577,
+     "line": 4583,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83542,7 +83582,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_kernels.cu",
-     "line": 3625,
+     "line": 3631,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83614,7 +83654,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 1436,
+     "line": 1473,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83688,7 +83728,7 @@
     },
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 1275,
+     "line": 1312,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83721,13 +83761,13 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 1738,
+     "line": 1775,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 2794,
+     "line": 2831,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83760,7 +83800,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_kernels.cu",
-     "line": 3428,
+     "line": 3433,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83786,6 +83826,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_SM89_VRAM_ALLOWANCE_MIB",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 4590,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:92"
+   ],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "",
+   "owner": "",
+   "note": "",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_SM89_WEIGHTED_SLOTS",
    "backends": [
     "cuda-hip"
@@ -83793,7 +83868,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 4579,
+     "line": 4633,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83806,7 +83881,9 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/benchmarks/2026-12-19-nemochonk-remaining-backlog-research.md:28"
+   ],
    "first_commit": "b1622cbae3",
    "first_date": "2026-12-18",
    "since": null,

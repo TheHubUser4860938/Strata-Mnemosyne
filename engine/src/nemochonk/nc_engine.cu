@@ -446,6 +446,8 @@ struct GpuCtx {
     cublasHandle_t cublas = nullptr;
     std::vector<void*> allocs;
     size_t total_requested = 0; // Phase 4: sum of dev_alloc bytes (analytic slot sizing)
+    uint8_t* arena_cur = nullptr; // Phase 5 Q1-A: bump-arena cursor (STRATA_SM89_ARENA=1)
+    size_t arena_left = 0;
 
     // Reusable scratch for FP8/K-quant prefill dequant (sm_80+) OR Turing sm_75 FP16 TC prefill fallback
     __nv_bfloat16* d_fp8_deq = nullptr;
@@ -613,15 +615,50 @@ struct GpuCtx {
 
     template <typename T>
     T* dev_alloc(size_t count, std::string& err) {
+        const size_t bytes = count * sizeof(T);
+        total_requested += bytes; // Phase 4: analytic slot sizing
+        // Phase 5 Q1-A: opt-in bump arena (STRATA_SM89_ARENA=1). dev_alloc
+        // pointers are never freed individually (verified: only free_all
+        // over `allocs` and direct-cudaMalloc d_rb_desc), so carving static
+        // weights/scratch out of 64 MiB chunks is safe. 512 B stride stays
+        // above cudaMalloc's 256 B alignment guarantee (CUDA Best Practices
+        // Guide). Chunk bases go in `allocs` so free_all releases them.
+        static const bool use_arena = []() {
+            const char* e = std::getenv("STRATA_SM89_ARENA");
+            return e && e[0] == '1';
+        }();
+        if (use_arena && bytes < ((size_t)16 << 20)) {
+            // Hybrid (Phase 5 measured): large allocs keep exact-size
+            // cudaMalloc (64MiB-chunk tails cost 12 slots in v1 A/B);
+            // only small allocs bump, in 256 MiB chunks.
+            constexpr size_t kAlign = 512;
+            const size_t aligned = (bytes + kAlign - 1) & ~(kAlign - 1);
+            if (aligned > arena_left) {
+                const size_t chunk = std::max(aligned, (size_t)256 << 20);
+                void* base = nullptr;
+                cudaError_t e = cudaMalloc(&base, chunk);
+                if (e != cudaSuccess) {
+                    err = std::string("cudaMalloc(arena ") + std::to_string(chunk / (1024 * 1024)) +
+                          " MiB) failed on GPU " + std::to_string(dev_id) + ": " + cudaGetErrorString(e);
+                    return nullptr;
+                }
+                allocs.push_back(base);
+                arena_cur = static_cast<uint8_t*>(base);
+                arena_left = chunk;
+            }
+            T* p = reinterpret_cast<T*>(arena_cur);
+            arena_cur += aligned;
+            arena_left -= aligned;
+            return p;
+        }
         void* p = nullptr;
-        cudaError_t e = cudaMalloc(&p, count * sizeof(T));
+        cudaError_t e = cudaMalloc(&p, bytes);
         if (e != cudaSuccess) {
-            err = std::string("cudaMalloc(") + std::to_string(count * sizeof(T) / (1024 * 1024)) +
+            err = std::string("cudaMalloc(") + std::to_string(bytes / (1024 * 1024)) +
                   " MiB) failed on GPU " + std::to_string(dev_id) + ": " + cudaGetErrorString(e);
             return nullptr;
         }
         allocs.push_back(p);
-        total_requested += count * sizeof(T); // Phase 4: analytic slot sizing
         return static_cast<T*>(p);
     }
 
@@ -4244,8 +4281,8 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!(gl.d_argmax_id    = gl.dev_alloc<int32_t>(64, err))) return false;
         if (!(gl.d_argmax_val   = gl.dev_alloc<float>(64, err))) return false;
         if (!(gl.d_cand_cnt     = gl.dev_alloc<int32_t>(1, err))) return false;
-        if (!(gl.d_cand_val     = gl.dev_alloc<float>(4096, err))) return false;
-        if (!(gl.d_cand_id      = gl.dev_alloc<int32_t>(4096 + 64, err))) return false;
+        if (!(gl.d_cand_val     = gl.dev_alloc<float>(32768, err))) return false;
+        if (!(gl.d_cand_id      = gl.dev_alloc<int32_t>(32768 + 64, err))) return false;
 
         const bool embedded_mtp = cfg_.gguf_mtp_block >= 0 && opts.mtp_dir.empty();
         const bool use_gguf_mtp = impl_->has_mtp_gguf || embedded_mtp;
@@ -4549,10 +4586,27 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             // fluctuates ±hundreds of MiB with desktop/other processes,
             // swinging slots ±5 run-to-run). 768 MiB allowance covers CUDA
             // context + VMM-mapped KV + fragmentation not seen by dev_alloc.
-            const size_t kAllowance = (size_t)768 << 20;
+            size_t kAllowance = (size_t)768 << 20;
+            if (const char* ea = std::getenv("STRATA_SM89_VRAM_ALLOWANCE_MIB")) {
+                const long v = std::strtol(ea, nullptr, 10);
+                if (v >= 0) kAllowance = (size_t)v << 20;
+            }
             const size_t analytic_used = g.total_requested + reserve_b + kAllowance;
             const size_t analytic_avail = (tot_b > analytic_used) ? (tot_b - analytic_used) : 0;
             avail_b = std::min(avail_b, analytic_avail);
+            {   // Phase 5 R1 (step-0 measurement): bytes in use but NOT requested
+                // via dev_alloc at sizing time = CUDA context + VMM KV +
+                // cudaMalloc rounding/fragmentation + other processes. The
+                // 768 MiB allowance must cover this gap; log it every load.
+                const size_t in_use_b = (tot_b > free_b) ? (tot_b - free_b) : 0;
+                const long long gap_b = (long long)in_use_b - (long long)g.total_requested;
+                const double mib = 1024.0 * 1024.0;
+                std::fprintf(stderr,
+                             "[nc] vram-step0 gpu=%d total=%.1fMiB free=%.1fMiB requested=%.1fMiB "
+                             "gap=%.1fMiB allowance=%.1fMiB reserve=%.1fMiB avail=%.1fMiB\n",
+                             g.dev_id, tot_b / mib, free_b / mib, g.total_requested / mib,
+                             gap_b / mib, kAllowance / mib, reserve_b / mib, avail_b / mib);
+            }
         }
         if (opts.vram_experts_cap_gib >= 0.0) {
             size_t cap_b = (size_t)(opts.vram_experts_cap_gib * 1024.0 * 1024.0 * 1024.0);
@@ -4611,7 +4665,15 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                             if (rem_b < gpu_moes[i].first->eb.total()) continue;
                             const uint64_t gn = (s < (int)sorted_hits[i].size())
                                                     ? sorted_hits[i][(size_t)s] : 0;
-                            if (gn > best_gain) { best_gain = gn; best = (int)i; }
+                            // Phase 5 fix: gain per byte (research Q1-D requires
+                            // normalisation by eb.total()); cross-multiplied to
+                            // stay exact in integers.
+                            const size_t eb_i = gpu_moes[i].first->eb.total();
+                            if (gn == 0) continue; // zero-gain slots stay unallocated
+                            const bool better = best < 0 ||
+                                (__int128)gn * gpu_moes[(size_t)best].first->eb.total() >
+                                    (__int128)best_gain * eb_i;
+                            if (better) { best_gain = gn; best = (int)i; }
                         }
                         if (best < 0) break;
                         slots_vec[(size_t)best] += 1;
@@ -4648,6 +4710,14 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             }
         }
         placement_.vram_slots_per_moe[(size_t)gi] = slots_per_layer;
+        if (!slots_vec.empty()) { // Phase 5 fix: telemetry must not report the
+                                  // uniform value when weighted slots are live;
+                                  // store the mean (min/max logged above).
+            long long sum = 0;
+            for (int s : slots_vec) sum += s;
+            placement_.vram_slots_per_moe[(size_t)gi] =
+                (int)((sum + (long long)slots_vec.size() / 2) / (long long)slots_vec.size());
+        }
         for (size_t moe_i = 0; moe_i < gpu_moes.size(); ++moe_i) {
             auto& pr = gpu_moes[moe_i];
             MoeLayerWeights* mp = pr.first;
@@ -5337,7 +5407,9 @@ bool NcEngine::forward_and_sample(const int* token_ids, int T,
         return true;
     }
 
-    constexpr int MAX_CAND = 4096; // Phase 4 (research (e)): fewer 1MiB fallbacks
+    constexpr int MAX_CAND = 32768; // Phase 5 (e2 bounded): overflow-escalation cap;
+                                    // host path identical when cnt fits, 1MiB
+                                    // fallback only past 32768 candidates
     nc_filter_logits_f32(gl.d_logits, V, temp, min_p, gl.d_argmax_val,
                          gl.d_cand_cnt, gl.d_cand_val, gl.d_cand_id, MAX_CAND, gl.stream);
     int32_t cnt = 0;
@@ -5354,13 +5426,16 @@ bool NcEngine::forward_and_sample(const int* token_ids, int T,
         cands.reserve((size_t)cnt);
         for (int i = 0; i < cnt; ++i) cands.push_back({vals[(size_t)i], ids[(size_t)i]});
     } else {
+        static long long s_fallbacks = 0; // Phase 5 R6: measure fallback frequency
+        std::fprintf(stderr, "[nc] sampling 1MiB-logits fallback #%lld (cnt=%d)\n",
+                     ++s_fallbacks, cnt);
         std::vector<float> logits((size_t)V);
         NC_CUDA_CHECK(cudaMemcpyAsync(logits.data(), gl.d_logits, (size_t)V * sizeof(float), cudaMemcpyDeviceToHost, gl.stream));
         NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
         float max_l = logits[0];
         for (int i = 1; i < V; ++i) if (logits[(size_t)i] > max_l) max_l = logits[(size_t)i];
         float cut = (min_p > 0.0f && min_p < 1.0f) ? (max_l + temp * std::log(min_p)) : -1e30f;
-        cands.reserve(4096);
+        cands.reserve((size_t)MAX_CAND);
         for (int i = 0; i < V; ++i) {
             if (logits[(size_t)i] >= cut) cands.push_back({logits[(size_t)i], i});
         }

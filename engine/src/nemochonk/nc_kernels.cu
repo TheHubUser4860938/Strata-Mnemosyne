@@ -3424,15 +3424,21 @@ void nc_mxfp4_experts_gpu_batched(
         inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
 
     // Phase 3.4: optional Split-K for the narrow-N (768) W2 decode.
+    // Phase 5 fix (code-review spec axis): deterministic partials are indexed
+    // [task][row] with no segment dimension, so splits>1 would make every
+    // blockIdx.z segment overwrite the same slot (last writer wins, other
+    // segments lost). Deterministic mode therefore forces splits=1;
+    // Split-K was measured neutral, so this costs nothing.
     static const int splits = []() {
         const char* e = std::getenv("STRATA_SM89_SPLITK");
         const int n = e ? std::atoi(e) : 1;
         return (n == 2 || n == 4) ? n : 1;
     }();
-    dim3 g2((latent_dim + 3) / 4, n_tasks, (unsigned)splits);
+    const int eff_splits = partials ? 1 : splits;
+    dim3 g2((latent_dim + 3) / 4, n_tasks, (unsigned)eff_splits);
     k_mxfp4_w2_accum_batched<<<g2, 128, 0, stream>>>(
         inter_scratch, d_w2_ptrs, d_s2_ptrs, d_tok_idx, d_weights, latent_accum,
-        latent_dim, inter_dim, splits, partials);
+        latent_dim, inter_dim, eff_splits, partials);
     if (partials && T_rows > 0) {
         k_moe_reduce_partials<<<T_rows, 256, 0, stream>>>(
             partials, d_tok_idx, latent_accum, n_tasks, latent_dim);

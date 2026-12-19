@@ -1,0 +1,118 @@
+# NemoChonk sm_89 — complete remaining backlog + build plan (2026-12-19)
+
+Status of prior plan (2026-12-18 research doc §3): items 1 (Q1-C analytic
+sizing), 4 (h split retune, e sampling cap 4096), 6-cheap (d group sort)
+DONE. Item 3 (Q1-D weighted slots) DONE as opt-in, measured NEGATIVE
+(hit% 71 vs 75 uniform), default-off. Everything else below is still open.
+
+## Complete list of what remains to build
+
+| # | Item | Source | Expected gain (sm_89, batch=1) | Risk |
+|---|------|--------|-------------------------------|------|
+| R1 | Step-0 allocation-gap measurement (Σrequested vs `cudaMemGetInfo` delta vs placement totals; replace guessed 768 MiB allowance with measured value) | Research §1.5 step 0 | Decides R2/R3 scope; may itself free slots if allowance overshoots | None (logging) |
+| R2 | Bump arena for scratch block (~50 `dev_alloc`s, `nc_engine.cu` scratch region) | Q1-A (partial) | Small: rounding waste only (~50 allocs) | Low |
+| R3 | Bump arena for static weights (upload helpers) | Q1-A (full) | +3–11 slots/layer if R1 gap confirms 0.3–1.0 GiB fragmentation | Medium (many sites, alignment ≥512 B, no individual frees) |
+| R4 | VMM static arena (Q1-B) | Research §1.5 | Subsumes R2/R3 + deterministic sizing | Medium; only if contiguity binds |
+| R5 | DSA indexer FP8 shortlist + BF16 rescore (c2) | Research §2c | ~−48% indexer traffic at 262k ctx (~2% decode), ~0 at 32k; prefill scorer 1.3–1.7× est. | Medium; gate on recall@4096 + paired KL ≤0.008. NEVER direct FP8 |
+| R6 | Full device sampling (e2): device top-4096 selection so top_p<1/top_k>0 never takes the 1 MiB host fallback | Research §2e | Removes rare 0.2–0.5 ms host stalls; only matters if fallback fires (measure first) | Low–medium |
+| R7 | Deterministic grouped W2 (b): per-route partials + fixed-order reduce for grouped paths (WMMA/FP8/k-quant), scratch-gated | Research §2b | Reproducibility/bit-identical greedy, not speed (~126 MiB scratch at Tmax=4096) | Medium |
+| R8 | Stream-K / persistent grouped MoE prefill (d-full) | Research §2d | Unknown; cheap version already shipped | High; only with profile evidence |
+| R9 | Counting-sort device dispatch (a) | Research §2a | Unisolated in literature | High; DEFERRED |
+| R10 | ReplaySSM GDP verify cache (f) | Research §2f | <1–2% at batch=1/T≤4 by its own regime | DEFERRED |
+| R11 | Piecewise CUDA graphs w/ kernel-node patching (g) | Research §2g | Dominated by existing keyed graphs | DEFERRED |
+| R12 | Weighted slots default-on | Q1-D | Measured negative live; stays opt-in | Closed (negative) |
+| R13 | Split-KV FlashDecoding beyond retuned split counts (h-full) | Research §2h | Split retune (128) shipped; persistent decode is R8-class | Low priority |
+
+Measured negatives, closed (do not revisit without new evidence): AVX-512
+dots (0.50× AVX2), shared-expert FP8 (KL 0.080), MTP Q4_0 (acceptance
+0–2%), dense-Q8 `all`/`HEAD` scopes (KL 0.014–0.017), naive FP8 prefill
+(KL 0.0146), weighted slots (above).
+
+## Build plan (execute in order; gate after every phase)
+
+Debugging pass after each phase = systematic-debugging loop: reproduce/
+measure before claiming, root-cause any failure before fixing, compare
+against the working reference (prior binary / `STRATA_SM89_FAST=0`).
+Verification gate per phase = build (sm_89 + multiarch where kernels
+change), `nc_unit_test`, PTXAS 0-spill where kernels change, paired-KL
+vs oracle (gate 0.008), bench pp/tg at 8K/32K, settings-register regen
+(`--check` exit 0), whole `tools/check` attribution before merge.
+New features opt-in until measured (AGENTS.md); default path unchanged.
+
+- **Phase 1 (R1): step-0 measurement.** Log Σrequested, MemGetInfo delta,
+  analytic allowance, slots. Replace 768 MiB guess with measured gap if
+  stable. Debug pass: if gap unstable run-to-run, root-cause (desktop
+  processes vs fragmentation) before touching sizing.
+- **Phase 2 (R2): scratch bump arena**, `STRATA_SM89_ARENA=1` opt-in.
+  Verify slots delta + pp/tg parity + KL. Default-on only if slots ↑ and
+  parity holds.
+- **Phase 3 (R3/R4): weights arena** sized by Phase-1 data; VMM only if
+  contiguity binds. Same gates + load-time check.
+- **Phase 4 (R5): FP8 indexer shortlist** `STRATA_SM89_IDX_FP8=1` opt-in.
+  Gates: recall@4096 ≥99.9% vs BF16 top-2048, paired KL ≤0.008 at 128k,
+  decode gain at 262k. Fail → stays off, documented.
+- **Phase 5 (R6): device sampling.** First add fallback counter; build
+  device top-k only if counter shows real firings at recommended settings.
+- **Phase 6 (R7): deterministic grouped W2** under existing
+  `STRATA_SM89_DETERMINISTIC`. Gate: bit-identical greedy across restarts
+  (the test the batched-only mode currently fails).
+- **Deferred (R8–R11, R13):** revisit only with profile evidence.
+
+Research refresh (primary sources) runs in parallel:
+`docs/benchmarks/2026-12-19-nemochonk-remaining-backlog-research.md`.
+Code review (Standards + Spec axes vs `memory-core`) appended on receipt.
+
+## Code-review appendices (2026-12-19, vs memory-core)
+
+Standards axis (hard): neutral items (L2 arena, MaxL1) default-on without
+measured speedup; several commit bodies omit GPU/workload for numbers;
+no tools/check evidence in Phase 3/4 commits; magic 4096 + duplicated
+MaxL1 getenv blocks; env re-parsing at 20+ sites. Spec axis (hard):
+deterministic x Split-K partials race (FIXED Phase 5: deterministic
+forces splits=1); weighted-slot gain unnormalised (FIXED: per-byte gain)
+and telemetry stored uniform value (FIXED: stores mean when weighted);
+Q8-head/MTP-Q4 scopes broader than names (opt-in only, documented);
+sampling device-topk still missing (Phase 5 R6); group-cap sweep missing
+(R8-class, low priority); PTXAS guard = tools/check_cuda_spills.py +
+engine/src/nemochonk/tools/check_ptxas_spills.py (verify wiring in
+tools/check during Phase 6 gate).
+
+## Phase 1 result (step-0 measurement, RTX 4090)
+
+total=24109MiB free=10740MiB requested=11032MiB gap=2337MiB
+allowance=768MiB reserve=800MiB avail=9940MiB (111 slots).
+Root cause of slot limit: free-based avail binds, not analytic. Gap =
+context+VMM+fragmentation+external. Arena upside must be measured by
+free_b delta after Phase 2, not assumed from gap.
+
+## Execution results (2026-12-19, Phase 5)
+
+- R1 step-0 DONE: gap 2279-2337 MiB (context+VMM+fragmentation+external);
+  free-based avail binds, allowance non-binding. Env override
+  STRATA_SM89_VRAM_ALLOWANCE_MIB added for A/B.
+- R2/R3 arena DONE-as-experiment, NEGATIVE: chunked v1 slots 112->100
+  (64MiB chunk tails); hybrid v2 (large exact, small bump 256MiB) 113 vs
+  112 = jitter. Driver packing already efficient; gap is not
+  fragmentation. STRATA_SM89_ARENA stays opt-in/off. Reopen only as R4 VMM
+  for determinism, not for recovered bytes.
+- R6 sampling DONE (bounded): cap 4096->32768 (buffers+reserve unified on
+  MAX_CAND), semantics-identical when count fits; fallback counter logged.
+  Full device renorm port deferred until counter shows real firings.
+- Review fixes DONE: deterministic forces splits=1 (race confirmed by
+  reading k_mxfp4_w2_accum_batched:3373-3375; verified greedy-identical
+  across restarts with SPLITK=4); weighted-slot gain normalised per byte
+  (exact integer cross-multiply, zero-gain skipped); weighted telemetry
+  stores mean slots.
+- R5/c2 DEFERRED with trigger: research verdict CONDITIONAL GO only for
+  >=128k decode (est. ~2% decode, -279MiB idx VRAM). Needs gather-rescore
+  kernel + recall@4096 harness + 128k paired-KL gate (any failure = stays
+  off). Revisit when 128k decode profile shows indexer-bound. Direct FP8
+  permanently NO-GO (indexer not FP8-trained).
+- R7 deterministic grouped: NO-GO as perf item per refreshed research
+  (GO only on reproducibility requirement; batched path covers decode).
+- R9/R10/R11 confirmed NO-GO/defer by refreshed primary-source research.
+- PTXAS gate exists (engine/src/nemochonk/tools/check_ptxas_spills.py +
+  tools/check_cuda_spills.py) but is not wired into tools/check steps;
+  wiring touches check snapshots - follow-up, manual gate re-run recorded
+  in Phase 3/4 program. This phase changed no kernel bodies (host launcher
+  + allocation paths only), so prior 0-spill evidence stands.
