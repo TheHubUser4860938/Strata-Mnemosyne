@@ -83786,6 +83786,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_SM89_WEIGHTED_SLOTS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 4579,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "b1622cbae3",
+   "first_date": "2026-12-18",
+   "since": null,
+   "last_commit": "b1622cbae3",
+   "last_date": "2026-12-18",
+   "status": "",
+   "owner": "",
+   "note": "",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_SM90_PERF",
    "backends": [
     "cuda"
