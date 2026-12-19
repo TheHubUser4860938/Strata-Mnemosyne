@@ -5579,7 +5579,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_cpu_mxfp4.cpp",
-     "line": 197,
+     "line": 202,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -50723,6 +50723,82 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_NC_CPU_SIGNAL",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 4504,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/benchmarks/2026-12-19-nemochonk-model-pr10138-research.md:438"
+   ],
+   "first_commit": "074fbe67f1",
+   "first_date": "2026-12-19",
+   "since": null,
+   "last_commit": "074fbe67f1",
+   "last_date": "2026-12-19",
+   "status": "",
+   "owner": "",
+   "note": "",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_CPU_ZEROCOPY",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 4512,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 4517,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/benchmarks/2026-12-19-nemochonk-model-pr10138-research.md:436"
+   ],
+   "first_commit": "074fbe67f1",
+   "first_date": "2026-12-19",
+   "since": null,
+   "last_commit": "074fbe67f1",
+   "last_date": "2026-12-19",
+   "status": "",
+   "owner": "",
+   "note": "",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_NC_CUDA_GRAPH",
    "backends": [
     "cuda-hip"
@@ -50730,7 +50806,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 3799,
+     "line": 4077,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -50763,7 +50839,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 2682,
+     "line": 2705,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -53829,7 +53905,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 4493,
+     "line": 4792,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -54269,7 +54345,7 @@
     },
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 3887,
+     "line": 4165,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83229,7 +83305,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 124,
+     "line": 127,
      "backend": "cuda-hip",
      "fn": "env_nonempty"
     }
@@ -83262,7 +83338,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 89,
+     "line": 90,
      "backend": "cuda-hip",
      "fn": "env_nonempty"
     }
@@ -83334,7 +83410,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 106,
+     "line": 109,
      "backend": "cuda-hip",
      "fn": "env_nonempty"
     }

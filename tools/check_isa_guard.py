@@ -47,7 +47,7 @@ WIDE_PUBLIC = {
     "nc_mxfp4blk_row_multi_tok_avx512_impl",   # nemochonk MXFP4 AVX-512 rows (nc_cpu_mxfp4.cpp: behind nc_cpu_has_avx512())
 }
 WIDE_OBJECTS = ("expert.cpp", "iq_avx512.cpp", "iq_avx2.cpp", "q2_avx2.cpp", "kq_avx2.cpp", "kq_avx512.cpp", "nvfp4_avx512.cpp", "tq_avx512.cpp",
-                "q4_moe_cpu_rdna23_avx512.cpp")
+                "q4_moe_cpu_rdna23_avx512.cpp", "nc_cpu_mxfp4_avx512.cpp")
 # Also compiled above the baseline (AVX2/FMA for nvfp4_avx2, AVX for the older CPUs' rows) and reached only behind a CPU
 # check.  STATIC INITIALISERS in any of these run on EVERY CPU at program start (#2324: nvfp4_avx2.cpp / nvfp4_avx512.cpp
 # built a table in a constructor, the compiler used AVX/FMA for it, and a Westmere / Sandy Bridge Xeon died with an
