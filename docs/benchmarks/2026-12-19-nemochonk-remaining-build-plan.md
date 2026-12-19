@@ -457,3 +457,36 @@ free_b delta after Phase 2, not assumed from gap.
 - KL L2_SCRATCH on vs FAST=0 chat reference: 5.7e-06 PASS.
 - Arena note: bench (no MTP/lookup hist) arena is 24 MiB; serve (hist)
   168 MiB - window coverage is from offset 0 either way.
+
+## Phase 11 Part C (2026-12-19, final verification)
+
+- PTXAS gate sm_89: 401 kernels, 0 stack / 0 spill stores / 0 spill loads.
+- Multi-arch build (75;80;86;89;90;120a): PASS; gate over all archs:
+  2100 kernel instances, 0 spills. test_sm89_kernels (multiarch binary,
+  sm_89 GPU) PASS.
+- nc_unit_test ALL PASS; test_sm89_kernels correct PASS; test_cpu_avx512
+  PASS; test_sm89_toggles ctest 27/27 PASS.
+- KL vs TRUE baseline (STRATA_SM89_FAST=0 + STRATA_SM89_GDP_Q8=0, fresh
+  refs, final binary): ~50k-token prompt 0.00298 nats, 152k-token prompt
+  0.00489 nats (gate 0.008, argmax equal both).
+- bench_eval oracle: first-token logits KL base-vs-mtp2 3.5e-08,
+  base-vs-mtp3 2.8e-08 (identical prefills across decode modes PASS).
+  Greedy TEXT equality (base/repeat/mtp) fails on the pre-existing
+  run-to-run jitter floor (same-binary reruns diverge at the same
+  tokens; documented since Phase 10b), not on a Phase-11 change.
+- Defaults after Phase 11: GDP_Q8=FULL on; PREQUANT_A/KCOPY/
+  CPU_ZEROCOPY/L2_SCRATCH/BF16_SPLITK/IDX_FP8 opt-in off; AVX-512
+  opt-in (gemv4 route only); CNT dispatch + MaxL1 carveouts always on.
+- Final bench (final binary, default toggles, --cpu-threads 8, tg256 x2):
+  pp512 268/377, pp2048 1670/1699, pp8192 3439/3444, pp32768 3437/3471
+  tok/s; tg 96-104 tok/s; slots 145/512 (28.3%), dense 5.03 GiB.
+  Before Phase 11 (measured at Part A, auto config, cold gate OFF):
+  pp512 ~481, pp2048 ~708, pp8192 ~629, pp32768 ~711 tok/s; tg ~85-91;
+  slots 123/512 (24.0%), dense 6.80 GiB. (Configs differ: auto-13thr
+  vs explicit 8thr; same-session A/Bs per item are in the sections
+  above and are the authoritative deltas.)
+- pytest terminal/tests/terminal: 6136 passed, 62 failed, 71 skipped.
+  All 62 failures are pre-existing environment/config issues
+  (build/strata lacks HY4-Flash GGUF support on this machine;
+  test_launch_hy4_flash 45, launch/tui/sysinfo/q4_kv singles) - none
+  touch nemochonk or the settings register. tools/check: see log.

@@ -331,12 +331,20 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
             spill_bytes -= old.bytes;
         }
     };
+    // Park/restore are reported on stderr in the format terminal/serve's
+    // ConversationCacheView parses ("strata serve: conversation cache: ...");
+    // previously this was silent, so the Monitor always showed 0 parked.
     auto park_current = [&]() {
+        auto skip = [&](const char* why) {
+            std::fprintf(stderr, "strata serve: conversation cache: skip parking (%s)\n", why);
+            std::fflush(stderr);
+        };
         if (conv_budget == 0 || opts.conv_cache_slots <= 0) return;
         if (eng.cur_pos() < opts.conv_cache_min_tokens || eng.cur_pos() <= 0) return;
         std::vector<uint8_t> bytes;
         std::string perr;
-        if (!eng.serialize_state(bytes, perr) || bytes.size() > conv_budget) return;
+        if (!eng.serialize_state(bytes, perr)) { skip(perr.c_str()); return; }
+        if (bytes.size() > conv_budget) { skip("snapshot larger than cache budget"); return; }
         while (!conv_ring.empty() &&
                ((int)conv_ring.size() >= opts.conv_cache_slots || conv_ring_bytes + bytes.size() > conv_budget)) {
             auto& old = conv_ring.front();
@@ -344,9 +352,17 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
             write_spill(old);
             conv_ring.pop_front();
         }
-        if ((int)conv_ring.size() >= opts.conv_cache_slots || conv_ring_bytes + bytes.size() > conv_budget) return;
+        if ((int)conv_ring.size() >= opts.conv_cache_slots || conv_ring_bytes + bytes.size() > conv_budget) {
+            skip("cache full");
+            return;
+        }
+        const int parked_pos = eng.cur_pos();
         conv_ring_bytes += bytes.size();
         conv_ring.push_back({eng.active_tokens(), std::move(bytes)});
+        std::fprintf(stderr,
+                     "strata serve: conversation cache: parked %d tokens parked=%zu bytes=%zu evictions=0\n",
+                     parked_pos, conv_ring.size(), conv_ring_bytes);
+        std::fflush(stderr);
     };
     auto tokens_prefix_of = [](const std::vector<int>& pre, const std::vector<int>& ids) -> bool {
         return pre.size() <= ids.size() && std::equal(pre.begin(), pre.end(), ids.begin());
@@ -356,8 +372,13 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
         for (size_t i = conv_ring.size(); i-- > 0;) {
             if (!tokens_prefix_of(conv_ring[i].tokens, ids)) continue;
             if (eng.deserialize_state(conv_ring[i].bytes.data(), conv_ring[i].bytes.size(), rerr)) {
+                const int restored_pos = (int)conv_ring[i].tokens.size();
                 conv_ring_bytes -= conv_ring[i].bytes.size();
                 conv_ring.erase(conv_ring.begin() + (long)i);
+                std::fprintf(stderr,
+                             "strata serve: conversation cache: restored %d tokens parked=%zu bytes=%zu evictions=0\n",
+                             restored_pos, conv_ring.size(), conv_ring_bytes);
+                std::fflush(stderr);
                 return true;
             }
         }
