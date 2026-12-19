@@ -255,3 +255,42 @@ free_b delta after Phase 2, not assumed from gap.
   ~±3% - no throttling evidence. Uniform-register audit: SASS UR*
   instructions present in binary (cuobjdump count recorded in session);
   systematic UGPR budgeting not done (profile-gated, low expected value).
+
+## Phase 10 execution results (2026-12-19, profile attempt + swizzle experiment)
+
+- CTA panel swizzle (STRATA_SM89_SWIZZLE=G on grouped W2 FP8): measured
+  neutral at G=4/8/16, pp8192 and pp32768 (all within rep noise).
+  DELETED (reverted before commit; tree clean).
+- ncu profiling (sudo granted, command-scoped ncu/nvidia-smi):
+  * Works on nc_unit_test and on the engine with a single metric
+    (gpu__time_duration.sum, pp512): k_mxfp4_w2_fp8_grouped<3,128>
+    one launch = 16.32 ms, grid (6,119,1) = 714 blocks.
+  * Multi-metric replay on grouped kernels HANGS at 0% repeatedly
+    (pp2048/pp8192, 4-7 metrics) and destabilized the session
+    (load avg >10). Do not retry multi-metric ncu on this engine
+    without first isolating why (suspect launch-serialization vs
+    engine stream/event graph; minimal-metric path works).
+- Stream-K verdict from launch arithmetic (no full profile):
+  W2 grouped grid = 6 tiles x ~119 groups = 714 blocks; ~12.8 KB smem
+  and ~100 regs/thread (ptxas) -> ~5 blocks/SM resident -> ~640
+  concurrent. 714 blocks in ~1.1 waves with per-group token counts
+  varying 4..190 -> tail imbalance is token-count-driven, which
+  classic K-flattening Stream-K does NOT fix; the right shape is
+  persistent work over (group x token-tile) units or host-side
+  splitting of long groups into <=64-token sub-groups. Expected
+  recoverable: roughly 10-20% of W2 grouped time in tail-heavy
+  chunks, ~3-8% end-to-end pp (estimate, unprofiled). DEFERRED until
+  a stable profiling path exists; BN=64 (12 tiles, 1428 blocks) is the
+  existing cheaper balance lever (Phase 3.3: BN128 measured best).
+- MLI overlap: SKIP. c2 ablation already showed halving indexer scan
+  traffic moves tg by ~0 at 128k/262k, so indexer scan is a small
+  decode share; MLI ceiling is that share minus overlap inefficiency,
+  against KL risk from reusing selections across ~9-layer DSA gaps
+  on this model (8 DSA of 72 sublayers). Revisit only if a future
+  profile shows indexer >10% of decode step.
+- Zero-copy dual-path PCIe: SKIP for now. CPU miss path already runs
+  async-overlapped; SM zero-copy reads weights at PCIe ~26 GB/s vs
+  CPU compute reading DDR5 at several x that and returning ~6 KB.
+  Overflow-only benefit unquantified; needs the same blocked profile.
+- Warp specialization: agree NO-GO on sm_89 (no TMA/setmaxnreg;
+  ZINC MMQ evidence). Closed.
