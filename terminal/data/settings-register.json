@@ -5625,9 +5625,9 @@
    "since": null,
    "last_commit": "916dbbfbce",
    "last_date": "2026-12-19",
-   "status": "",
-   "owner": "",
-   "note": "",
+   "status": "opt-in",
+   "owner": "kernels/cpu (nemochonk)",
+   "note": "1 uses the AVX-512 GEMV-4rows route on Zen 5 / Sapphire Rapids capable CPUs; unset/0 = AVX2.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -50730,7 +50730,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 3718,
+     "line": 3749,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -50763,7 +50763,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 2679,
+     "line": 2681,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -53829,7 +53829,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 4411,
+     "line": 4443,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -54263,13 +54263,13 @@
     },
     {
      "file": "engine/src/nemochonk/nc_main.cpp",
-     "line": 1052,
+     "line": 1073,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 3806,
+     "line": 3837,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83248,9 +83248,9 @@
    "since": null,
    "last_commit": "78020718a1",
    "last_date": "2026-12-19",
-   "status": "",
-   "owner": "",
-   "note": "",
+   "status": "default",
+   "owner": "nemochonk",
+   "note": "0|1(w1)|2(w2)|3(both): FP8 grouped GEMM scope; unset follows STRATA_SM89_FAST (3).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -83277,16 +83277,17 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:378",
-    "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:391"
+    "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:391",
+    "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:469"
    ],
    "first_commit": "ce9f0830ab",
    "first_date": "2026-12-19",
    "since": null,
    "last_commit": "ce9f0830ab",
    "last_date": "2026-12-19",
-   "status": "",
-   "owner": "",
-   "note": "",
+   "status": "default",
+   "owner": "nemochonk",
+   "note": "0|off, wo, 1|full: Q8_0 only on GDP fused_in + GDP wo weights; unset = full (measured KL-passing default-on, Phase 11 B2).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -83352,9 +83353,9 @@
    "since": null,
    "last_commit": "78020718a1",
    "last_date": "2026-12-19",
-   "status": "",
-   "owner": "",
-   "note": "",
+   "status": "opt-in",
+   "owner": "nemochonk",
+   "note": "bg|sync|off: CPU miss-pool pinning mode; unset = bg.",
    "retire_after": "",
    "retired_in": ""
   },
