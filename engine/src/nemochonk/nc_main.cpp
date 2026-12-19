@@ -1238,6 +1238,22 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "[nc] Elastic VMM: borrowed=%llu chunks, returned=%llu chunks\n",
                      (unsigned long long)st.elastic_borrows, (unsigned long long)st.elastic_returns);
     }
+    // Part C-measure: expert-dispatch split readout (VRAM | PCIe | CPU).
+    if (st.total_expert_lookups > 0) {
+        const double pcie_gbs = st.pcie_wall_ms > 1e-9
+            ? (double)st.pcie_cold_bytes / (st.pcie_wall_ms / 1000.0) / 1e9 : 0.0;
+        std::fprintf(stderr,
+            "[nc] dispatch: VRAM %llu/%llu (%.1f%%) | PCIe cold %llu experts %llu toks %.2f GiB @ %.1f GB/s (%.1f ms) | CPU misses %llu | waits router %.1fms bucket %.1fms cold %.1fms h2d %.1fms | cold hist [1:%llu 2-4:%llu 5-16:%llu 17-32:%llu 33-64:%llu 65+:%llu]\n",
+            (unsigned long long)st.vram_expert_hits, (unsigned long long)st.total_expert_lookups,
+            100.0 * (double)st.vram_expert_hits / (double)std::max<uint64_t>(1, st.total_expert_lookups),
+            (unsigned long long)st.cold_experts, (unsigned long long)st.pcie_expert_lookups,
+            (double)st.pcie_cold_bytes / (1024.0 * 1024.0 * 1024.0), pcie_gbs, st.pcie_wall_ms,
+            (unsigned long long)st.cpu_expert_misses,
+            st.t_router_wait_ms, st.t_bucket_ms, st.t_cold_ms, st.t_h2d_groups_ms,
+            (unsigned long long)st.cold_hist[0], (unsigned long long)st.cold_hist[1],
+            (unsigned long long)st.cold_hist[2], (unsigned long long)st.cold_hist[3],
+            (unsigned long long)st.cold_hist[4], (unsigned long long)st.cold_hist[5]);
+    }
                 std::fflush(stdout);
             }
         }
@@ -1408,6 +1424,22 @@ int main(int argc, char** argv) {
     if (st.elastic_borrows > 0 || st.elastic_returns > 0) {
         std::fprintf(stderr, "[nc] Elastic VMM: borrowed=%llu chunks, returned=%llu chunks\n",
                      (unsigned long long)st.elastic_borrows, (unsigned long long)st.elastic_returns);
+    }
+    // Part C-measure: expert-dispatch split readout (VRAM | PCIe | CPU).
+    if (st.total_expert_lookups > 0) {
+        const double pcie_gbs = st.pcie_wall_ms > 1e-9
+            ? (double)st.pcie_cold_bytes / (st.pcie_wall_ms / 1000.0) / 1e9 : 0.0;
+        std::fprintf(stderr,
+            "[nc] dispatch: VRAM %llu/%llu (%.1f%%) | PCIe cold %llu experts %llu toks %.2f GiB @ %.1f GB/s (%.1f ms) | CPU misses %llu | waits router %.1fms bucket %.1fms cold %.1fms h2d %.1fms | cold hist [1:%llu 2-4:%llu 5-16:%llu 17-32:%llu 33-64:%llu 65+:%llu]\n",
+            (unsigned long long)st.vram_expert_hits, (unsigned long long)st.total_expert_lookups,
+            100.0 * (double)st.vram_expert_hits / (double)std::max<uint64_t>(1, st.total_expert_lookups),
+            (unsigned long long)st.cold_experts, (unsigned long long)st.pcie_expert_lookups,
+            (double)st.pcie_cold_bytes / (1024.0 * 1024.0 * 1024.0), pcie_gbs, st.pcie_wall_ms,
+            (unsigned long long)st.cpu_expert_misses,
+            st.t_router_wait_ms, st.t_bucket_ms, st.t_cold_ms, st.t_h2d_groups_ms,
+            (unsigned long long)st.cold_hist[0], (unsigned long long)st.cold_hist[1],
+            (unsigned long long)st.cold_hist[2], (unsigned long long)st.cold_hist[3],
+            (unsigned long long)st.cold_hist[4], (unsigned long long)st.cold_hist[5]);
     }
     return 0;
 }

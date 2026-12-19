@@ -31,6 +31,9 @@ struct Sm89Toggles {
     bool kcopy = false;          // KCOPY=1 on (Part B3: mapped-memory MoE packets, no H2D memcpy)
     bool cpu_zerocopy = false;   // CPU_ZEROCOPY=1 on (Part B3: mapped CPU latent ring read by nc_add_f32)
     bool l2_scratch = false;     // L2_SCRATCH=1 on (Part B7: decode scratch in persisting-L2 arena head)
+    int pcie_min_exp_toks = 0;   // PCIE_MIN_EXP_TOKS >=0 (Part C: cold experts with <=N tokens go to CPU pool)
+    int cold_bufs = 2;           // COLD_BUFS 2|3|4 (Part C: ping-pong staging buffers)
+    bool cold_first = false;     // COLD_FIRST=1 on (Part C: queue cold batch 0 before hot experts)
     enum PinMode { PIN_BG, PIN_SYNC, PIN_OFF } pin_mode = PIN_BG;
     int splitk = 1;              // SPLITK 2|4 else 1
     int bf16_splitk = 1;         // BF16_SPLITK 2|4 else 1 (Part B4: narrow-N GEMV)
@@ -95,6 +98,11 @@ inline const Sm89Toggles& nc_sm89_toggles()
         v.kcopy = parse_bool("STRATA_SM89_KCOPY", false);
         v.cpu_zerocopy = parse_bool("STRATA_SM89_CPU_ZEROCOPY", false);
         v.l2_scratch = parse_bool("STRATA_SM89_L2_SCRATCH", false);
+        { const long n = parse_long("STRATA_SM89_PCIE_MIN_EXP_TOKS", 0);
+          v.pcie_min_exp_toks = n > 0 ? (int)n : 0; }
+        { const long n = parse_long("STRATA_SM89_COLD_BUFS", 2);
+          v.cold_bufs = (n == 3 || n == 4) ? (int)n : 2; }
+        v.cold_first = parse_bool("STRATA_SM89_COLD_FIRST", false);
         if (const char* pe = env_nonempty("STRATA_SM89_PIN")) {
             if (std::strcmp(pe, "sync") == 0) v.pin_mode = Sm89Toggles::PIN_SYNC;
             else if (std::strcmp(pe, "0") == 0 || std::strcmp(pe, "off") == 0) v.pin_mode = Sm89Toggles::PIN_OFF;
@@ -137,7 +145,7 @@ inline void nc_sm89_toggles_print()
     const Sm89Toggles& t = nc_sm89_toggles();
     std::fprintf(stderr,
         "[nc] sm89 toggles: fast=%d hugepage=%d l2=%d ldcs=%d maxl1=%d pin=%s det=%d "
-        "dense_q8=%d head=%d idx_fp8=%d preq=%d gdpq8=%s tpin=%d kcopy=%d zerocopy=%d l2scr=%d splitk=%d bf16sk=%d grp_tc=%d grp_base=%d fp8gemm=%d "
+        "dense_q8=%d head=%d idx_fp8=%d preq=%d gdpq8=%s tpin=%d kcopy=%d zerocopy=%d l2scr=%d pcie_min=%d coldbufs=%d coldfirst=%d splitk=%d bf16sk=%d grp_tc=%d grp_base=%d fp8gemm=%d "
         "fp8_bn=%d fp8_stages=%d vrallow_mib=%ld\n",
         (int)t.fast, (int)t.hugepage, (int)t.l2, (int)t.ldcs,
         (int)t.maxl1, t.pin_mode == Sm89Toggles::PIN_SYNC ? "sync"
@@ -146,6 +154,7 @@ inline void nc_sm89_toggles_print()
         t.gdp_q8_scope == Sm89Toggles::GDP_Q8_FULL ? "full"
                       : t.gdp_q8_scope == Sm89Toggles::GDP_Q8_WO ? "wo" : "off", (int)t.thread_pin,
         (int)t.kcopy, (int)t.cpu_zerocopy, (int)t.l2_scratch,
+        t.pcie_min_exp_toks, t.cold_bufs, (int)t.cold_first,
         t.splitk, t.bf16_splitk, t.grp_cap_tc, t.grp_cap_base, t.fp8gemm_raw, t.fp8_bn,
         t.fp8_stages, t.vram_allowance_mib);
 }
