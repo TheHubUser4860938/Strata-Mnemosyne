@@ -1477,17 +1477,25 @@ struct NcEngine::Impl {
                 const bool dense_q8 = nc_dense_q8_enabled();
                 // Scope: mode 1 = dense/shared FFN only; mode 2 = every BF16
                 // linear except lm_head (opt-in, see nc_dense_q8_mode).
+                // Phase 7: head-only Q8 measured on RTX 4090 — KL vs FAST=0
+                // 5.2e-04@32k / 5.8e-08@128k / <=4.2e-06 adversarial short,
+                // tg +5-7% @32k, dense -0.71 GiB (+6 slots). Default ON with
+                // the FFN scope; STRATA_SM89_DENSE_Q8_HEAD=0 opts out.
                 static const bool q8_head = []() {
                     const char* e = std::getenv("STRATA_SM89_DENSE_Q8_HEAD");
-                    return e && e[0] == '1';
+                    return !(e && e[0] == '0');
                 }();
                 static const bool mtp_q4 = []() {
                     const char* e = std::getenv("STRATA_SM89_MTP_Q4");
                     return e && e[0] == '1';
                 }();
                 const bool is_mtp_name = weight_name.rfind("mtp", 0) == 0;
+                // Phase 7 fix (spec axis): HEAD scope is lm_head ONLY
+                // ("output.weight"); previously q8_head short-circuited the
+                // scope test and converted every BF16 linear.
+                const bool is_head_name = (weight_name == "output.weight");
                 const bool is_dense_ffn =
-                    q8_head || (mtp_q4 && is_mtp_name) ||
+                    (q8_head && is_head_name) || (mtp_q4 && is_mtp_name) ||
                     (nc_dense_q8_mode() == 2
                          ? (weight_name.find("output") == std::string::npos)
                          : (weight_name.find(".ffn.ffn.w") != std::string::npos ||

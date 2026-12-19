@@ -50726,7 +50726,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 3752,
+     "line": 3760,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -50759,7 +50759,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 2719,
+     "line": 2727,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -53825,7 +53825,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 4417,
+     "line": 4425,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -54259,7 +54259,7 @@
     },
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 3840,
+     "line": 3848,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -83300,13 +83300,13 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 1481,
+     "line": 1485,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
    ],
    "parse": "flag",
-   "default_state": "off",
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
@@ -83516,7 +83516,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 3087,
+     "line": 3095,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83530,11 +83530,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
-   "first_commit": null,
-   "first_date": null,
+   "first_commit": "5ac69c0d2f",
+   "first_date": "2026-12-19",
    "since": null,
-   "last_commit": null,
-   "last_date": null,
+   "last_commit": "5ac69c0d2f",
+   "last_date": "2026-12-19",
    "status": "",
    "owner": "",
    "note": "",
@@ -83549,7 +83549,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 3082,
+     "line": 3090,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83565,11 +83565,11 @@
    "doc_mentions": [
     "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:124"
    ],
-   "first_commit": null,
-   "first_date": null,
+   "first_commit": "5ac69c0d2f",
+   "first_date": "2026-12-19",
    "since": null,
-   "last_commit": null,
-   "last_date": null,
+   "last_commit": "5ac69c0d2f",
+   "last_date": "2026-12-19",
    "status": "",
    "owner": "",
    "note": "",
@@ -83634,11 +83634,11 @@
     "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:51",
     "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:134"
    ],
-   "first_commit": null,
-   "first_date": null,
+   "first_commit": "5ac69c0d2f",
+   "first_date": "2026-12-19",
    "since": null,
-   "last_commit": null,
-   "last_date": null,
+   "last_commit": "5ac69c0d2f",
+   "last_date": "2026-12-19",
    "status": "",
    "owner": "",
    "note": "",
@@ -83669,11 +83669,11 @@
    "doc_mentions": [
     "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:133"
    ],
-   "first_commit": null,
-   "first_date": null,
+   "first_commit": "5ac69c0d2f",
+   "first_date": "2026-12-19",
    "since": null,
-   "last_commit": null,
-   "last_date": null,
+   "last_commit": "5ac69c0d2f",
+   "last_date": "2026-12-19",
    "status": "",
    "owner": "",
    "note": "",
@@ -83793,7 +83793,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 1485,
+     "line": 1489,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83900,13 +83900,13 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 1787,
+     "line": 1795,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 2849,
+     "line": 2857,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83972,7 +83972,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 4620,
+     "line": 4628,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -84007,7 +84007,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 4663,
+     "line": 4671,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
