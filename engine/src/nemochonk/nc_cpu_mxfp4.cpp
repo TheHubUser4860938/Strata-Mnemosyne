@@ -194,6 +194,15 @@ static float mxfp4_dot_f32_scalar(const uint8_t* packed_row, const uint8_t* scal
 float mxfp4_dot_f32_avx2(const uint8_t* packed_row, const uint8_t* scale_row,
                          const float* x, int K) noexcept {
 #if defined(NC_HAVE_AVX2_TU)
+    // Phase 3.7: AVX-512 dot is opt-in only (STRATA_CPU_AVX512=1): measured
+    // 0.50x AVX2 throughput on Zen 5 (Phase 2D sandbox), parity ~1e-6.
+    static const bool force512 = []() {
+        const char* e = std::getenv("STRATA_CPU_AVX512");
+        return e && e[0] == '1';
+    }();
+    if (force512 && nc_cpu_mxfp4q8_avx512_ok()) {
+        return nc_mxfp4_dot_f32_avx512_impl(packed_row, scale_row, x, K);
+    }
     if (nc_cpu_has_avx2()) {
         return nc_mxfp4_dot_f32_avx2_impl(packed_row, scale_row, x, K);
     }

@@ -105,6 +105,7 @@ if(_nc_is_x86)
   # Isolate AVX2+FMA+F16C strictly to runtime-dispatched x86 TUs (never compile baseline TUs or sk_codecs.cpp unconditionally with AVX2)
   list(APPEND _nc_core_srcs
     nc_cpu_mxfp4_avx2.cpp
+    nc_cpu_mxfp4_avx512.cpp
     nc_sk_dispatch.cpp
     ${_engine_root}/src/quant/sk_codecs_base.cpp
     ${_engine_root}/src/quant/x86/sk_codecs_avx2.cpp
@@ -147,6 +148,7 @@ if(_nc_is_x86)
     set_source_files_properties(nc_cpu_mxfp4_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
     set_source_files_properties(${_engine_root}/src/quant/x86/sk_codecs_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
     set_source_files_properties(${_engine_root}/src/quant/x86/sk_codecs_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+    set_source_files_properties(nc_cpu_mxfp4_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
   else()
     set_source_files_properties(nc_cpu_mxfp4_avx2.cpp PROPERTIES COMPILE_OPTIONS "-O3;-mavx2;-mfma;-mf16c")
     set_source_files_properties(${_engine_root}/src/quant/sk_codecs_base.cpp PROPERTIES
@@ -156,6 +158,9 @@ if(_nc_is_x86)
     # AVX-512 SK tier (same flags as the main quant layer): dispatched only behind nc_cpu_has_avx512()
     set_source_files_properties(${_engine_root}/src/quant/x86/sk_codecs_avx512.cpp PROPERTIES
                                 COMPILE_OPTIONS "-O3;-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx2;-mfma;-mf16c;-ffp-contract=off")
+    # Phase 3.7 MXFP4 AVX-512 TU (opt-in dispatch; see nc_cpu_mxfp4.cpp wrapper)
+    set_source_files_properties(nc_cpu_mxfp4_avx512.cpp PROPERTIES
+                                COMPILE_OPTIONS "-O3;-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mfma;-ffp-contract=off")
   endif()
 endif()
 

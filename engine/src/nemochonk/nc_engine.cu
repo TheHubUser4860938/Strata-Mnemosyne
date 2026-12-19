@@ -2440,6 +2440,8 @@ struct NcEngine::Impl {
         }();
         // After warp-vectorized k_gdp_recurrence_warp128x8, register-resident recurrence beats chunked WY
         // on Turing/Ampere/Ada up through 1024-token chunks (+5.0% pp512, +1.0% pp4096 on RTX 3090).
+        // Phase 3.6 sweep on RTX 4090 (chunk 8192): default 2048 >= always-WY(256) > never(999999)
+        // at pp8192 (3081 vs 3071 vs 2943 tok/s) - default kept.
         const int wy_min_t = (env_wy_min_t >= 0) ? env_wy_min_t : (g.sm_version >= 90 ? 512 : 2048);
         const bool use_wy = (T >= wy_min_t && !rec && g.d_gdp_wy != nullptr &&
                              cfg.gdp_qk_head_dim == 128 && cfg.gdp_v_head_dim == 64 &&

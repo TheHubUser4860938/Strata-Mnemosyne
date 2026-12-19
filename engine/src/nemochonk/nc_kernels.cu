@@ -3117,6 +3117,11 @@ __device__ __forceinline__ bool better_pair(float v_a, int i_a, float v_b, int i
     return (v_a > v_b) || (v_a == v_b && i_a < i_b);
 }
 
+// Phase 3.5 audit: this is already a register-resident warp-shuffle router
+// (2 experts/thread, in-register tournament, no smem scoring pass); shared
+// FFN runs overlapped on the same stream during router sync (nc_engine
+// queue_moe_shared), and W1+ReLU^2 (+Q8_1 quant where applicable) is fused
+// into every grouped/batched epilogue. No further fusion needed here.
 __global__ void k_moe_router_topk_par(const float* __restrict__ logits,
                                       const float* __restrict__ biases,
                                       int32_t* __restrict__ topk_ids,
