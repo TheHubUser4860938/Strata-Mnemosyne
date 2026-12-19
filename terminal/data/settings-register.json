@@ -50726,7 +50726,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 3653,
+     "line": 3677,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -50759,7 +50759,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 2638,
+     "line": 2644,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -53825,7 +53825,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 4320,
+     "line": 4370,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -54265,7 +54265,7 @@
     },
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 3741,
+     "line": 3765,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -83225,7 +83225,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 107,
+     "line": 111,
      "backend": "cuda-hip",
      "fn": "env_nonempty"
     }
@@ -83258,7 +83258,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 82,
+     "line": 84,
      "backend": "cuda-hip",
      "fn": "env_nonempty"
     }
@@ -83271,12 +83271,15 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
-   "first_commit": null,
-   "first_date": null,
+   "doc_mentions": [
+    "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:378",
+    "docs/benchmarks/2026-12-19-nemochonk-remaining-build-plan.md:391"
+   ],
+   "first_commit": "ce9f0830ab",
+   "first_date": "2026-12-19",
    "since": null,
-   "last_commit": null,
-   "last_date": null,
+   "last_commit": "ce9f0830ab",
+   "last_date": "2026-12-19",
    "status": "",
    "owner": "",
    "note": "",
@@ -83326,7 +83329,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 91,
+     "line": 95,
      "backend": "cuda-hip",
      "fn": "env_nonempty"
     }

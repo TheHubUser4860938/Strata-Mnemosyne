@@ -28,6 +28,8 @@ struct Sm89Toggles {
     // expert slots, KL 0.0025@50k / 0.0052@128k vs FAST=0, gate 0.008).
     enum GdpQ8Scope { GDP_Q8_OFF, GDP_Q8_WO, GDP_Q8_FULL } gdp_q8_scope = GDP_Q8_FULL;  // GDP_Q8=0|wo|1|full
     bool thread_pin = false;     // THREAD_PIN=1 pin miss-pool workers to physical cores
+    bool kcopy = false;          // KCOPY=1 on (Part B3: mapped-memory MoE packets, no H2D memcpy)
+    bool cpu_zerocopy = false;   // CPU_ZEROCOPY=1 on (Part B3: mapped CPU latent ring read by nc_add_f32)
     enum PinMode { PIN_BG, PIN_SYNC, PIN_OFF } pin_mode = PIN_BG;
     int splitk = 1;              // SPLITK 2|4 else 1
     int grp_cap_tc = 64;         // GRP_CAP_TC >0 else 64
@@ -88,6 +90,8 @@ inline const Sm89Toggles& nc_sm89_toggles()
             else warn("STRATA_SM89_GDP_Q8", ge, "expected 0/wo/1/full, using full");
         }
         v.thread_pin = parse_bool("STRATA_SM89_THREAD_PIN", false);
+        v.kcopy = parse_bool("STRATA_SM89_KCOPY", false);
+        v.cpu_zerocopy = parse_bool("STRATA_SM89_CPU_ZEROCOPY", false);
         if (const char* pe = env_nonempty("STRATA_SM89_PIN")) {
             if (std::strcmp(pe, "sync") == 0) v.pin_mode = Sm89Toggles::PIN_SYNC;
             else if (std::strcmp(pe, "0") == 0 || std::strcmp(pe, "off") == 0) v.pin_mode = Sm89Toggles::PIN_OFF;
@@ -128,7 +132,7 @@ inline void nc_sm89_toggles_print()
     const Sm89Toggles& t = nc_sm89_toggles();
     std::fprintf(stderr,
         "[nc] sm89 toggles: fast=%d hugepage=%d l2=%d ldcs=%d maxl1=%d pin=%s det=%d "
-        "dense_q8=%d head=%d idx_fp8=%d preq=%d gdpq8=%s tpin=%d splitk=%d grp_tc=%d grp_base=%d fp8gemm=%d "
+        "dense_q8=%d head=%d idx_fp8=%d preq=%d gdpq8=%s tpin=%d kcopy=%d zerocopy=%d splitk=%d grp_tc=%d grp_base=%d fp8gemm=%d "
         "fp8_bn=%d fp8_stages=%d vrallow_mib=%ld\n",
         (int)t.fast, (int)t.hugepage, (int)t.l2, (int)t.ldcs,
         (int)t.maxl1, t.pin_mode == Sm89Toggles::PIN_SYNC ? "sync"
@@ -136,6 +140,7 @@ inline void nc_sm89_toggles_print()
         (int)t.deterministic, (int)t.dense_q8, (int)t.dense_head, (int)t.idx_fp8, (int)t.prequant_a,
         t.gdp_q8_scope == Sm89Toggles::GDP_Q8_FULL ? "full"
                       : t.gdp_q8_scope == Sm89Toggles::GDP_Q8_WO ? "wo" : "off", (int)t.thread_pin,
+        (int)t.kcopy, (int)t.cpu_zerocopy,
         t.splitk, t.grp_cap_tc, t.grp_cap_base, t.fp8gemm_raw, t.fp8_bn,
         t.fp8_stages, t.vram_allowance_mib);
 }

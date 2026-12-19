@@ -389,3 +389,16 @@ free_b delta after Phase 2, not assumed from gap.
   FULL with warning; =0/off disables, =wo restricts).
 - Gates: toggles tests incl. 3 new GDP_Q8 cases PASS, nc_unit_test PASS
   (incl. STRATA_SM89_GDP_Q8=full), PTXAS 0 spills, settings rc=0.
+
+## Phase 11 Part B3 (2026-12-19, KCOPY / CPU_ZEROCOPY)
+
+- STRATA_SM89_KCOPY=1: task/group packet rings in mapped portable host
+  memory; grouped/batched kernels read packets in place over PCIe (no
+  H2D memcpyAsync on the compute stream). Seq-cst fence before dispatch;
+  ring slots only rewritten after the per-layer router sync.
+- STRATA_SM89_CPU_ZEROCOPY=1: CPU latent ring mapped; nc_add_f32 reads
+  the device pointer directly (event recorded after the add).
+- Measured tg (bench tg256, warm reps): off 99-104; KCOPY 93-96 (-5%,
+  mapped group reads are latency-bound); ZEROCOPY 101-106 (neutral);
+  both 97-100. Both stay opt-in default OFF.
+- KL both-on vs FAST=0 (chat reference): 1.7e-07 nats PASS.

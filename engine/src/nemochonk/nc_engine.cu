@@ -542,6 +542,11 @@ struct GpuCtx {
     GpuGroupPacket* d_group_pkt = nullptr;
     GpuGroupPacket* h_group_pkt = nullptr;
     int             group_pkt_cur = 0;
+    // Part B3 KCOPY: mapped-memory packet rings (device pointers into host
+    // allocations); kernels read packets over PCIe, no H2D memcpy.
+    GpuTaskPacket*  d_task_pkt_mapped = nullptr;
+    GpuGroupPacket* d_group_pkt_mapped = nullptr;
+    bool            pkts_mapped = false;
     cudaEvent_t     ev_router = nullptr;
 
     // --cuda-graph: one executable graph per (block, T, GDP-history, q8) decode / verify segment; keys whose capture
@@ -555,6 +560,7 @@ struct GpuCtx {
     cudaEvent_t     ev_h2d_groups = nullptr;
     bool            h2d_groups_pending = false;
     float*         h_latent_cpu_ring[CPU_OUT_RING] = {};
+    float*         d_latent_cpu_ring_mapped[CPU_OUT_RING] = {};  // Part B3 CPU_ZEROCOPY device pointers
     cudaEvent_t    cpu_ring_ev[CPU_OUT_RING] = {};
     bool           cpu_ring_busy[CPU_OUT_RING] = {};
     int            cpu_ring_cur = 0;
@@ -2896,10 +2902,10 @@ struct NcEngine::Impl {
             plan.n_gpu_tasks = gcnt;
             plan.n_peer_tasks = pcnt;
             if (gcnt > 0) {
-                if (hp) {
+                if (hp && !g.pkts_mapped) {
                     cudaMemcpyAsync(g.d_task_pkt + pkt_slot, hp, sizeof(GpuTaskPacket),
                                     cudaMemcpyHostToDevice, g.stream);
-                } else {
+                } else if (!hp) {
                     cudaMemcpyAsync(g.d_w1_ptrs, g.h_w1_ptrs, (size_t)gcnt * sizeof(void*), cudaMemcpyHostToDevice, g.stream);
                     cudaMemcpyAsync(g.d_s1_ptrs, g.h_s1_ptrs, (size_t)gcnt * sizeof(void*), cudaMemcpyHostToDevice, g.stream);
                     cudaMemcpyAsync(g.d_w2_ptrs, g.h_w2_ptrs, (size_t)gcnt * sizeof(void*), cudaMemcpyHostToDevice, g.stream);
@@ -3102,10 +3108,10 @@ struct NcEngine::Impl {
             plan.n_peer_tasks = p_tok_off;
             plan.n_peer_groups = p_grp_cnt;
             if (grp_cnt > 0) {
-                if (hgp) {
+                if (hgp && !g.pkts_mapped) {
                     cudaMemcpyAsync(g.d_group_pkt + plan.grp_pkt_slot, hgp, sizeof(GpuGroupPacket),
                                     cudaMemcpyHostToDevice, g.stream);
-                } else {
+                } else if (!hgp) {
                     cudaMemcpyAsync(g.d_groups, g.h_groups, (size_t)grp_cnt * sizeof(GpuExpertGroup), cudaMemcpyHostToDevice, g.stream);
                     cudaMemcpyAsync(g.d_task_tok, g.h_task_tok, (size_t)tok_off * sizeof(int32_t), cudaMemcpyHostToDevice, g.stream);
                     cudaMemcpyAsync(g.d_task_wt, g.h_task_wt, (size_t)tok_off * sizeof(float), cudaMemcpyHostToDevice, g.stream);
@@ -3256,16 +3262,25 @@ struct NcEngine::Impl {
         const int I = cfg.expert_hidden_dim;
 
         if (plan.n_gpu_tasks > 0) {
-            const uint8_t* const* dp_w1 = plan.use_task_pkt ? g.d_task_pkt[plan.pkt_slot].w1_ptrs : g.d_w1_ptrs;
-            const uint8_t* const* dp_s1 = plan.use_task_pkt ? g.d_task_pkt[plan.pkt_slot].s1_ptrs : g.d_s1_ptrs;
-            const uint8_t* const* dp_w2 = plan.use_task_pkt ? g.d_task_pkt[plan.pkt_slot].w2_ptrs : g.d_w2_ptrs;
-            const uint8_t* const* dp_s2 = plan.use_task_pkt ? g.d_task_pkt[plan.pkt_slot].s2_ptrs : g.d_s2_ptrs;
-            const int32_t*        dp_tk = plan.use_task_pkt ? g.d_task_pkt[plan.pkt_slot].tok_idx : g.d_task_tok;
-            const float*          dp_wt = plan.use_task_pkt ? g.d_task_pkt[plan.pkt_slot].weights : g.d_task_wt;
+            // Part B3 KCOPY: mapped packets are read in place over PCIe; the
+            // seq-cst fence orders host packet writes before the kernels below.
+            // (Ring slots are only rewritten after the per-layer router sync,
+            // so in-flight kernels never see a slot being refilled.)
+            if (g.pkts_mapped) __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            const GpuTaskPacket* tpkt = !plan.use_task_pkt ? nullptr
+                : (g.pkts_mapped ? &g.d_task_pkt_mapped[plan.pkt_slot] : &g.d_task_pkt[plan.pkt_slot]);
+            const GpuGroupPacket* gpkt = !plan.use_group_pkt ? nullptr
+                : (g.pkts_mapped ? &g.d_group_pkt_mapped[plan.grp_pkt_slot] : &g.d_group_pkt[plan.grp_pkt_slot]);
+            const uint8_t* const* dp_w1 = tpkt ? tpkt->w1_ptrs : g.d_w1_ptrs;
+            const uint8_t* const* dp_s1 = tpkt ? tpkt->s1_ptrs : g.d_s1_ptrs;
+            const uint8_t* const* dp_w2 = tpkt ? tpkt->w2_ptrs : g.d_w2_ptrs;
+            const uint8_t* const* dp_s2 = tpkt ? tpkt->s2_ptrs : g.d_s2_ptrs;
+            const int32_t*        dp_tk = tpkt ? tpkt->tok_idx : g.d_task_tok;
+            const float*          dp_wt = tpkt ? tpkt->weights : g.d_task_wt;
 
-            const GpuExpertGroup* dg_grps = plan.use_group_pkt ? g.d_group_pkt[plan.grp_pkt_slot].groups  : g.d_groups;
-            const int32_t*        dg_toks = plan.use_group_pkt ? g.d_group_pkt[plan.grp_pkt_slot].tok_idx : g.d_task_tok;
-            const float*          dg_wts  = plan.use_group_pkt ? g.d_group_pkt[plan.grp_pkt_slot].weights : g.d_task_wt;
+            const GpuExpertGroup* dg_grps = gpkt ? gpkt->groups  : g.d_groups;
+            const int32_t*        dg_toks = gpkt ? gpkt->tok_idx : g.d_task_tok;
+            const float*          dg_wts  = gpkt ? gpkt->weights : g.d_task_wt;
 
             if (m.is_kquant) {
                 if (!plan.use_grouped_gpu) {
@@ -3400,11 +3415,20 @@ struct NcEngine::Impl {
                 cpu_pool->run_groups(plan.cpu_groups.data(), (int)plan.cpu_groups.size(),
                                      h_lat_sync, h_cpu, T, L, I, cfg.clamp_scale);
             }
-            cudaMemcpyAsync(g.d_latent_cpu_in, h_cpu, (size_t)T * L * sizeof(float),
-                            cudaMemcpyHostToDevice, g.stream);
-            cudaEventRecord(g.cpu_ring_ev[plan.cpu_slot], g.stream);
+            if (g.d_latent_cpu_ring_mapped[plan.cpu_slot] != nullptr) {
+                // Part B3 CPU_ZEROCOPY: add kernel reads the mapped ring slot
+                // directly over PCIe; event AFTER the add orders slot reuse.
+                __atomic_thread_fence(__ATOMIC_SEQ_CST);
+                nc_add_f32(g.d_latent_accum, g.d_latent_cpu_ring_mapped[plan.cpu_slot],
+                           (int64_t)T * L, g.stream);
+                cudaEventRecord(g.cpu_ring_ev[plan.cpu_slot], g.stream);
+            } else {
+                cudaMemcpyAsync(g.d_latent_cpu_in, h_cpu, (size_t)T * L * sizeof(float),
+                                cudaMemcpyHostToDevice, g.stream);
+                cudaEventRecord(g.cpu_ring_ev[plan.cpu_slot], g.stream);
+                nc_add_f32(g.d_latent_accum, g.d_latent_cpu_in, (int64_t)T * L, g.stream);
+            }
             g.cpu_ring_busy[plan.cpu_slot] = true;
-            nc_add_f32(g.d_latent_accum, g.d_latent_cpu_in, (int64_t)T * L, g.stream);
         }
 
         uint8_t* lat_q8 = (T <= 6 && nc_qtype_is_kquant(m.up_proj.qtype)) ? g.d_act_q8 : nullptr;
@@ -4047,14 +4071,40 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                               + (size_t)GpuCtx::SINGLE_D2H_MAX_T * (size_t)L * sizeof(float);
         if (!(g.d_router_d2h = g.dev_alloc<uint8_t>(sd2h_cap, err))) return false;
         NC_CUDA_CHECK(cudaMallocHost(&g.h_router_d2h, sd2h_cap));
-        if (!(g.d_task_pkt = g.dev_alloc<GpuTaskPacket>(GpuCtx::TASK_PKT_RING, err))) return false;
-        NC_CUDA_CHECK(cudaMallocHost(&g.h_task_pkt, (size_t)GpuCtx::TASK_PKT_RING * sizeof(GpuTaskPacket)));
-        if (!(g.d_group_pkt = g.dev_alloc<GpuGroupPacket>(GpuCtx::GROUP_PKT_RING, err))) return false;
-        NC_CUDA_CHECK(cudaMallocHost(&g.h_group_pkt, (size_t)GpuCtx::GROUP_PKT_RING * sizeof(GpuGroupPacket)));
+        if (nc_sm89_toggles().kcopy) {
+            // Part B3 KCOPY: mapped rings; host fills packets in place.
+            if (cudaHostAlloc(&g.h_task_pkt, (size_t)GpuCtx::TASK_PKT_RING * sizeof(GpuTaskPacket),
+                              cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
+                cudaHostGetDevicePointer(&g.d_task_pkt_mapped, g.h_task_pkt, 0) != cudaSuccess ||
+                cudaHostAlloc(&g.h_group_pkt, (size_t)GpuCtx::GROUP_PKT_RING * sizeof(GpuGroupPacket),
+                              cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
+                cudaHostGetDevicePointer(&g.d_group_pkt_mapped, g.h_group_pkt, 0) != cudaSuccess) {
+                (void)cudaGetLastError();
+                err = "KCOPY mapped packet allocation failed";
+                return false;
+            }
+            g.pkts_mapped = true;
+        } else {
+            if (!(g.d_task_pkt = g.dev_alloc<GpuTaskPacket>(GpuCtx::TASK_PKT_RING, err))) return false;
+            NC_CUDA_CHECK(cudaMallocHost(&g.h_task_pkt, (size_t)GpuCtx::TASK_PKT_RING * sizeof(GpuTaskPacket)));
+            if (!(g.d_group_pkt = g.dev_alloc<GpuGroupPacket>(GpuCtx::GROUP_PKT_RING, err))) return false;
+            NC_CUDA_CHECK(cudaMallocHost(&g.h_group_pkt, (size_t)GpuCtx::GROUP_PKT_RING * sizeof(GpuGroupPacket)));
+        }
         NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.ev_router, cudaEventDisableTiming));
         NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.ev_h2d_groups, cudaEventDisableTiming));
         for (int ri = 0; ri < GpuCtx::CPU_OUT_RING; ++ri) {
-            NC_CUDA_CHECK(cudaMallocHost(&g.h_latent_cpu_ring[ri], (size_t)Tmax * L * sizeof(float)));
+            if (nc_sm89_toggles().cpu_zerocopy) {
+                // Part B3: mapped ring; nc_add_f32 reads device pointer directly.
+                if (cudaHostAlloc(&g.h_latent_cpu_ring[ri], (size_t)Tmax * L * sizeof(float),
+                                  cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
+                    cudaHostGetDevicePointer(&g.d_latent_cpu_ring_mapped[ri], g.h_latent_cpu_ring[ri], 0) != cudaSuccess) {
+                    (void)cudaGetLastError();
+                    err = "CPU_ZEROCOPY mapped latent ring allocation failed";
+                    return false;
+                }
+            } else {
+                NC_CUDA_CHECK(cudaMallocHost(&g.h_latent_cpu_ring[ri], (size_t)Tmax * L * sizeof(float)));
+            }
             NC_CUDA_CHECK(cudaEventCreateWithFlags(&g.cpu_ring_ev[ri], cudaEventDisableTiming));
             g.cpu_ring_busy[ri] = false;
         }
