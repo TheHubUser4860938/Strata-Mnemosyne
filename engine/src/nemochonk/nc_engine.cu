@@ -4244,8 +4244,8 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!(gl.d_argmax_id    = gl.dev_alloc<int32_t>(64, err))) return false;
         if (!(gl.d_argmax_val   = gl.dev_alloc<float>(64, err))) return false;
         if (!(gl.d_cand_cnt     = gl.dev_alloc<int32_t>(1, err))) return false;
-        if (!(gl.d_cand_val     = gl.dev_alloc<float>(1024, err))) return false;
-        if (!(gl.d_cand_id      = gl.dev_alloc<int32_t>(1024 + 64, err))) return false;
+        if (!(gl.d_cand_val     = gl.dev_alloc<float>(4096, err))) return false;
+        if (!(gl.d_cand_id      = gl.dev_alloc<int32_t>(4096 + 64, err))) return false;
 
         const bool embedded_mtp = cfg_.gguf_mtp_block >= 0 && opts.mtp_dir.empty();
         const bool use_gguf_mtp = impl_->has_mtp_gguf || embedded_mtp;
@@ -4563,11 +4563,69 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             avail_b = (avail_b > gran) ? (avail_b - gran) : 0;
         }
         int slots_per_layer = 0;
+        std::vector<int> slots_vec; // Phase 4 Q1-D weighted per-layer slots (empty = uniform)
         if (!gpu_moes.empty()) {
             size_t sum_eb = 0;
             for (auto& pr : gpu_moes) sum_eb += pr.first->eb.total();
             if (sum_eb > 0) slots_per_layer = (int)(avail_b / sum_eb);
             slots_per_layer = std::min(slots_per_layer, cfg_.num_experts);
+        }
+        {
+            // Q1-D: weighted slots from eprof hits. Floors: main layers 50% of
+            // uniform, MTP (mi<0) the uniform share; remaining bytes greedily
+            // by marginal hit gain (next-hottest expert hits / eb). Opt-in
+            // STRATA_SM89_WEIGHTED_SLOTS=1; validation = bench hit% + tg.
+            static const bool weighted = []() {
+                const char* e = std::getenv("STRATA_SM89_WEIGHTED_SLOTS");
+                return e && e[0] == '1';
+            }();
+            if (weighted && !opts.elastic && slots_per_layer > 0 && placement_.eprof_loaded &&
+                !impl_->eprof_counts.empty()) {
+                slots_vec.assign(gpu_moes.size(), slots_per_layer);
+                size_t used_b = 0;
+                std::vector<std::vector<uint64_t>> sorted_hits(gpu_moes.size());
+                bool any_hits = false;
+                for (size_t i = 0; i < gpu_moes.size(); ++i) {
+                    const int mi = gpu_moes[i].second;
+                    const size_t eb = gpu_moes[i].first->eb.total();
+                    if (mi < 0) {
+                        used_b += (size_t)slots_per_layer * eb;
+                        continue;
+                    }
+                    slots_vec[i] = slots_per_layer / 2;
+                    used_b += (size_t)slots_vec[i] * eb;
+                    const uint64_t* row = impl_->eprof_counts.data() + (size_t)mi * cfg_.num_experts;
+                    sorted_hits[i].assign(row, row + cfg_.num_experts);
+                    std::sort(sorted_hits[i].begin(), sorted_hits[i].end(), std::greater<uint64_t>());
+                    if (!sorted_hits[i].empty() && sorted_hits[i][0] > 0) any_hits = true;
+                }
+                if (any_hits && avail_b > used_b) {
+                    size_t rem_b = avail_b - used_b;
+                    for (;;) {
+                        int best = -1;
+                        uint64_t best_gain = 0;
+                        for (size_t i = 0; i < gpu_moes.size(); ++i) {
+                            if (gpu_moes[i].second < 0) continue;
+                            const int s = slots_vec[i];
+                            if (s >= cfg_.num_experts) continue;
+                            if (rem_b < gpu_moes[i].first->eb.total()) continue;
+                            const uint64_t gn = (s < (int)sorted_hits[i].size())
+                                                    ? sorted_hits[i][(size_t)s] : 0;
+                            if (gn > best_gain) { best_gain = gn; best = (int)i; }
+                        }
+                        if (best < 0) break;
+                        slots_vec[(size_t)best] += 1;
+                        rem_b -= gpu_moes[(size_t)best].first->eb.total();
+                    }
+                    int mn = slots_per_layer, mx = slots_per_layer;
+                    for (int s : slots_vec) { mn = std::min(mn, s); mx = std::max(mx, s); }
+                    std::fprintf(stderr,
+                                 "[nc] weighted expert slots (eprof): min=%d max=%d uniform=%d\n",
+                                 mn, mx, slots_per_layer);
+                } else {
+                    slots_vec.clear();
+                }
+            }
         }
         if (opts.elastic && !gpu_moes.empty() && slots_per_layer > 0) {
             size_t total_exp_bytes = 0;
@@ -4590,17 +4648,19 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             }
         }
         placement_.vram_slots_per_moe[(size_t)gi] = slots_per_layer;
-        for (auto& pr : gpu_moes) {
+        for (size_t moe_i = 0; moe_i < gpu_moes.size(); ++moe_i) {
+            auto& pr = gpu_moes[moe_i];
             MoeLayerWeights* mp = pr.first;
             const int mi = pr.second;
+            const int slots_i = slots_vec.empty() ? slots_per_layer : slots_vec[moe_i];
             const uint64_t* hot_ptr = (placement_.eprof_loaded && mi >= 0 && mi < cfg_.num_moe_layers)
                 ? (impl_->eprof_counts.data() + (size_t)mi * cfg_.num_experts) : nullptr;
             const bool use_gguf_exp = (mp->gguf_src != nullptr);
             PeerCtx* peer_arg = (gi == 0 && impl_->peer.active()) ? &impl_->peer : nullptr;
             int peer_sl_arg   = (gi == 0 && impl_->peer.active()) ? peer_slots_per_layer : 0;
             bool ok = use_gguf_exp
-                ? impl_->gguf_load_moe_experts_placed(g, *mp, cfg_, slots_per_layer, opts.promote_thresh, err, peer_arg, peer_sl_arg, hot_ptr)
-                : impl_->load_moe_experts_placed(g, *mp, cfg_, slots_per_layer, opts.promote_thresh, err, peer_arg, peer_sl_arg, hot_ptr);
+                ? impl_->gguf_load_moe_experts_placed(g, *mp, cfg_, slots_i, opts.promote_thresh, err, peer_arg, peer_sl_arg, hot_ptr)
+                : impl_->load_moe_experts_placed(g, *mp, cfg_, slots_i, opts.promote_thresh, err, peer_arg, peer_sl_arg, hot_ptr);
             if (!ok) return false;
             if (opts.promote_thresh > 0 && !mp->pinned_mxfp4_no_host) {
                 NC_CUDA_CHECK(cudaEventCreateWithFlags(&mp->promo_ev, cudaEventDisableTiming));
@@ -5277,7 +5337,7 @@ bool NcEngine::forward_and_sample(const int* token_ids, int T,
         return true;
     }
 
-    constexpr int MAX_CAND = 1024;
+    constexpr int MAX_CAND = 4096; // Phase 4 (research (e)): fewer 1MiB fallbacks
     nc_filter_logits_f32(gl.d_logits, V, temp, min_p, gl.d_argmax_val,
                          gl.d_cand_cnt, gl.d_cand_val, gl.d_cand_id, MAX_CAND, gl.stream);
     int32_t cnt = 0;
