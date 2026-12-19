@@ -610,8 +610,23 @@ void nc_add_bf16(const __nv_bfloat16* a, const __nv_bfloat16* b, __nv_bfloat16* 
 }
 
 __global__ void k_add_f32(float* dst, const float* src, int64_t n) {
-    int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) dst[i] += src[i];
+    // Vectorized grid-stride (adapted from upstream 373f6be5d; the peer
+    // wait-guard grid cap does not apply to our unguarded launcher).
+    const int64_t tid = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const int64_t stride = (int64_t)gridDim.x * blockDim.x;
+    if ((((uintptr_t)dst | (uintptr_t)src) & 15u) == 0u && (n & 3) == 0) {
+        float4* d4 = reinterpret_cast<float4*>(dst);
+        const float4* s4 = reinterpret_cast<const float4*>(src);
+        const int64_t n4 = n >> 2;
+        for (int64_t i = tid; i < n4; i += stride) {
+            float4 a = d4[i];
+            const float4 b = s4[i];
+            a.x += b.x; a.y += b.y; a.z += b.z; a.w += b.w;
+            d4[i] = a;
+        }
+    } else {
+        for (int64_t i = tid; i < n; i += stride) dst[i] += src[i];
+    }
 }
 
 // Part B3/G fix: zerocopy mapped-ring reads must not hit stale L2 lines from
@@ -628,7 +643,13 @@ __global__ void k_add_f32_zc(float* dst, const float* src, int64_t n) {
 }
 
 void nc_add_f32(float* dst, const float* src, int64_t n, cudaStream_t stream) {
-    k_add_f32<<<(int)((n + 255) / 256), 256, 0, stream>>>(dst, src, n);
+    if (n <= 0) return;
+    const bool vec4 = ((((uintptr_t)dst | (uintptr_t)src) & 15u) == 0u && (n & 3) == 0);
+    const int64_t work = vec4 ? (n >> 2) : n;
+    int blocks = (int)((work + 255) / 256);
+    if (blocks < 1) blocks = 1;
+    if (blocks > 65535) blocks = 65535;
+    k_add_f32<<<blocks, 256, 0, stream>>>(dst, src, n);
 }
 
 void nc_add_f32_zc(float* dst, const float* src, int64_t n, cudaStream_t stream) {
