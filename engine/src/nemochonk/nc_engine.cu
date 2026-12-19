@@ -2622,7 +2622,7 @@ struct NcEngine::Impl {
         }
 
         const int mqa_max_kv = sparse_ptr ? cfg.dsa_topk : (pos_start + T);
-        const bool mqa_uses_merge = (cfg.head_dim != 256 || (cfg.n_heads & 15) != 0) || (T == 1 && mqa_max_kv >= 512);
+        const bool mqa_uses_merge = (cfg.head_dim != 256 || (cfg.n_heads & 15) != 0) || (T == 1 && mqa_max_kv >= 32);
         uint8_t* wo_q8 = (T == 1 && mqa_uses_merge && nc_qtype_is_kquant(d.wo.qtype)) ? g.d_act_q8 : nullptr;
         nc_mqa_attention(p_q, c.k_cache, c.v_cache, sparse_ptr, cfg.dsa_topk,
                          g.d_dsa_o, g.d_attn_split_o, g.d_attn_split_ml,
@@ -2705,11 +2705,11 @@ struct NcEngine::Impl {
             const char* e = std::getenv("STRATA_NC_GDP_WY_MIN_T");
             return (e && *e) ? std::atoi(e) : -1;
         }();
-        // After warp-vectorized k_gdp_recurrence_warp128x8, register-resident recurrence beats chunked WY
-        // on Turing/Ampere/Ada up through 1024-token chunks (+5.0% pp512, +1.0% pp4096 on RTX 3090).
-        // Phase 3.6 sweep on RTX 4090 (chunk 8192): default 2048 >= always-WY(256) > never(999999)
-        // at pp8192 (3081 vs 3071 vs 2943 tok/s) - default kept.
-        const int wy_min_t = (env_wy_min_t >= 0) ? env_wy_min_t : (g.sm_version >= 90 ? 512 : 2048);
+        // With precomputed-scalar 4-row/warp k_gdp_recurrence_warp128x4r_prepped (upstream Round-5
+        // 4f8083564), register-resident recurrence beats FP32 WY on Turing/Ampere/Ada through
+        // 4096-token chunks (+23% pp2K/4K/16K on 2x RTX 3090). The previous warp128x8 Phase 3.6
+        // sweep on RTX 4090 kept 2048; re-measure with the prepped kernel before defaulting WY.
+        const int wy_min_t = (env_wy_min_t >= 0) ? env_wy_min_t : (g.sm_version >= 90 ? 512 : 8192);
         const bool use_wy = (T >= wy_min_t && !rec && g.d_gdp_wy != nullptr &&
                              cfg.gdp_qk_head_dim == 128 && cfg.gdp_v_head_dim == 64 &&
                              cfg.gdp_num_householder == 3);
@@ -2724,7 +2724,8 @@ struct NcEngine::Impl {
                               w.A_log, w.dt_bias, st.ssm, g.d_gdp_o,
                               T, cfg.gdp_n_v_heads, cfg.gdp_qk_head_dim, cfg.gdp_v_head_dim,
                               cfg.gdp_num_householder, cfg.gdp_decay_lower_bound, g.stream,
-                              rec ? st.ssm_hist : nullptr, cfg.is_gguf, cfg.gdp_hh_outer);
+                              rec ? st.ssm_hist : nullptr, cfg.is_gguf, cfg.gdp_hh_outer,
+                              g.d_gdp_wy, g.gdp_wy_bytes);
         }
 
         uint8_t* onorm_q8 = (T <= 6 && nc_qtype_is_kquant(w.wo.qtype)) ? g.d_act_q8 : nullptr;
