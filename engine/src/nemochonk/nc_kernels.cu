@@ -3522,7 +3522,10 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_act_batched(
     const int sub_wid  = threadIdx.x >> 3;  // 0..15 (16 rows per 128-thread block)
     const int sub_lane = threadIdx.x & 7;   // 0..7 (8 lanes/row = 128B coalesced line)
     const int row      = blockIdx.x * 16 + sub_wid;
-    if (row >= inter_dim) return;
+    // No early return: a warp spans 4 rows, so returned lanes would leave the
+    // full-mask shuffles below executing with exited threads (UB; upstream
+    // 1f3cedc10). Invalid rows keep acc=0 and still converge at the shuffles.
+    const bool valid = row < inter_dim;
 
     const int tok = tok_idx[task_i];
     const int n_blocks = latent_dim >> 5;
@@ -3531,15 +3534,17 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_act_batched(
     const uint4* xp = reinterpret_cast<const uint4*>(latent_in + (int64_t)tok * latent_dim);
 
     float acc = 0.0f;
-    for (int blk = sub_lane; blk < n_blocks; blk += 8) {
-        uint4 wv = nc_ld_cs_u4(wp + blk);
-        float sc_half = 0.5f * d_e8m0_to_f32(__ldg(sp + blk));
-        acc += dot32_mxfp4_bf16(wv, sc_half, xp + (blk << 2));
+    if (valid) {
+        for (int blk = sub_lane; blk < n_blocks; blk += 8) {
+            uint4 wv = nc_ld_cs_u4(wp + blk);
+            float sc_half = 0.5f * d_e8m0_to_f32(__ldg(sp + blk));
+            acc += dot32_mxfp4_bf16(wv, sc_half, xp + (blk << 2));
+        }
     }
     acc += __shfl_xor_sync(0xFFFFFFFFu, acc, 4);
     acc += __shfl_xor_sync(0xFFFFFFFFu, acc, 2);
     acc += __shfl_xor_sync(0xFFFFFFFFu, acc, 1);
-    if (sub_lane == 0) {
+    if (valid && sub_lane == 0) {
         inter_out[(int64_t)task_i * inter_dim + row] =
             nc_f32_to_bf16_dev(d_clamped_relu2(acc, clamp_scale, inv_clamp));
     }
@@ -3669,7 +3674,9 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_act_grouped(
     __shared__ int32_t s_toks[CNT_MAX];
     if (threadIdx.x < cnt) s_toks[threadIdx.x] = group_tok_ids[grp.tok_offset + threadIdx.x];
     __syncthreads();
-    if (row >= inter_dim) return;
+    // No early return: a warp spans 4 rows; invalid rows must still converge
+    // at the full-mask shuffles below (upstream 1f3cedc10). acc stays 0.
+    const bool valid = row < inter_dim;
 
     const int n_blocks = latent_dim >> 5;
     const uint4* wp = reinterpret_cast<const uint4*>(grp.w1_packed + (int64_t)row * (latent_dim >> 1));
@@ -3678,6 +3685,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_act_grouped(
     float acc[CNT_MAX];
     #pragma unroll
     for (int m = 0; m < CNT_MAX; ++m) acc[m] = 0.0f;
+    if (valid) {
     for (int blk = sub_lane; blk < n_blocks; blk += 8) {
         uint4 wv = STREAM ? nc_ld_cs_u4(wp + blk) : __ldg(wp + blk); // Phase 3.2
         float sc_half = 0.5f * d_e8m0_to_f32(__ldg(sp + blk));
@@ -3731,6 +3739,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_act_grouped(
             }
         }
     }
+    }
     #pragma unroll
     for (int m = 0; m < CNT_MAX; ++m) {
         if (m >= cnt) break;
@@ -3738,7 +3747,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_act_grouped(
         s += __shfl_xor_sync(0xFFFFFFFFu, s, 4);
         s += __shfl_xor_sync(0xFFFFFFFFu, s, 2);
         s += __shfl_xor_sync(0xFFFFFFFFu, s, 1);
-        if (sub_lane == 0) {
+        if (valid && sub_lane == 0) {
             inter_out[(int64_t)(grp.tok_offset + m) * inter_dim + row] =
                 nc_f32_to_bf16_dev(d_clamped_relu2(s, clamp_scale, inv_clamp));
         }
