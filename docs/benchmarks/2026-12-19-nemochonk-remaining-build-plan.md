@@ -506,3 +506,40 @@ free_b delta after Phase 2, not assumed from gap.
   failures pre-existing (HY4 env missing, bench-results data absent
   from checkout, Qwen catalog/snapshot drift vs memory-core). One
   failure was ours (settings-register statuses) - fixed.
+
+## Phase 10c (2026-12-19, ncu multi-metric hang root-caused; Stream-K verdict)
+
+- Hang root cause (diagnosed, not guessed): default kernel-replay mode
+  backs up the whole device memory image (~15-20 GiB here) around every
+  replayed kernel ("Backing up device memory in system memory...
+  Allocation failed" in the nsight log -> LaunchFailed, or grinding at
+  0% while the backup copies). Single-metric duration "worked" because
+  it needs no replay. This, not the engine's stream/event graph, was the
+  Phase 10 blocker.
+- Working recipe: `sudo -n ncu --replay-mode application
+  --app-replay-match name --app-replay-mode relaxed --kernel-name
+  regex:<kernel> --launch-skip N --launch-count 1 --section <...>`
+  (sudo NOPASSWD rule covers /usr/bin/ncu; application replay avoids
+  per-kernel memory save/restore; name+relaxed matching tolerates
+  LRU-promotion launch-shape drift between passes). Loop script kept at
+  /tmp/opencode/ncu-loop.sh (session-local).
+- Clocks: without the app profile, replay passes showed SM 744 MHz /
+  DRAM 404 MHz (idle between passes). Fix is the user's "LLM full boost"
+  application profile (key 0x166c5e = CudaNoStablePerfLimit) installed
+  system-wide at /etc/nvidia/nvidia-application-profiles-rc.d/llm-full-boost
+  so root-run profilers read it; per-user ~/.nv file alone does not apply
+  to sudo processes. LACT owns the clock profile on this machine - do not
+  lock clocks via nvidia-smi (tried once, reverted with -rgc; LACT may
+  need its profile re-selected after that). With the fragment, SOL passes
+  run at SM 2.60 GHz / DRAM 11.99 GHz (still short of the 2925 MHz LACT
+  target during replay burst/idle cycling; ratios remain usable).
+- k_mxfp4_w2_fp8_grouped<3,128> at pp8192 (boosted clocks, ~900 blocks):
+  DRAM 28-30%, SM compute 22%, SM active cycles 94%+ of elapsed,
+  No-Eligible-Warp 75.9% of cycles, issue 0.24 warp/cycle/scheduler,
+  CPI 16.65, achieved occupancy 31.9% vs theoretical 33.3% with block
+  limits Registers=4 and SharedMem=4 per SM. Verdict: latency-bound via
+  the occupancy ceiling, not wave-quantization-bound -> Stream-K /
+  persistent grouped MoE (R8) is NO-GO; it does not raise occupancy.
+  The lever with headroom is occupancy itself (regs/smem per block in
+  the grouped kernels, or more ILP per warp) - separate item, needs its
+  own design + KL gate before building.
