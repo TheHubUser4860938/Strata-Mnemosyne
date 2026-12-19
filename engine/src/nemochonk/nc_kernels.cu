@@ -3220,6 +3220,19 @@ void nc_moe_router_topk(const float* router_logits, const float* router_biases,
                         int32_t* topk_ids, float* topk_weights,
                         int T, int E, int K, float routed_scale,
                         bool bias_in_score_space, cudaStream_t stream) {
+#if !defined(STRATA_USE_HIP)
+    {   // Phase 3.4+: max L1 carveout for the 0-SMEM router kernel.
+        static const bool maxl1_done = []() {
+            const char* e = std::getenv("STRATA_SM89_MAXL1");
+            if (!(e && e[0] == '0')) {
+                (void)cudaFuncSetAttribute((const void*)k_moe_router_topk_par,
+                    cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxL1);
+            }
+            return true;
+        }();
+        (void)maxl1_done;
+    }
+#endif
     k_moe_router_topk_par<<<T, 256, 0, stream>>>(
         router_logits, router_biases, topk_ids, topk_weights,
         E, K, routed_scale, bias_in_score_space);
@@ -3329,7 +3342,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_accum_batched(
     const int32_t* __restrict__ tok_idx,
     const float* __restrict__ weights,
     float* __restrict__ latent_accum,
-    int latent_dim, int inter_dim, int splits = 1) {
+    int latent_dim, int inter_dim, int splits = 1, float* __restrict__ partials = nullptr) {
 
     const int task_i = blockIdx.y;
     const int wid    = threadIdx.x >> 5;
@@ -3356,7 +3369,27 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_accum_batched(
     acc = warp_reduce_sum(acc);
     if (lane == 0) {
         int tok = tok_idx[task_i];
-        atomicAdd(&latent_accum[(int64_t)tok * latent_dim + row], acc * weights[task_i]);
+        if (partials) {
+            // Phase 3.4+: deterministic mode - fixed-order reduce afterwards.
+            partials[(int64_t)task_i * latent_dim + row] = acc * weights[task_i];
+        } else {
+            atomicAdd(&latent_accum[(int64_t)tok * latent_dim + row], acc * weights[task_i]);
+        }
+    }
+}
+
+// Deterministic fixed-order sum of per-task partials into latent_accum.
+__global__ void k_moe_reduce_partials(const float* __restrict__ partials,
+                                      const int32_t* __restrict__ tok_idx,
+                                      float* __restrict__ out,
+                                      int n_tasks, int L)
+{
+    const int tok = blockIdx.x;
+    for (int c = threadIdx.x; c < L; c += blockDim.x) {
+        float s = 0.f;
+        for (int t = 0; t < n_tasks; ++t)
+            if (tok_idx[t] == tok) s += partials[(int64_t)t * L + c];
+        out[(int64_t)tok * L + c] = s;
     }
 }
 
@@ -3367,8 +3400,23 @@ void nc_mxfp4_experts_gpu_batched(
     const int32_t* d_tok_idx, const float* d_weights,
     __nv_bfloat16* inter_scratch, float* latent_accum,
     int n_tasks, int latent_dim, int inter_dim, float clamp_scale,
-    cudaStream_t stream) {
+    cudaStream_t stream, float* partials, int T_rows) {
     if (n_tasks <= 0) return;
+#if !defined(STRATA_USE_HIP)
+    {   // Phase 3.4+: max L1 carveout for the 0-SMEM decode kernels.
+        static const bool maxl1_done = []() {
+            const char* e = std::getenv("STRATA_SM89_MAXL1");
+            if (!(e && e[0] == '0')) {
+                (void)cudaFuncSetAttribute((const void*)k_mxfp4_w1_act_batched,
+                    cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxL1);
+                (void)cudaFuncSetAttribute((const void*)k_mxfp4_w2_accum_batched,
+                    cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxL1);
+            }
+            return true;
+        }();
+        (void)maxl1_done;
+    }
+#endif
     dim3 g1((inter_dim + 15) / 16, n_tasks);
     k_mxfp4_w1_act_batched<<<g1, 128, 0, stream>>>(
         latent_in, d_w1_ptrs, d_s1_ptrs, d_tok_idx, inter_scratch,
@@ -3383,7 +3431,11 @@ void nc_mxfp4_experts_gpu_batched(
     dim3 g2((latent_dim + 3) / 4, n_tasks, (unsigned)splits);
     k_mxfp4_w2_accum_batched<<<g2, 128, 0, stream>>>(
         inter_scratch, d_w2_ptrs, d_s2_ptrs, d_tok_idx, d_weights, latent_accum,
-        latent_dim, inter_dim, splits);
+        latent_dim, inter_dim, splits, partials);
+    if (partials && T_rows > 0) {
+        k_moe_reduce_partials<<<T_rows, 256, 0, stream>>>(
+            partials, d_tok_idx, latent_accum, n_tasks, latent_dim);
+    }
 }
 
 // Grouped Prefill W1: decodes each 8-weight word ONCE into 8 regs, multiplies across cnt<=8 tokens (low regs, 0 spills, 0B smem!)

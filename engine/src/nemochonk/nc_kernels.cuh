@@ -277,7 +277,7 @@ void nc_mxfp4_experts_gpu_batched(
     __nv_bfloat16* inter_scratch,
     float* latent_accum,
     int n_tasks, int latent_dim, int inter_dim, float clamp_scale,
-    cudaStream_t stream);
+    cudaStream_t stream, float* partials = nullptr, int T_rows = 0);
 
 struct GpuExpertGroup {
     const uint8_t* w1_packed;

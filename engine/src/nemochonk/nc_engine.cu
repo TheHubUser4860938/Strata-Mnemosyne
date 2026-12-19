@@ -149,6 +149,16 @@ inline bool nc_sm89_l2_enabled()
 // Phase 3.7+: dense/shared FFN BF16->Q8_0 load-time conversion (see upload_linear).
 // Default ON under STRATA_SM89_FAST (measured: KL 2.5e-06 short / 0.0030 @8K
 // paired, tg +3..9%, pp neutral); STRATA_SM89_DENSE_Q8=0 disables.
+inline bool nc_moe_deterministic_enabled()
+{
+    // Opt-in only for now: batched-W2 determinism alone does not make greedy
+    // runs bit-identical (grouped-prefill atomics + placement timing remain).
+    static const bool v = []() {
+        const char* e = std::getenv("STRATA_SM89_DETERMINISTIC");
+        return e && e[0] == '1';
+    }();
+    return v;
+}
 inline bool nc_dense_q8_enabled()
 {
     static const bool v = []() {
@@ -448,6 +458,7 @@ struct GpuCtx {
     // Phase 3.3b: shared-expert grouped-FP8 scratch (1 group + identity ids).
     GpuExpertGroup* d_shared_grp = nullptr;
     int32_t* d_identity_ids = nullptr;
+    float* d_moe_partials = nullptr; // Phase 3.4+ deterministic W2 partials [128][L]
 
     __nv_bfloat16* d_gdp_fused = nullptr;
     __nv_bfloat16* d_gdp_q = nullptr;
@@ -3213,7 +3224,8 @@ struct NcEngine::Impl {
                 nc_mxfp4_experts_gpu_batched(
                     g.d_latent_in, dp_w1, dp_s1, dp_w2, dp_s2,
                     dp_tk, dp_wt, g.d_moe_inter, g.d_latent_accum,
-                    plan.n_gpu_tasks, L, I, cfg.clamp_scale, g.stream);
+                    plan.n_gpu_tasks, L, I, cfg.clamp_scale, g.stream,
+                    nc_moe_deterministic_enabled() ? g.d_moe_partials : nullptr, T);
             } else {
                 nc_mxfp4_experts_gpu_grouped(
                     g.d_latent_in, dg_grps, plan.n_gpu_groups,
@@ -3929,6 +3941,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!(g.d_task_wt  = g.dev_alloc<float>((size_t)Tmax * K, err))) return false;
         if (!(g.d_groups   = g.dev_alloc<GpuExpertGroup>((size_t)Tmax * K, err))) return false;
         if (!(g.d_shared_grp = g.dev_alloc<GpuExpertGroup>(1, err))) return false;
+        if (!(g.d_moe_partials = g.dev_alloc<float>((size_t)128 * (size_t)L, err))) return false;
         if (!(g.d_identity_ids = g.dev_alloc<int32_t>((size_t)Tmax, err))) return false;
         {
             std::vector<int32_t> ids((size_t)Tmax);
