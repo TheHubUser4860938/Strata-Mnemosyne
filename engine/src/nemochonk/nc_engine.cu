@@ -3185,7 +3185,8 @@ struct NcEngine::Impl {
                         peer.d_latent_in, p_grps, plan.n_peer_groups,
                         p_toks, p_wts, peer.d_moe_inter, peer.d_latent_accum,
                         L, cfg.expert_hidden_dim, cfg.clamp_scale, peer.stream,
-                        (T >= 32 && peer.sm_version >= 80 && !m.slices.empty() && m.slices[0].fmt == ExpertFmt::MXFP4));
+                        (T >= 32 && peer.sm_version >= 80 && !m.slices.empty() && m.slices[0].fmt == ExpertFmt::MXFP4),
+                        T, plan.n_peer_tasks);
                 }
             }
             if (peer_direct_signal) {
@@ -3270,7 +3271,8 @@ struct NcEngine::Impl {
                     g.d_latent_in, dg_grps, plan.n_gpu_groups,
                     dg_toks, dg_wts, g.d_moe_inter, g.d_latent_accum,
                     L, I, cfg.clamp_scale, g.stream,
-                    (T >= 32 && g.sm_version >= 80 && !m.slices.empty() && m.slices[0].fmt == ExpertFmt::MXFP4));
+                    (T >= 32 && g.sm_version >= 80 && !m.slices.empty() && m.slices[0].fmt == ExpertFmt::MXFP4),
+                    T, plan.n_gpu_tasks);
             }
         }
 
@@ -3337,7 +3339,7 @@ struct NcEngine::Impl {
                     nc_mxfp4_experts_gpu_grouped(
                         g.d_latent_in, g.d_cold_groups[buf], c_grps,
                         g.d_cold_tok[buf], g.d_cold_wt[buf], g.d_moe_inter, g.d_latent_accum,
-                        L, I, cfg.clamp_scale, g.stream, mxfp4_tc_shape);
+                        L, I, cfg.clamp_scale, g.stream, mxfp4_tc_shape, T, 0);
                 }
                 cudaEventRecord(g.ev_cold_compute[buf], g.stream);
             }

@@ -978,7 +978,9 @@ static bool test_mqa16_and_256k_dsa_topk() {
         const size_t q8b = nc_act_img_col_bytes(n_heads * D);
         cudaMalloc(&dq, hq.size() * 2); cudaMalloc(&dk, hk.size() * 2);
         cudaMalloc(&dv, hv.size() * 2); cudaMalloc(&dout, hq.size() * 2);
-        cudaMalloc(&dso, 64 * n_heads * D * 4); cudaMalloc(&dsml, 64 * n_heads * 2 * 4);
+        // pos_start=kv_len-1,T=1 selects n_splits=128 in nc_mqa_attention: the
+        // old 64-split allocation was 2x short (UB corrupting later tests).
+        cudaMalloc(&dso, 128 * n_heads * D * 4); cudaMalloc(&dsml, 128 * n_heads * 2 * 4);
         cudaMalloc(&dq8_f, q8b); cudaMalloc(&dq8_r, q8b);
         cudaMemcpy(dq, hq.data(), hq.size() * 2, cudaMemcpyHostToDevice);
         cudaMemcpy(dk, hk.data(), hk.size() * 2, cudaMemcpyHostToDevice);
@@ -1778,7 +1780,7 @@ static bool test_mxfp4_tc_grouped_parity() {
     cudaMemset(d_acc_ref, 0, (size_t)T * L * 4);
     cudaMemset(d_acc_tc, 0, (size_t)T * L * 4);
     nc_mxfp4_experts_gpu_grouped(d_lat, d_grp_ref, (int)hgrp_ref.size(), d_toks, d_wts, d_inter, d_acc_ref, L, I, clamp_s, nullptr, false);
-    nc_mxfp4_experts_gpu_grouped(d_lat, d_grp, 1, d_toks, d_wts, d_inter, d_acc_tc, L, I, clamp_s, nullptr, true);
+    nc_mxfp4_experts_gpu_grouped(d_lat, d_grp, 1, d_toks, d_wts, d_inter, d_acc_tc, L, I, clamp_s, nullptr, true, T, T);
     cudaDeviceSynchronize();
     cudaFree(d_grp_ref);
 
@@ -1831,14 +1833,14 @@ static bool test_mxfp4_tc_grouped_parity() {
     cudaMemcpy(d_grp_tc_s, v_tc_s.data(), v_tc_s.size() * sizeof(GpuExpertGroup), cudaMemcpyHostToDevice);
     cudaMemcpy(d_grp_ref_s, v_ref_s.data(), v_ref_s.size() * sizeof(GpuExpertGroup), cudaMemcpyHostToDevice);
     nc_mxfp4_experts_gpu_grouped(d_lat_s, d_grp_ref_s, (int)v_ref_s.size(), d_toks_s, d_wts_s, d_inter_s, d_acc_s, L_sat, I_sat, clamp_s, nullptr, false);
-    nc_mxfp4_experts_gpu_grouped(d_lat_s, d_grp_tc_s, (int)v_tc_s.size(), d_toks_s, d_wts_s, d_inter_s, d_acc_s, L_sat, I_sat, clamp_s, nullptr, true);
+    nc_mxfp4_experts_gpu_grouped(d_lat_s, d_grp_tc_s, (int)v_tc_s.size(), d_toks_s, d_wts_s, d_inter_s, d_acc_s, L_sat, I_sat, clamp_s, nullptr, true, T, G_sat * T);
     cudaDeviceSynchronize();
     cudaEventRecord(ev0);
     for (int it = 0; it < 5; ++it)
         nc_mxfp4_experts_gpu_grouped(d_lat_s, d_grp_ref_s, (int)v_ref_s.size(), d_toks_s, d_wts_s, d_inter_s, d_acc_s, L_sat, I_sat, clamp_s, nullptr, false);
     cudaEventRecord(ev1);
     for (int it = 0; it < 5; ++it)
-        nc_mxfp4_experts_gpu_grouped(d_lat_s, d_grp_tc_s, (int)v_tc_s.size(), d_toks_s, d_wts_s, d_inter_s, d_acc_s, L_sat, I_sat, clamp_s, nullptr, true);
+        nc_mxfp4_experts_gpu_grouped(d_lat_s, d_grp_tc_s, (int)v_tc_s.size(), d_toks_s, d_wts_s, d_inter_s, d_acc_s, L_sat, I_sat, clamp_s, nullptr, true, T, G_sat * T);
     cudaEventRecord(ev2);
     cudaEventSynchronize(ev2);
     float ref_ms = 0.0f, tc_ms = 0.0f;
@@ -2182,8 +2184,9 @@ static bool test_dsa_kv_quant_parity() {
     cudaMalloc(&d_o_bf16, h_q.size() * 2);
     cudaMalloc(&d_o_q8, h_q.size() * 2);
     cudaMalloc(&d_o_q4, h_q.size() * 2);
-    cudaMalloc(&d_split_o, (size_t)n_heads * 32 * head_dim * sizeof(float));
-    cudaMalloc(&d_split_ml, (size_t)n_heads * 32 * 2 * sizeof(float));
+    // Dense path (sp=nullptr, pos=639,T=1) selects n_splits=128: allocate 128.
+    cudaMalloc(&d_split_o, (size_t)n_heads * 128 * head_dim * sizeof(float));
+    cudaMalloc(&d_split_ml, (size_t)n_heads * 128 * 2 * sizeof(float));
 
     cudaMemcpy(d_k_in, h_k.data(), h_k.size() * 2, cudaMemcpyHostToDevice);
     cudaMemcpy(d_v_in, h_v.data(), h_v.size() * 2, cudaMemcpyHostToDevice);

@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cuda_fp16.h>
 
 using std::uint32_t;
 using std::uint64_t;
@@ -56,6 +57,30 @@ __device__ __forceinline__ void mxfp4_x8_to_fp8_e4m3_x8(
     }
     fp8_lo = lo;
     fp8_hi = hi;
+#endif
+}
+
+// Decode two packed E4M3 bytes (byte0 in bits 0..7, byte1 in bits 8..15) to
+// float2. Ada path: one hardware cvt.rn.f16x2.e4m3x2 + half2->float2 (NaN
+// bytes 0x7F/0xFF correctly yield NaN). Scalar fallback matches the engine's
+// d_fp8_e4m3_to_f32 semantics (packed activation bytes never contain NaN).
+__device__ __forceinline__ float2 fp8x2_e4m3_to_f32x2(uint32_t pair)
+{
+#if NC_SM89_ADA_DEVICE
+    uint32_t h = 0;
+    asm volatile("{cvt.rn.f16x2.e4m3x2 %0, %1;}\n" : "=r"(h) : "h"((uint16_t)pair));
+    return __half22float2(reinterpret_cast<__half2&>(h));
+#else
+    auto one = [](uint32_t b) -> float {
+        const uint32_t e = (b >> 3) & 0x0Fu, m = b & 0x07u;
+        if (e == 0u) {
+            const float v = (float)m * (1.0f / 512.0f);
+            return (b & 0x80u) ? -v : v;
+        }
+        const uint32_t bits = ((b & 0x80u) << 24) | ((e + 120u) << 23) | (m << 20);
+        return __uint_as_float(bits);
+    };
+    return make_float2(one(pair & 0xFFu), one((pair >> 8) & 0xFFu));
 #endif
 }
 

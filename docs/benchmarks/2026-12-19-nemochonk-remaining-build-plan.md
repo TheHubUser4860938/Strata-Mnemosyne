@@ -349,3 +349,26 @@ free_b delta after Phase 2, not assumed from gap.
   KL vs FAST=0: short 1.5e-08, ~50.8k-token prompt 0.00105 (argmax equal).
   Greedy text jitter unchanged from pre-existing floor (same-binary reruns
   diverge at the same token as cross-config runs).
+
+## Phase 11 Part B1 (2026-12-19, FP8 grouped bottlenecks)
+
+- load_mxfp4_mma_b_pair wired into k_mxfp4_w1/w2_fp8_grouped (replaces 16
+  SMEM byte gathers + 2 unpacks per tile with 2 uint16 loads + 1 unpack).
+- quantize_A residual pass now uses fp8x2_e4m3_to_f32x2 (hardware
+  cvt.rn.f16x2.e4m3x2 on sm_89; scalar fallback elsewhere). Exhaustive
+  65,536-pair test incl. NaN encodings PASS (tests/test_sm89_kernels cvt).
+- STRATA_SM89_PREQUANT_A=1 (opt-in): k_quant_bf16_dual_fp8 pre-quantizes
+  W1 activations by token and W2 by compacted pair-row once per layer;
+  grouped kernels stage via cp.async. W2 scratch capped at 256 MiB.
+  Correct: unit grouped parity cos=1.0 on/off, KL vs FAST0 @~50k tokens
+  0.00085 nats. Performance: NEUTRAL-to-negative (pp2048 -3.5%, pp8192
+  -2.5%, pp32768 ~equal vs inline quantize) -> stays default OFF.
+  Growth path syncs the caller stream before freeing scratch (queued
+  grouped kernels on non-default streams must not read freed buffers).
+- FP8 (default) vs BF16 WMMA (FP8GEMM=0) after B1: pp8192 3162 vs
+  2651-2682 tok/s (+18%), pp32768 3253-3269 vs 2727-2748 (+19%).
+- Drive-by test fixes (pre-existing UB exposed by allocation layout):
+  MQA-16/DSA-KV unit tests under-allocated split_o (64/32 splits vs the
+  128 the kernel selects at pos>=512,T=1; production allocates >=256).
+  compute-sanitizer memcheck now required to confirm; previously 100
+  invalid writes in k_mqa_attn_mqa16 from test buffers.

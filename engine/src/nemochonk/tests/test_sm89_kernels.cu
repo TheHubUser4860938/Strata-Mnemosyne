@@ -1065,6 +1065,57 @@ static int test_cp_async_sb()
     return fails;
 }
 
+// ------------------------------------------- Part B1: fp8x2 cvt helper
+__global__ void k_cvt_pairs(const uint32_t* in, float2* out, int n)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) out[i] = fp8x2_e4m3_to_f32x2(in[i]);
+}
+
+static int test_cvt_f16x2()
+{
+    int fails = 0;
+    const int N = 256 * 256;
+    std::vector<uint32_t> hin(N);
+    for (int i = 0; i < N; ++i) hin[i] = (uint32_t)i;  // bytes (i&255, i>>8)
+    uint32_t* din;
+    float2* dout;
+    CUDA_CHECK(cudaMalloc(&din, N * 4));
+    CUDA_CHECK(cudaMalloc(&dout, N * sizeof(float2)));
+    CUDA_CHECK(cudaMemcpy(din, hin.data(), N * 4, cudaMemcpyHostToDevice));
+    k_cvt_pairs<<<(N + 255) / 256, 256>>>(din, dout, N);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    std::vector<float2> hout(N);
+    CUDA_CHECK(cudaMemcpy(hout.data(), dout, N * sizeof(float2), cudaMemcpyDeviceToHost));
+    int nan_checked = 0;
+    for (int i = 0; i < N; ++i) {
+        const uint32_t b0 = i & 255, b1 = (i >> 8) & 255;
+        const float got[2] = {hout[i].x, hout[i].y};
+        const uint32_t bs[2] = {b0, b1};
+        for (int j = 0; j < 2; ++j) {
+            if (bs[j] == 0x7F || bs[j] == 0xFF) {
+                // E4M3 NaN encodings: hardware cvt must yield NaN (the old
+                // software decoder wrongly produced 480.0). Packed bytes from
+                // nc_pack_e4m3x4 never contain these, but pin the behavior.
+                if (!std::isnan(got[j])) ++fails;
+                ++nan_checked;
+                continue;
+            }
+            const double want = e4m3_to_f64(bs[j]);
+            if (std::fabs(got[j] - want) > 1e-6 * (1.0 + std::fabs(want))) {
+                if (fails < 5)
+                    std::printf("[cvt] byte %02X got %f want %f\n", bs[j], got[j], want);
+                ++fails;
+            }
+        }
+    }
+    std::printf("[cvt] pairs checked=%d nan_bytes=%d\n", N, nan_checked);
+    CUDA_CHECK(cudaFree(din));
+    CUDA_CHECK(cudaFree(dout));
+    std::printf("[cvt] %s\n", fails ? "FAIL" : "PASS");
+    return fails;
+}
+
 int main(int argc, char** argv)
 {
     const char* what = (argc > 1) ? argv[1] : "all";
@@ -1081,6 +1132,7 @@ int main(int argc, char** argv)
     if (std::strcmp(what, "scalar") == 0 || std::strcmp(what, "all") == 0 || std::strcmp(what, "correct") == 0) fails += test_mma_scalar();
     if (std::strcmp(what, "pair") == 0 || std::strcmp(what, "all") == 0 || std::strcmp(what, "correct") == 0) fails += test_pair_loader();
     if (std::strcmp(what, "cpasync") == 0 || std::strcmp(what, "all") == 0 || std::strcmp(what, "correct") == 0) fails += test_cp_async_sb();
+    if (std::strcmp(what, "cvt") == 0 || std::strcmp(what, "all") == 0 || std::strcmp(what, "correct") == 0) fails += test_cvt_f16x2();
     // "correct" = clock-independent numerics gates; "all" also
     // runs DVFS-sensitive 2a/probe performance gates.
     std::printf("RESULT: %s (fails=%d)\n", fails ? "FAIL" : "PASS", fails);

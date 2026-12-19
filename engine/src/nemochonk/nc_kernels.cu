@@ -4325,6 +4325,72 @@ __global__ void __launch_bounds__(64, 8) k_mxfp4_w2_tc_grouped(
 #endif
 }
 
+// Part B1: dual-FP8 pre-quantization of a BF16 activation matrix [rows][K],
+// bit-identical to the grouped kernels' quantize_A (same thread mapping,
+// amax shuffles, residual pass). Runs ONCE per MoE layer instead of once per
+// (expert-group x N-block) consumer block. Grid: (K/32 blocks, ceil(rows/32)).
+__global__ void __launch_bounds__(128, 4) k_quant_bf16_dual_fp8(
+    const __nv_bfloat16* __restrict__ in,
+    uint8_t* __restrict__ aq, uint8_t* __restrict__ asc,
+    uint8_t* __restrict__ aq2, uint8_t* __restrict__ asc2,
+    int K, int rows)
+{
+#if NC_SM89_ADA_DEVICE
+    const int blk = blockIdx.x;
+    const int r = threadIdx.x >> 2;   // 0..31 rows per block
+    const int ql = threadIdx.x & 3;
+    const int tok = blockIdx.y * 32 + r;
+    float f[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    float amax = 0.f;
+    if (tok < rows) {
+        const uint4 v = __ldg(reinterpret_cast<const uint4*>(
+            in + (int64_t)tok * K + blk * 32 + ql * 8));
+        float2 p0 = nc_bf162_to_f32x2_dev(v.x);
+        float2 p1 = nc_bf162_to_f32x2_dev(v.y);
+        float2 p2 = nc_bf162_to_f32x2_dev(v.z);
+        float2 p3 = nc_bf162_to_f32x2_dev(v.w);
+        f[0] = p0.x; f[1] = p0.y; f[2] = p1.x; f[3] = p1.y;
+        f[4] = p2.x; f[5] = p2.y; f[6] = p3.x; f[7] = p3.y;
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) amax = fmaxf(amax, fabsf(f[i]));
+    }
+    amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, 1));
+    amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, 2));
+    uint8_t ue8 = 1u;
+    float inv = 0.f;
+    nc_amax_to_ue8m0(amax, ue8, inv);
+    const int64_t aoff = (int64_t)tok * K + blk * 32 + ql * 8;
+    if (ql == 0 && tok < rows) asc[(int64_t)tok * (K >> 5) + blk] = ue8;
+    const uint2 pk = make_uint2(
+        nc_pack_e4m3x4(f[0] * inv, f[1] * inv, f[2] * inv, f[3] * inv),
+        nc_pack_e4m3x4(f[4] * inv, f[5] * inv, f[6] * inv, f[7] * inv));
+    if (tok < rows) *reinterpret_cast<uint2*>(aq + aoff) = pk;
+    const float ascv = d_e8m0_to_f32(ue8);
+    float res[8];
+    float amax2 = 0.f;
+    #pragma unroll
+    for (int i = 0; i < 8; i += 2) {
+        const uint32_t word = (i < 4) ? pk.x : pk.y;
+        const float2 dq = fp8x2_e4m3_to_f32x2(word >> (8 * (i & 3)));
+        res[i] = f[i] - dq.x * ascv;
+        res[i + 1] = f[i + 1] - dq.y * ascv;
+        amax2 = fmaxf(amax2, fabsf(res[i]));
+        amax2 = fmaxf(amax2, fabsf(res[i + 1]));
+    }
+    amax2 = fmaxf(amax2, __shfl_xor_sync(0xFFFFFFFFu, amax2, 1));
+    amax2 = fmaxf(amax2, __shfl_xor_sync(0xFFFFFFFFu, amax2, 2));
+    uint8_t ue82 = 1u;
+    float inv2 = 0.f;
+    nc_amax_to_ue8m0(amax2, ue82, inv2);
+    if (ql == 0 && tok < rows) asc2[(int64_t)tok * (K >> 5) + blk] = ue82;
+    if (tok < rows) *reinterpret_cast<uint2*>(aq2 + aoff) = make_uint2(
+        nc_pack_e4m3x4(res[0] * inv2, res[1] * inv2, res[2] * inv2, res[3] * inv2),
+        nc_pack_e4m3x4(res[4] * inv2, res[5] * inv2, res[6] * inv2, res[7] * inv2));
+#else
+    (void)in; (void)aq; (void)asc; (void)aq2; (void)asc2; (void)K; (void)rows;
+#endif
+}
+
 // ============================================================================
 // 6b2. Phase 3.3: sm_89 FP8 MMA grouped MXFP4 prefill (f32 acc, manual scales)
 // Mirrors the sm_120 branch's A-quantization (per-(token,blk32) UE8M0) but
@@ -4338,7 +4404,9 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_fp8_grouped(
     const GpuExpertGroup* __restrict__ groups,
     const int32_t* __restrict__ group_tok_ids,
     __nv_bfloat16* __restrict__ inter_out,
-    int inter_dim, int latent_dim, float clamp_scale, float inv_clamp)
+    int inter_dim, int latent_dim, float clamp_scale, float inv_clamp,
+    const uint8_t* pre_q, const uint8_t* pre_sc, const uint8_t* pre_q2, const uint8_t* pre_sc2,
+    int pre_stride, int pre_mode)
 {
 #if NC_SM89_ADA_DEVICE
     constexpr int BM = 32;
@@ -4395,11 +4463,16 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_fp8_grouped(
         float res[8];
         float amax2 = 0.f;
         #pragma unroll
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < 8; i += 2) {
+            // Part B1: hardware cvt.rn.f16x2.e4m3x2 replaces 2 branchy scalar
+            // decodes (identical values for packed non-NaN bytes; verified
+            // exhaustively in tests/test_sm89_kernels.cu "cvt").
             const uint32_t word = (i < 4) ? pk.x : pk.y;
-            const uint8_t byte = (uint8_t)(word >> (8 * (i & 3)));
-            res[i] = f[i] - d_fp8_e4m3_to_f32(byte) * asc;
+            const float2 dq = fp8x2_e4m3_to_f32x2(word >> (8 * (i & 3)));
+            res[i] = f[i] - dq.x * asc;
+            res[i + 1] = f[i + 1] - dq.y * asc;
             amax2 = fmaxf(amax2, fabsf(res[i]));
+            amax2 = fmaxf(amax2, fabsf(res[i + 1]));
         }
         amax2 = fmaxf(amax2, __shfl_xor_sync(0xFFFFFFFFu, amax2, 1));
         amax2 = fmaxf(amax2, __shfl_xor_sync(0xFFFFFFFFu, amax2, 2));
@@ -4410,6 +4483,26 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_fp8_grouped(
         *reinterpret_cast<uint2*>(&s_Aq2[stage][r * 32 + ql * 8]) = make_uint2(
             nc_pack_e4m3x4(res[0] * inv2, res[1] * inv2, res[2] * inv2, res[3] * inv2),
             nc_pack_e4m3x4(res[4] * inv2, res[5] * inv2, res[6] * inv2, res[7] * inv2));
+    };
+    // Part B1: stage pre-quantized A blocks from global scratch via cp.async
+    // (joins the same commit group as load_W). pre_mode 1: row = actual token
+    // via group_tok_ids (W1); 2: row = compacted pair index (W2).
+    auto load_A_pre = [&](int stage, int blk, int tc32, int t0) {
+        const int asc_stride = pre_stride >> 5;
+        for (int idx = tid; idx < tc32 * 2; idx += 128) {
+            const int r = idx >> 1, half = idx & 1;
+            const int row = (pre_mode == 1) ? group_tok_ids[grp.tok_offset + t0 + r]
+                                            : (grp.tok_offset + t0 + r);
+            const int64_t off = (int64_t)row * pre_stride + blk * 32 + half * 16;
+            cp_async_cg_16(&s_Aq[stage][r * 32 + half * 16], pre_q + off);
+            cp_async_cg_16(&s_Aq2[stage][r * 32 + half * 16], pre_q2 + off);
+        }
+        if (tid < tc32) {
+            const int row = (pre_mode == 1) ? group_tok_ids[grp.tok_offset + t0 + tid]
+                                            : (grp.tok_offset + t0 + tid);
+            s_Asc[stage][tid] = pre_sc[(int64_t)row * asc_stride + blk];
+            s_Asc2[stage][tid] = pre_sc2[(int64_t)row * asc_stride + blk];
+        }
     };
     auto load_W = [&](int stage, int blk) {
         if (tid < BN) {
@@ -4433,7 +4526,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_fp8_grouped(
         for (int i = 0; i < NT; ++i) acc[i][0] = acc[i][1] = acc[i][2] = acc[i][3] = 0.f;
         #pragma unroll
         for (int s = 0; s < STAGES - 1; ++s) {
-            if (s < n_blocks) { quantize_A(s, s, tc32, t0); load_W(s, s); }
+            if (s < n_blocks) { if (pre_q) load_A_pre(s, s, tc32, t0); else quantize_A(s, s, tc32, t0); load_W(s, s); }
             cp_async_commit();
         }
         for (int blk = 0; blk < n_blocks; ++blk) {
@@ -4441,7 +4534,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_fp8_grouped(
             __syncthreads();
             const int stage = blk % STAGES;
             if (blk + STAGES - 1 < n_blocks) {
-                quantize_A((blk + STAGES - 1) % STAGES, blk + STAGES - 1, tc32, t0);
+                if (pre_q) load_A_pre((blk + STAGES - 1) % STAGES, blk + STAGES - 1, tc32, t0); else quantize_A((blk + STAGES - 1) % STAGES, blk + STAGES - 1, tc32, t0);
                 load_W((blk + STAGES - 1) % STAGES, blk + STAGES - 1);
             }
             cp_async_commit();
@@ -4464,11 +4557,8 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_fp8_grouped(
             for (int in = 0; in < NT; ++in) {
                 const int colB = wn * (BN / 2) + in * 8 + gid;
                 const uint8_t* brow = &s_W[stage][colB * 16];
-                uint32_t flo, fhi, b[2];
-                mxfp4_x8_to_fp8_e4m3_x8(gather8_nib(brow, ltid * 4), flo, fhi);
-                b[0] = flo;
-                mxfp4_x8_to_fp8_e4m3_x8(gather8_nib(brow, 16 + ltid * 4), flo, fhi);
-                b[1] = flo;
+                uint32_t b[2];
+                load_mxfp4_mma_b_pair(brow, ltid * 4, b[0], b[1]);  // Part B1
                 float d[4];
                 const float z4[4] = {0, 0, 0, 0};
                 mma_fp8_m16n8k32_f32(d, a, b, z4);
@@ -4512,6 +4602,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_fp8_grouped(
 #else
     (void)latent_in; (void)groups; (void)group_tok_ids; (void)inter_out;
     (void)inter_dim; (void)latent_dim; (void)clamp_scale; (void)inv_clamp;
+    (void)pre_q; (void)pre_sc; (void)pre_q2; (void)pre_sc2; (void)pre_stride; (void)pre_mode;
 #endif
 }
 
@@ -4522,7 +4613,9 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_fp8_grouped(
     const int32_t* __restrict__ group_tok_ids,
     const float* __restrict__ group_weights,
     float* __restrict__ latent_accum,
-    int latent_dim, int inter_dim)
+    int latent_dim, int inter_dim,
+    const uint8_t* pre_q, const uint8_t* pre_sc, const uint8_t* pre_q2, const uint8_t* pre_sc2,
+    int pre_stride, int pre_mode)
 {
 #if NC_SM89_ADA_DEVICE
     constexpr int BM = 32;
@@ -4574,11 +4667,16 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_fp8_grouped(
         float res[8];
         float amax2 = 0.f;
         #pragma unroll
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < 8; i += 2) {
+            // Part B1: hardware cvt.rn.f16x2.e4m3x2 replaces 2 branchy scalar
+            // decodes (identical values for packed non-NaN bytes; verified
+            // exhaustively in tests/test_sm89_kernels.cu "cvt").
             const uint32_t word = (i < 4) ? pk.x : pk.y;
-            const uint8_t byte = (uint8_t)(word >> (8 * (i & 3)));
-            res[i] = f[i] - d_fp8_e4m3_to_f32(byte) * asc;
+            const float2 dq = fp8x2_e4m3_to_f32x2(word >> (8 * (i & 3)));
+            res[i] = f[i] - dq.x * asc;
+            res[i + 1] = f[i + 1] - dq.y * asc;
             amax2 = fmaxf(amax2, fabsf(res[i]));
+            amax2 = fmaxf(amax2, fabsf(res[i + 1]));
         }
         amax2 = fmaxf(amax2, __shfl_xor_sync(0xFFFFFFFFu, amax2, 1));
         amax2 = fmaxf(amax2, __shfl_xor_sync(0xFFFFFFFFu, amax2, 2));
@@ -4589,6 +4687,26 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_fp8_grouped(
         *reinterpret_cast<uint2*>(&s_Aq2[stage][r * 32 + ql * 8]) = make_uint2(
             nc_pack_e4m3x4(res[0] * inv2, res[1] * inv2, res[2] * inv2, res[3] * inv2),
             nc_pack_e4m3x4(res[4] * inv2, res[5] * inv2, res[6] * inv2, res[7] * inv2));
+    };
+    // Part B1: stage pre-quantized A blocks from global scratch via cp.async
+    // (joins the same commit group as load_W). pre_mode 1: row = actual token
+    // via group_tok_ids (W1); 2: row = compacted pair index (W2).
+    auto load_A_pre = [&](int stage, int blk, int tc32, int t0) {
+        const int asc_stride = pre_stride >> 5;
+        for (int idx = tid; idx < tc32 * 2; idx += 128) {
+            const int r = idx >> 1, half = idx & 1;
+            const int row = (pre_mode == 1) ? group_tok_ids[grp.tok_offset + t0 + r]
+                                            : (grp.tok_offset + t0 + r);
+            const int64_t off = (int64_t)row * pre_stride + blk * 32 + half * 16;
+            cp_async_cg_16(&s_Aq[stage][r * 32 + half * 16], pre_q + off);
+            cp_async_cg_16(&s_Aq2[stage][r * 32 + half * 16], pre_q2 + off);
+        }
+        if (tid < tc32) {
+            const int row = (pre_mode == 1) ? group_tok_ids[grp.tok_offset + t0 + tid]
+                                            : (grp.tok_offset + t0 + tid);
+            s_Asc[stage][tid] = pre_sc[(int64_t)row * asc_stride + blk];
+            s_Asc2[stage][tid] = pre_sc2[(int64_t)row * asc_stride + blk];
+        }
     };
     auto load_W = [&](int stage, int blk) {
         if (tid < BN) {
@@ -4612,7 +4730,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_fp8_grouped(
         for (int i = 0; i < NT; ++i) acc[i][0] = acc[i][1] = acc[i][2] = acc[i][3] = 0.f;
         #pragma unroll
         for (int s = 0; s < STAGES - 1; ++s) {
-            if (s < n_blocks) { quantize_A(s, s, tc32, t0); load_W(s, s); }
+            if (s < n_blocks) { if (pre_q) load_A_pre(s, s, tc32, t0); else quantize_A(s, s, tc32, t0); load_W(s, s); }
             cp_async_commit();
         }
         for (int blk = 0; blk < n_blocks; ++blk) {
@@ -4620,7 +4738,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_fp8_grouped(
             __syncthreads();
             const int stage = blk % STAGES;
             if (blk + STAGES - 1 < n_blocks) {
-                quantize_A((blk + STAGES - 1) % STAGES, blk + STAGES - 1, tc32, t0);
+                if (pre_q) load_A_pre((blk + STAGES - 1) % STAGES, blk + STAGES - 1, tc32, t0); else quantize_A((blk + STAGES - 1) % STAGES, blk + STAGES - 1, tc32, t0);
                 load_W((blk + STAGES - 1) % STAGES, blk + STAGES - 1);
             }
             cp_async_commit();
@@ -4643,11 +4761,8 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_fp8_grouped(
             for (int in = 0; in < NT; ++in) {
                 const int colB = wn * (BN / 2) + in * 8 + gid;
                 const uint8_t* brow = &s_W[stage][colB * 16];
-                uint32_t flo, fhi, b[2];
-                mxfp4_x8_to_fp8_e4m3_x8(gather8_nib(brow, ltid * 4), flo, fhi);
-                b[0] = flo;
-                mxfp4_x8_to_fp8_e4m3_x8(gather8_nib(brow, 16 + ltid * 4), flo, fhi);
-                b[1] = flo;
+                uint32_t b[2];
+                load_mxfp4_mma_b_pair(brow, ltid * 4, b[0], b[1]);  // Part B1
                 float d[4];
                 const float z4[4] = {0, 0, 0, 0};
                 mma_fp8_m16n8k32_f32(d, a, b, z4);
@@ -4690,6 +4805,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_fp8_grouped(
 #else
     (void)inter_in; (void)groups; (void)group_tok_ids; (void)group_weights;
     (void)latent_accum; (void)latent_dim; (void)inter_dim;
+    (void)pre_q; (void)pre_sc; (void)pre_q2; (void)pre_sc2; (void)pre_stride; (void)pre_mode;
 #endif
 }
 
@@ -4723,12 +4839,15 @@ static void nc_launch_fp8_w1(
     const __nv_bfloat16* latent_in, const GpuExpertGroup* d_groups, int n_groups,
     const int32_t* d_group_tok_ids,
     __nv_bfloat16* inter_scratch,
-    int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream)
+    int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream,
+    const uint8_t* pre_q, const uint8_t* pre_sc, const uint8_t* pre_q2, const uint8_t* pre_sc2,
+    int pre_stride)
 {
     dim3 g1((inter_dim + BN - 1) / BN, n_groups);
     k_mxfp4_w1_fp8_grouped<STAGES, BN><<<g1, 128, 0, stream>>>(
         latent_in, d_groups, d_group_tok_ids, inter_scratch,
-        inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
+        inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale,
+        pre_q, pre_sc, pre_q2, pre_sc2, pre_stride, 1);
 }
 
 template <int STAGES, int BN>
@@ -4736,24 +4855,92 @@ static void nc_launch_fp8_w2(
     const GpuExpertGroup* d_groups, int n_groups,
     const int32_t* d_group_tok_ids, const float* d_group_weights,
     const __nv_bfloat16* inter_scratch, float* latent_accum,
-    int latent_dim, int inter_dim, cudaStream_t stream)
+    int latent_dim, int inter_dim, cudaStream_t stream,
+    const uint8_t* pre_q, const uint8_t* pre_sc, const uint8_t* pre_q2, const uint8_t* pre_sc2,
+    int pre_stride)
 {
     dim3 g2((latent_dim + BN - 1) / BN, n_groups);
     k_mxfp4_w2_fp8_grouped<STAGES, BN><<<g2, 128, 0, stream>>>(
         inter_scratch, d_groups, d_group_tok_ids, d_group_weights, latent_accum,
-        latent_dim, inter_dim);
+        latent_dim, inter_dim, pre_q, pre_sc, pre_q2, pre_sc2, pre_stride, 2);
 }
 
 void nc_mxfp4_experts_gpu_fp8(
     const __nv_bfloat16* latent_in, const GpuExpertGroup* d_groups, int n_groups,
     const int32_t* d_group_tok_ids, const float* d_group_weights,
     __nv_bfloat16* inter_scratch, float* latent_accum,
-    int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream)
+    int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream,
+    int n_tokens, int n_task_rows)
 {
     const int mode = nc_mxfp4_fp8gemm_mode();
     const int bn = nc_mxfp4_fp8_bn();
     const int st = nc_mxfp4_fp8_stages();
     const bool ldcs = nc_mxfp4_ldcs_enabled();
+    // Part B1: pre-quantized A scratch, one grow-only cache per device ordinal.
+    // W1 consumes it (indexed by token), then the SAME buffers are reused for
+    // W2 (indexed by compacted pair row) - stream order makes that safe.
+    // Growth via cudaMalloc may synchronize; that only happens on size increase.
+    struct PreScratch {
+        uint8_t *aq = nullptr, *asc = nullptr, *aq2 = nullptr, *asc2 = nullptr;
+        size_t aq_cap = 0, asc_cap = 0;
+    };
+    static PreScratch pre_scratch[8];
+    const uint8_t *pq_w1 = nullptr, *psc_w1 = nullptr, *pq2_w1 = nullptr, *psc2_w1 = nullptr;
+    const uint8_t *pq_w2 = nullptr, *psc_w2 = nullptr, *pq2_w2 = nullptr, *psc2_w2 = nullptr;
+    int pstride_w1 = 0, pstride_w2 = 0;
+    auto ensure_pre = [&](size_t aq_bytes, size_t asc_bytes) -> PreScratch* {
+        int dev = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 8) { (void)cudaGetLastError(); return nullptr; }
+        PreScratch& s = pre_scratch[dev];
+        // Growth frees the old buffers: queued kernels on `stream` (non-default
+        // in the engine) may still read them, and cudaFree does not order
+        // against non-default streams. Synchronize the caller's stream before
+        // any free (growth is rare: sizes repeat across layers/chunks).
+        auto grow = [&](uint8_t*& slot, uint8_t*& slot2, size_t bytes, size_t& cap) -> bool {
+            if (bytes <= cap) return true;
+            uint8_t *nq = nullptr, *nq2 = nullptr;
+            if (cudaMalloc(&nq, bytes) != cudaSuccess || cudaMalloc(&nq2, bytes) != cudaSuccess) {
+                (void)cudaGetLastError();
+                if (nq) cudaFree(nq);
+                if (nq2) cudaFree(nq2);
+                return false;
+            }
+            if (slot || slot2) (void)cudaStreamSynchronize(stream);
+            if (slot) cudaFree(slot);
+            if (slot2) cudaFree(slot2);
+            slot = nq; slot2 = nq2; cap = bytes;
+            return true;
+        };
+        if (!grow(s.aq, s.aq2, aq_bytes, s.aq_cap)) return nullptr;
+        if (!grow(s.asc, s.asc2, asc_bytes, s.asc_cap)) return nullptr;
+        return &s;
+    };
+    auto maybe_pre_w1 = [&]() {
+        if (!nc_sm89_toggles().prequant_a) return;
+        if (n_tokens <= 0 || (latent_dim & 31) != 0) return;
+        PreScratch* s = ensure_pre((size_t)n_tokens * (size_t)latent_dim,
+                                    (size_t)n_tokens * (size_t)(latent_dim >> 5));
+        if (!s) return;
+        dim3 g(latent_dim >> 5, (unsigned)((n_tokens + 31) / 32));
+        k_quant_bf16_dual_fp8<<<g, 128, 0, stream>>>(
+            latent_in, s->aq, s->asc, s->aq2, s->asc2, latent_dim, n_tokens);
+        pq_w1 = s->aq; psc_w1 = s->asc; pq2_w1 = s->aq2; psc2_w1 = s->asc2;
+        pstride_w1 = latent_dim;
+    };
+    auto maybe_pre_w2 = [&]() {
+        if (!nc_sm89_toggles().prequant_a) return;
+        if (n_task_rows <= 0 || (inter_dim & 31) != 0) return;
+        const size_t aq_bytes = (size_t)n_task_rows * (size_t)inter_dim;
+        constexpr size_t kPreCapBytes = 256ull << 20;  // aq+aq2 budget (VRAM slots)
+        if (aq_bytes * 2 > kPreCapBytes) return;       // fall back to inline quantize_A
+        PreScratch* s = ensure_pre(aq_bytes, aq_bytes >> 5);
+        if (!s) return;
+        dim3 g(inter_dim >> 5, (unsigned)((n_task_rows + 31) / 32));
+        k_quant_bf16_dual_fp8<<<g, 128, 0, stream>>>(
+            inter_scratch, s->aq, s->asc, s->aq2, s->asc2, inter_dim, n_task_rows);
+        pq_w2 = s->aq; psc_w2 = s->asc; pq2_w2 = s->aq2; psc2_w2 = s->asc2;
+        pstride_w2 = inter_dim;
+    };
     auto launch_w1_tc = [&]() {
         dim3 g1((inter_dim + 31) / 32, n_groups);
         if (ldcs) k_mxfp4_w1_tc_grouped<true><<<g1, 64, 0, stream>>>(
@@ -4774,28 +4961,28 @@ void nc_mxfp4_experts_gpu_fp8(
     };
     auto launch_w1_fp8 = [&]() {
         if (bn == 128) {
-            if (st == 2)      nc_launch_fp8_w1<2, 128>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream);
-            else if (st == 4) nc_launch_fp8_w1<4, 128>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream);
-            else              nc_launch_fp8_w1<3, 128>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream);
+            if (st == 2)      nc_launch_fp8_w1<2, 128>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream, pq_w1, psc_w1, pq2_w1, psc2_w1, pstride_w1);
+            else if (st == 4) nc_launch_fp8_w1<4, 128>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream, pq_w1, psc_w1, pq2_w1, psc2_w1, pstride_w1);
+            else              nc_launch_fp8_w1<3, 128>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream, pq_w1, psc_w1, pq2_w1, psc2_w1, pstride_w1);
         } else {
-            if (st == 2)      nc_launch_fp8_w1<2, 64>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream);
-            else if (st == 4) nc_launch_fp8_w1<4, 64>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream);
-            else              nc_launch_fp8_w1<3, 64>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream);
+            if (st == 2)      nc_launch_fp8_w1<2, 64>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream, pq_w1, psc_w1, pq2_w1, psc2_w1, pstride_w1);
+            else if (st == 4) nc_launch_fp8_w1<4, 64>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream, pq_w1, psc_w1, pq2_w1, psc2_w1, pstride_w1);
+            else              nc_launch_fp8_w1<3, 64>(latent_in, d_groups, n_groups, d_group_tok_ids, inter_scratch, latent_dim, inter_dim, clamp_scale, stream, pq_w1, psc_w1, pq2_w1, psc2_w1, pstride_w1);
         }
     };
     auto launch_w2_fp8 = [&]() {
         if (bn == 128) {
-            if (st == 2)      nc_launch_fp8_w2<2, 128>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream);
-            else if (st == 4) nc_launch_fp8_w2<4, 128>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream);
-            else              nc_launch_fp8_w2<3, 128>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream);
+            if (st == 2)      nc_launch_fp8_w2<2, 128>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream, pq_w2, psc_w2, pq2_w2, psc2_w2, pstride_w2);
+            else if (st == 4) nc_launch_fp8_w2<4, 128>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream, pq_w2, psc_w2, pq2_w2, psc2_w2, pstride_w2);
+            else              nc_launch_fp8_w2<3, 128>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream, pq_w2, psc_w2, pq2_w2, psc2_w2, pstride_w2);
         } else {
-            if (st == 2)      nc_launch_fp8_w2<2, 64>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream);
-            else if (st == 4) nc_launch_fp8_w2<4, 64>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream);
-            else              nc_launch_fp8_w2<3, 64>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream);
+            if (st == 2)      nc_launch_fp8_w2<2, 64>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream, pq_w2, psc_w2, pq2_w2, psc2_w2, pstride_w2);
+            else if (st == 4) nc_launch_fp8_w2<4, 64>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream, pq_w2, psc_w2, pq2_w2, psc2_w2, pstride_w2);
+            else              nc_launch_fp8_w2<3, 64>(d_groups, n_groups, d_group_tok_ids, d_group_weights, inter_scratch, latent_accum, latent_dim, inter_dim, stream, pq_w2, psc_w2, pq2_w2, psc2_w2, pstride_w2);
         }
     };
-    if (mode & 1) launch_w1_fp8(); else launch_w1_tc();
-    if (mode & 2) launch_w2_fp8(); else launch_w2_tc();
+    if (mode & 1) { maybe_pre_w1(); launch_w1_fp8(); } else launch_w1_tc();
+    if (mode & 2) { maybe_pre_w2(); launch_w2_fp8(); } else launch_w2_tc();
 }
 
 void nc_mxfp4_experts_gpu_grouped(
@@ -4804,11 +4991,12 @@ void nc_mxfp4_experts_gpu_grouped(
     const int32_t* d_group_tok_ids, const float* d_group_weights,
     __nv_bfloat16* inter_scratch, float* latent_accum,
     int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream,
-    bool use_tc) {
+    bool use_tc, int n_tokens, int n_task_rows) {
     if (n_groups <= 0) return;
     if (use_tc && (latent_dim & 31) == 0 && (inter_dim & 31) == 0 && nc_mxfp4_fp8gemm_enabled()) {
         nc_mxfp4_experts_gpu_fp8(latent_in, d_groups, n_groups, d_group_tok_ids, d_group_weights,
-                                 inter_scratch, latent_accum, latent_dim, inter_dim, clamp_scale, stream);
+                                 inter_scratch, latent_accum, latent_dim, inter_dim, clamp_scale, stream,
+                                 n_tokens, n_task_rows);
         return;
     }
     const bool ldcs = nc_mxfp4_ldcs_enabled(); // Phase 3.2
