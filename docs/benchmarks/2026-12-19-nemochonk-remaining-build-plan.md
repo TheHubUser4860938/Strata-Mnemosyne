@@ -138,7 +138,7 @@ free_b delta after Phase 2, not assumed from gap.
   128k; root-caused to serial radix scan, fixed with multi-block 11-bit
   radix: tg 71.9-73.2 vs BF16 73.3-74.3 (parity), pp unchanged. KL vs BF16
   path 2.6e-08 PASS, greedy 192 tokens identical. Slot cost at ctx524288
-  ~-4 slots. Verdict: exact but perf-neutral at 128k in this deployment;
+  ~-4 slots. Verdict: recall-verified BF16-rescore, perf-neutral at 128k in this deployment;
   stays opt-in/off. Revisit if >=256k decode becomes vehicle.
 - PTXAS gate re-run on current tree: PASS (116 sm_89 instances, 0 stack,
   0 spill stores/loads incl. new c2 kernels). Wiring into tools/check
@@ -147,3 +147,33 @@ free_b delta after Phase 2, not assumed from gap.
   NEMOCHONK_PTXAS_VERBOSE=ON build log.
 - Debugging note: nc_unit_test segfaulted once when serve held the GPU
   concurrently; clean rerun passes. Always stop serve before GPU tests.
+
+## Phase 7 execution results (2026-12-19, sweeps + deletions + cleanup)
+
+- Promote sweep: 1/2/3/4/6 @32k and 2/3/6 @128k all within noise
+  (tg 75-79 @32k, ~74-75 @128k). Keep --promote 3.
+- Chunk sweep @32k: 4096 (130 slots, tg 81.0, pp 2475) / 8192 (109
+  slots, tg 78.8, pp 3123) / 16384 (67 slots, tg 71.5, pp 3612).
+  Keep 8192 for decode-focused serve.
+- Profile: nsys absent; ncu ERR_NVGPUCTRPERM (admin counters). Stream-K
+  deferred - no profile evidence obtainable without admin change.
+- lm_head Q8 head-only (output.weight): scope bug fixed (HEAD previously
+  converted every BF16 linear). KL vs FAST0 PASS 32k 0.00148 / 128k
+  5.8e-08 / adversarial <=4.2e-06. Back-to-back tg +8% (83.4 vs 77.3),
+  slots 118 vs 110. Now DEFAULT (opt out STRATA_SM89_DENSE_Q8_HEAD=0).
+- Measured negatives DELETED: weighted slots, shared-expert FP8
+  (pack+dispatch+kernels), MTP Q4_0, dense-Q8 mode2/all scopes (both
+  upload paths), hybrid bump arena, FP8 shadow scorer. Settings
+  register regenerated. Post-deletion bench parity: tg 82.6/83.8 @32k
+  (was 83.2/83.6), slots 118 - default path unchanged.
+- Cleanup (code-review driven): MaxL1 env parse deduped to one helper;
+  nc_main file-read deduped; session-restore FP8 requantize deduped to
+  one lambda; "exact" overclaim wording corrected (recall-verified).
+- PTXAS gate PASS post-deletion: 110 sm_89 instances, 0 spills.
+- Code review (Phase 6, two axes): standards hard items = commit
+  bundling, no tools/check/HIP evidence in commit, doc numbers lacking
+  hardware; spec hard items = 262k gate unmet (c2 stays off), PTXAS not
+  wired into tools/check, prefill FP8 absent (decode-only by design),
+  single-token PPL partial, BASE-cap unswept. Shadow-scorer and
+  scorer-clone duplication addressed by deletion/dedup above; templated
+  scorer merge is an architecture candidate (see HTML report).

@@ -168,18 +168,6 @@ inline bool nc_dense_q8_enabled()
     }();
     return v;
 }
-// Conversion scope: 1 = dense/shared FFN only (proven: paired KL 0.0030 @8K,
-// within jitter), 2 = all BF16 linears except lm_head (opt-in via
-// STRATA_SM89_DENSE_Q8=all; paired KL up to 0.014 on adversarial prompts).
-inline int nc_dense_q8_mode()
-{
-    static const int v = []() {
-        if (!nc_dense_q8_enabled()) return 0;
-        const char* e = std::getenv("STRATA_SM89_DENSE_Q8");
-        return (e && std::strcmp(e, "all") == 0) ? 2 : 1;
-    }();
-    return v;
-}
 struct NcHostArenaDeleter {
     bool pinned = false;
     void operator()(uint8_t* p) const
@@ -296,9 +284,6 @@ struct MoeLayerWeights {
     __nv_bfloat16* latent_norm = nullptr;
     NcLinearWeight shared_w1, shared_w2;
     // Phase 3.3b experiment: MXFP4-packed shared weights for grouped FP8 prefill.
-    uint8_t* sh1_packed = nullptr; uint8_t* sh1_scale = nullptr;
-    uint8_t* sh2_packed = nullptr; uint8_t* sh2_scale = nullptr;
-    bool shared_fp8_ready = false;
 
     // Per-layer expert geometry & format (MXFP4, K-quant Q4_K/Q6_K/Q5_K/Q3_K/Q8_0, or Strata S_K!)
     ExpertBytes eb;
@@ -448,8 +433,6 @@ struct GpuCtx {
     cublasHandle_t cublas = nullptr;
     std::vector<void*> allocs;
     size_t total_requested = 0; // Phase 4: sum of dev_alloc bytes (analytic slot sizing)
-    uint8_t* arena_cur = nullptr; // Phase 5 Q1-A: bump-arena cursor (STRATA_SM89_ARENA=1)
-    size_t arena_left = 0;
 
     // Reusable scratch for FP8/K-quant prefill dequant (sm_80+) OR Turing sm_75 FP16 TC prefill fallback
     __nv_bfloat16* d_fp8_deq = nullptr;
@@ -619,40 +602,6 @@ struct GpuCtx {
     T* dev_alloc(size_t count, std::string& err) {
         const size_t bytes = count * sizeof(T);
         total_requested += bytes; // Phase 4: analytic slot sizing
-        // Phase 5 Q1-A: opt-in bump arena (STRATA_SM89_ARENA=1). dev_alloc
-        // pointers are never freed individually (verified: only free_all
-        // over `allocs` and direct-cudaMalloc d_rb_desc), so carving static
-        // weights/scratch out of 64 MiB chunks is safe. 512 B stride stays
-        // above cudaMalloc's 256 B alignment guarantee (CUDA Best Practices
-        // Guide). Chunk bases go in `allocs` so free_all releases them.
-        static const bool use_arena = []() {
-            const char* e = std::getenv("STRATA_SM89_ARENA");
-            return e && e[0] == '1';
-        }();
-        if (use_arena && bytes < ((size_t)16 << 20)) {
-            // Hybrid (Phase 5 measured): large allocs keep exact-size
-            // cudaMalloc (64MiB-chunk tails cost 12 slots in v1 A/B);
-            // only small allocs bump, in 256 MiB chunks.
-            constexpr size_t kAlign = 512;
-            const size_t aligned = (bytes + kAlign - 1) & ~(kAlign - 1);
-            if (aligned > arena_left) {
-                const size_t chunk = std::max(aligned, (size_t)256 << 20);
-                void* base = nullptr;
-                cudaError_t e = cudaMalloc(&base, chunk);
-                if (e != cudaSuccess) {
-                    err = std::string("cudaMalloc(arena ") + std::to_string(chunk / (1024 * 1024)) +
-                          " MiB) failed on GPU " + std::to_string(dev_id) + ": " + cudaGetErrorString(e);
-                    return nullptr;
-                }
-                allocs.push_back(base);
-                arena_cur = static_cast<uint8_t*>(base);
-                arena_left = chunk;
-            }
-            T* p = reinterpret_cast<T*>(arena_cur);
-            arena_cur += aligned;
-            arena_left -= aligned;
-            return p;
-        }
         void* p = nullptr;
         cudaError_t e = cudaMalloc(&p, bytes);
         if (e != cudaSuccess) {
@@ -1475,8 +1424,7 @@ struct NcEngine::Impl {
             // STRATA_SM89_DENSE_Q8=1; KL-gated in Phase 4 measurements.
             {
                 const bool dense_q8 = nc_dense_q8_enabled();
-                // Scope: mode 1 = dense/shared FFN only; mode 2 = every BF16
-                // linear except lm_head (opt-in, see nc_dense_q8_mode).
+                // Scope: dense/shared FFN + lm_head (output.weight) only.
                 // Phase 7: head-only Q8 measured on RTX 4090 — KL vs FAST=0
                 // 5.2e-04@32k / 5.8e-08@128k / <=4.2e-06 adversarial short,
                 // tg +5-7% @32k, dense -0.71 GiB (+6 slots). Default ON with
@@ -1485,65 +1433,19 @@ struct NcEngine::Impl {
                     const char* e = std::getenv("STRATA_SM89_DENSE_Q8_HEAD");
                     return !(e && e[0] == '0');
                 }();
-                static const bool mtp_q4 = []() {
-                    const char* e = std::getenv("STRATA_SM89_MTP_Q4");
-                    return e && e[0] == '1';
-                }();
-                const bool is_mtp_name = weight_name.rfind("mtp", 0) == 0;
                 // Phase 7 fix (spec axis): HEAD scope is lm_head ONLY
                 // ("output.weight"); previously q8_head short-circuited the
                 // scope test and converted every BF16 linear.
                 const bool is_head_name = (weight_name == "output.weight");
                 const bool is_dense_ffn =
-                    (q8_head && is_head_name) || (mtp_q4 && is_mtp_name) ||
-                    (nc_dense_q8_mode() == 2
-                         ? (weight_name.find("output") == std::string::npos)
-                         : (weight_name.find(".ffn.ffn.w") != std::string::npos ||
-                            weight_name.find("shared_experts.w") != std::string::npos));
+                    (q8_head && is_head_name) ||
+                    weight_name.find(".ffn.ffn.w") != std::string::npos ||
+                    weight_name.find("shared_experts.w") != std::string::npos;
                 if (dense_q8 && is_dense_ffn && K > 0 && (K & 31) == 0) {
                     const size_t elems = (size_t)N * (size_t)K;
                     std::vector<uint16_t> buf(elems);
                     if (!st.read_bf16(weight_name, buf.data(), elems, err)) return false;
                     if (!apply_qscale_if_present(weight_name, N, K, buf.data(), err)) return false;
-                    // Optional MTP-head Q4_0 (draft-only precision: verify step
-                    // in the main model gates acceptance, output quality is
-                    // unaffected by construction). STRATA_SM89_MTP_Q4=1.
-                    {
-                        if (mtp_q4 && is_mtp_name) {
-                            const size_t nblk4 = (size_t)N * (size_t)(K / 32);
-                            std::vector<uint8_t> q4buf(nblk4 * 18);
-                            for (size_t b = 0; b < nblk4; ++b) {
-                                const uint16_t* row = buf.data() + b * 32;
-                                float amax = 0.f;
-                                for (int j = 0; j < 32; ++j)
-                                    amax = std::fmax(amax, std::fabs(host_bf16_to_f32(row[j])));
-                                uint8_t* blk = q4buf.data() + b * 18;
-                                if (amax <= 0.f) {
-                                    blk[0] = blk[1] = 0;
-                                    std::memset(blk + 2, 0, 16);
-                                    continue;
-                                }
-                                const __half sc_h = __float2half(amax / 7.f);
-                                uint16_t sc_bits;
-                                std::memcpy(&sc_bits, &sc_h, 2);
-                                std::memcpy(blk, &sc_bits, 2);
-                                const float inv = 1.f / __half2float(sc_h);
-                                for (int j = 0; j < 32; ++j) {
-                                    int q = (int)std::lrint(host_bf16_to_f32(row[j]) * inv) + 8;
-                                    q = q < 0 ? 0 : (q > 15 ? 15 : q);
-                                    blk[2 + (j >> 1)] |= (uint8_t)(q << (4 * (j & 1)));
-                                }
-                            }
-                            out.qtype = NcQuantType::Q4_0;
-                            out.is_fp8 = false;
-                            if (track_prefill_deq)
-                                g.max_deq_elems = std::max(g.max_deq_elems, elems);
-                            out.raw = g.dev_alloc<uint8_t>(q4buf.size(), err);
-                            if (!out.raw) return false;
-                            NC_CUDA_CHECK(cudaMemcpy(out.raw, q4buf.data(), q4buf.size(), cudaMemcpyHostToDevice));
-                            return true;
-                        }
-                    }
                     const size_t nblk = (size_t)N * (size_t)(K / 32);
                     std::vector<uint8_t> qbuf(nblk * 34);
                     nc_quantize_q8_0_host(buf.data(), qbuf.data(), N, K);
@@ -1655,21 +1557,6 @@ struct NcEngine::Impl {
                 if (!st.read_bf16(it.first, dst, elems, err)) return false;
                 if (!apply_qscale_if_present(it.first, it.second, K, dst, err)) return false;
                 row_off += (size_t)it.second;
-            }
-            if (nc_dense_q8_mode() == 2 && K > 0 && (K & 31) == 0) {
-                // Phase 3.7+: same Q8_0 conversion for stacked BF16 (GDP/DSA
-                // fused) - broadened scope only (mode 2, opt-in).
-                const size_t nblk = (size_t)total_N * (size_t)(K / 32);
-                std::vector<uint8_t> qbuf(nblk * 34);
-                nc_quantize_q8_0_host(buf.data(), qbuf.data(), total_N, K);
-                out.qtype = NcQuantType::Q8_0;
-                out.is_fp8 = false;
-                g.max_deq_elems = std::max(g.max_deq_elems, (size_t)total_N * (size_t)K);
-                out.raw = g.dev_alloc<uint8_t>(qbuf.size(), err);
-                if (!out.raw) return false;
-                NC_CUDA_CHECK(cudaMemcpy(out.raw, qbuf.data(), qbuf.size(), cudaMemcpyHostToDevice));
-                stacked = true;
-                return true;
             }
             out.bf16 = g.dev_alloc<__nv_bfloat16>((size_t)total_N * (size_t)K, err);
             if (!out.bf16) return false;
@@ -1790,35 +1677,6 @@ struct NcEngine::Impl {
         if (!upload_linear(g, prefix + ".routed_expert_up_proj.weight", H, L, m.up_proj, err)) return false;
         if (!upload_linear(g, prefix + ".shared_experts.w1.weight", I, H, m.shared_w1, err)) return false;
         if (!upload_linear(g, prefix + ".shared_experts.w2.weight", H, I, m.shared_w2, err)) return false;
-        {   // Phase 3.3b: optional MXFP4-packed shared copies for grouped FP8 prefill
-            static const bool sh_fp8 = []() {
-                const char* e = std::getenv("STRATA_SM89_SHARED_FP8");
-                return e && e[0] == '1';
-            }();
-            if (sh_fp8) {
-                auto pack_one = [&](const std::string& nm, int NN, int KK, uint8_t*& pk, uint8_t*& sc) -> bool {
-                    const size_t elems = (size_t)NN * (size_t)KK;
-                    std::vector<uint16_t> buf(elems);
-                    if (!st.read_bf16(nm, buf.data(), elems, err)) return false;
-                    if (!apply_qscale_if_present(nm, NN, KK, buf.data(), err)) return false;
-                    const size_t nblk = (size_t)NN * (size_t)(KK / 32);
-                    std::vector<uint8_t> packed(nblk * 16), scales(nblk);
-                    nc_pack_mxfp4_host(buf.data(), packed.data(), scales.data(), NN, KK);
-                    pk = g.dev_alloc<uint8_t>(packed.size(), err);
-                    if (!pk) return false;
-                    sc = g.dev_alloc<uint8_t>(scales.size(), err);
-                    if (!sc) return false;
-                    NC_CUDA_CHECK(cudaMemcpy(pk, packed.data(), packed.size(), cudaMemcpyHostToDevice));
-                    NC_CUDA_CHECK(cudaMemcpy(sc, scales.data(), scales.size(), cudaMemcpyHostToDevice));
-                    return true;
-                };
-                if (!pack_one(prefix + ".shared_experts.w1.weight", I, H, m.sh1_packed, m.sh1_scale) ||
-                    !pack_one(prefix + ".shared_experts.w2.weight", H, I, m.sh2_packed, m.sh2_scale))
-                    return false;
-                m.shared_fp8_ready = true;
-            }
-        }
-
         m.slices.resize((size_t)E);
         for (int e = 0; e < E; ++e) {
             std::string ep = prefix + ".experts." + std::to_string(e);
@@ -2848,22 +2706,6 @@ struct NcEngine::Impl {
                           const __nv_bfloat16* ffn_in, __nv_bfloat16* shared_out, int T,
                           const uint8_t* ffn_q8 = nullptr) {
         const int I = cfg.expert_hidden_dim;
-        // Phase 3.3b experiment: grouped FP8 prefill for the shared expert.
-        // MEASURED NEGATIVE (2026-12-18): MXFP4-packed shared + residual FP8
-        // paired KL @8K = 0.080 nats (gate 0.008) and pp slower (single-group
-        // grid starves SMs: 32 blocks). Kept env-gated OFF; do not enable.
-        {
-            static const bool sh_fp8 = []() {
-                const char* e = std::getenv("STRATA_SM89_SHARED_FP8");
-                return e && e[0] == '1';
-            }();
-            if (sh_fp8 && m.shared_fp8_ready && T >= 32) {
-                nc_mxfp4_shared_fp8(ffn_in, shared_out, m.sh1_packed, m.sh1_scale,
-                                    m.sh2_packed, m.sh2_scale, g.d_identity_ids, g.d_shared_grp,
-                                    g.d_shared_inter, T, cfg.dim, I, cfg.clamp_scale, g.stream);
-                return;
-            }
-        }
         nc_linear(g.cublas, ffn_in, m.shared_w1, g.d_shared_inter, T, g.d_fp8_deq, g.stream, ffn_q8, g.d_act_q8, g.fp8_deq_elems);
         uint8_t* sh_q8 = (T <= 6 && nc_qtype_is_kquant(m.shared_w2.qtype)) ? g.d_act_q8 : nullptr;
         nc_clamped_relu2_inplace(g.d_shared_inter, (int64_t)T * I, cfg.clamp_scale, g.stream, sh_q8, I);
@@ -4655,77 +4497,11 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             avail_b = (avail_b > gran) ? (avail_b - gran) : 0;
         }
         int slots_per_layer = 0;
-        std::vector<int> slots_vec; // Phase 4 Q1-D weighted per-layer slots (empty = uniform)
         if (!gpu_moes.empty()) {
             size_t sum_eb = 0;
             for (auto& pr : gpu_moes) sum_eb += pr.first->eb.total();
             if (sum_eb > 0) slots_per_layer = (int)(avail_b / sum_eb);
             slots_per_layer = std::min(slots_per_layer, cfg_.num_experts);
-        }
-        {
-            // Q1-D: weighted slots from eprof hits. Floors: main layers 50% of
-            // uniform, MTP (mi<0) the uniform share; remaining bytes greedily
-            // by marginal hit gain (next-hottest expert hits / eb). Opt-in
-            // STRATA_SM89_WEIGHTED_SLOTS=1; validation = bench hit% + tg.
-            static const bool weighted = []() {
-                const char* e = std::getenv("STRATA_SM89_WEIGHTED_SLOTS");
-                return e && e[0] == '1';
-            }();
-            if (weighted && !opts.elastic && slots_per_layer > 0 && placement_.eprof_loaded &&
-                !impl_->eprof_counts.empty()) {
-                slots_vec.assign(gpu_moes.size(), slots_per_layer);
-                size_t used_b = 0;
-                std::vector<std::vector<uint64_t>> sorted_hits(gpu_moes.size());
-                bool any_hits = false;
-                for (size_t i = 0; i < gpu_moes.size(); ++i) {
-                    const int mi = gpu_moes[i].second;
-                    const size_t eb = gpu_moes[i].first->eb.total();
-                    if (mi < 0) {
-                        used_b += (size_t)slots_per_layer * eb;
-                        continue;
-                    }
-                    slots_vec[i] = slots_per_layer / 2;
-                    used_b += (size_t)slots_vec[i] * eb;
-                    const uint64_t* row = impl_->eprof_counts.data() + (size_t)mi * cfg_.num_experts;
-                    sorted_hits[i].assign(row, row + cfg_.num_experts);
-                    std::sort(sorted_hits[i].begin(), sorted_hits[i].end(), std::greater<uint64_t>());
-                    if (!sorted_hits[i].empty() && sorted_hits[i][0] > 0) any_hits = true;
-                }
-                if (any_hits && avail_b > used_b) {
-                    size_t rem_b = avail_b - used_b;
-                    for (;;) {
-                        int best = -1;
-                        uint64_t best_gain = 0;
-                        for (size_t i = 0; i < gpu_moes.size(); ++i) {
-                            if (gpu_moes[i].second < 0) continue;
-                            const int s = slots_vec[i];
-                            if (s >= cfg_.num_experts) continue;
-                            if (rem_b < gpu_moes[i].first->eb.total()) continue;
-                            const uint64_t gn = (s < (int)sorted_hits[i].size())
-                                                    ? sorted_hits[i][(size_t)s] : 0;
-                            // Phase 5 fix: gain per byte (research Q1-D requires
-                            // normalisation by eb.total()); cross-multiplied to
-                            // stay exact in integers.
-                            const size_t eb_i = gpu_moes[i].first->eb.total();
-                            if (gn == 0) continue; // zero-gain slots stay unallocated
-                            const bool better = best < 0 ||
-                                (__int128)gn * gpu_moes[(size_t)best].first->eb.total() >
-                                    (__int128)best_gain * eb_i;
-                            if (better) { best_gain = gn; best = (int)i; }
-                        }
-                        if (best < 0) break;
-                        slots_vec[(size_t)best] += 1;
-                        rem_b -= gpu_moes[(size_t)best].first->eb.total();
-                    }
-                    int mn = slots_per_layer, mx = slots_per_layer;
-                    for (int s : slots_vec) { mn = std::min(mn, s); mx = std::max(mx, s); }
-                    std::fprintf(stderr,
-                                 "[nc] weighted expert slots (eprof): min=%d max=%d uniform=%d\n",
-                                 mn, mx, slots_per_layer);
-                } else {
-                    slots_vec.clear();
-                }
-            }
         }
         if (opts.elastic && !gpu_moes.empty() && slots_per_layer > 0) {
             size_t total_exp_bytes = 0;
@@ -4748,27 +4524,18 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             }
         }
         placement_.vram_slots_per_moe[(size_t)gi] = slots_per_layer;
-        if (!slots_vec.empty()) { // Phase 5 fix: telemetry must not report the
-                                  // uniform value when weighted slots are live;
-                                  // store the mean (min/max logged above).
-            long long sum = 0;
-            for (int s : slots_vec) sum += s;
-            placement_.vram_slots_per_moe[(size_t)gi] =
-                (int)((sum + (long long)slots_vec.size() / 2) / (long long)slots_vec.size());
-        }
         for (size_t moe_i = 0; moe_i < gpu_moes.size(); ++moe_i) {
             auto& pr = gpu_moes[moe_i];
             MoeLayerWeights* mp = pr.first;
             const int mi = pr.second;
-            const int slots_i = slots_vec.empty() ? slots_per_layer : slots_vec[moe_i];
             const uint64_t* hot_ptr = (placement_.eprof_loaded && mi >= 0 && mi < cfg_.num_moe_layers)
                 ? (impl_->eprof_counts.data() + (size_t)mi * cfg_.num_experts) : nullptr;
             const bool use_gguf_exp = (mp->gguf_src != nullptr);
             PeerCtx* peer_arg = (gi == 0 && impl_->peer.active()) ? &impl_->peer : nullptr;
             int peer_sl_arg   = (gi == 0 && impl_->peer.active()) ? peer_slots_per_layer : 0;
             bool ok = use_gguf_exp
-                ? impl_->gguf_load_moe_experts_placed(g, *mp, cfg_, slots_i, opts.promote_thresh, err, peer_arg, peer_sl_arg, hot_ptr)
-                : impl_->load_moe_experts_placed(g, *mp, cfg_, slots_i, opts.promote_thresh, err, peer_arg, peer_sl_arg, hot_ptr);
+                ? impl_->gguf_load_moe_experts_placed(g, *mp, cfg_, slots_per_layer, opts.promote_thresh, err, peer_arg, peer_sl_arg, hot_ptr)
+                : impl_->load_moe_experts_placed(g, *mp, cfg_, slots_per_layer, opts.promote_thresh, err, peer_arg, peer_sl_arg, hot_ptr);
             if (!ok) return false;
             if (opts.promote_thresh > 0 && !mp->pinned_mxfp4_no_host) {
                 NC_CUDA_CHECK(cudaEventCreateWithFlags(&mp->promo_ev, cudaEventDisableTiming));
@@ -5282,6 +5049,17 @@ bool NcEngine::deserialize_state(const uint8_t* data, size_t size, std::string& 
         if (gl.d_saved_last_h != nullptr &&
             !copy_in(data + h_off, gl.d_saved_last_h, (size_t)cfg_.dim * 2, (int)impl_->gpus.size() - 1)) return false;
     }
+    // Phase 7 cleanup: FP8 idx-cache rebuild after restore (was duplicated
+    // verbatim for trunk and MTP caches).
+    auto requantize_fp8 = [&](const DsaCache& dc, int rows, int slot) -> bool {
+        if (dc.idx_k_fp8 == nullptr) return true;
+        auto& gg = impl_->gpus[(size_t)slot];
+        NC_CUDA_CHECK(cudaSetDevice(gg.dev_id));
+        nc_idx_k_cache_quantize_rows(dc.idx_k_cache, cfg_.dsa_head_dim, 0,
+                                     dc.idx_k_fp8, dc.idx_k_scale, 0,
+                                     rows, cfg_.dsa_head_dim, gg.stream);
+        return true;
+    };
     for (int di = 0; di < h.num_dsa; ++di) {
         const auto& dc = impl_->dsa_caches[(size_t)di];
         const int slot = dsa_gpu[(size_t)di];
@@ -5289,13 +5067,7 @@ bool NcEngine::deserialize_state(const uint8_t* data, size_t size, std::string& 
         if (!copy_in(data + sp.k, dc.k_cache, (size_t)h.pos * kv_row_b, slot) ||
             !copy_in(data + sp.v, dc.v_cache, (size_t)h.pos * kv_row_b, slot) ||
             !copy_in(data + sp.idx, dc.idx_k_cache, (size_t)h.pos * idx_row_b, slot)) return false;
-        if (dc.idx_k_fp8 != nullptr) { // Phase 6 (c2): rebuild FP8 cache (not serialized)
-            auto& gg = impl_->gpus[(size_t)slot];
-            NC_CUDA_CHECK(cudaSetDevice(gg.dev_id));
-            nc_idx_k_cache_quantize_rows(dc.idx_k_cache, cfg_.dsa_head_dim, 0,
-                                         dc.idx_k_fp8, dc.idx_k_scale, 0,
-                                         h.pos, cfg_.dsa_head_dim, gg.stream);
-        }
+        if (!requantize_fp8(dc, h.pos, slot)) return false; // FP8 cache rebuilt, not serialized
     }
     if (impl_->mtp.loaded) {
         const auto& dc = impl_->mtp.cache;
@@ -5303,13 +5075,7 @@ bool NcEngine::deserialize_state(const uint8_t* data, size_t size, std::string& 
         if (!copy_in(data + mtp_span.k, dc.k_cache, (size_t)h.mtp_pos * kv_row_b, slot) ||
             !copy_in(data + mtp_span.v, dc.v_cache, (size_t)h.mtp_pos * kv_row_b, slot) ||
             !copy_in(data + mtp_span.idx, dc.idx_k_cache, (size_t)h.mtp_pos * idx_row_b, slot)) return false;
-        if (dc.idx_k_fp8 != nullptr) { // Phase 6 (c2): rebuild MTP FP8 cache
-            auto& gg = impl_->gpus[(size_t)slot];
-            NC_CUDA_CHECK(cudaSetDevice(gg.dev_id));
-            nc_idx_k_cache_quantize_rows(dc.idx_k_cache, cfg_.dsa_head_dim, 0,
-                                         dc.idx_k_fp8, dc.idx_k_scale, 0,
-                                         h.mtp_pos, cfg_.dsa_head_dim, gg.stream);
-        }
+        if (!requantize_fp8(dc, h.mtp_pos, slot)) return false;
     }
     for (auto& g : impl_->gpus) {
         cudaSetDevice(g.dev_id);

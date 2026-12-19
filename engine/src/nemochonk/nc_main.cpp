@@ -965,18 +965,13 @@ int main(int argc, char** argv) {
         else if (a == "--system") system_msg = nx();
         else if (a == "--reasoning") reasoning_effort = nx();
         else if (a == "--prompt") prompt_txt = nx();
-        else if (a == "--prompt-file") { // Phase 6: long-context tests (arg size limits)
-            const std::string path = nx();
-            std::ifstream in(path, std::ios::binary);
-            if (!in) { std::fprintf(stderr, "--prompt-file: cannot open %s\n", path.c_str()); return 2; }
-            prompt_txt.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-        }
         else if (a == "--ids") ids_csv = nx();
-        else if (a == "--ids-file") { // Phase 6: exact long-context cuts
+        else if (a == "--prompt-file" || a == "--ids-file") { // Phase 6: long-context tests (arg size limits)
             const std::string path = nx();
             std::ifstream in(path, std::ios::binary);
-            if (!in) { std::fprintf(stderr, "--ids-file: cannot open %s\n", path.c_str()); return 2; }
-            ids_csv.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            if (!in) { std::fprintf(stderr, "%s: cannot open %s\n", a.c_str(), path.c_str()); return 2; }
+            std::string& dst = (a == "--prompt-file") ? prompt_txt : ids_csv;
+            dst.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         }
         else if (a == "--gen") gen_n = std::atoi(nx().c_str());
         else if (a == "--gpus") num_gpus_flag = std::atoi(nx().c_str());
