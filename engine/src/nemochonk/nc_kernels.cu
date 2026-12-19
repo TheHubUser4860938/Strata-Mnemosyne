@@ -3032,10 +3032,11 @@ void nc_mqa_attention(const __nv_bfloat16* q,
 #endif
     if (head_dim == 256 && (n_heads & 15) == 0) {
         int n_splits = 1;
-        if (T == 1 && max_kv >= 512) n_splits = 32;
-        else if (T <= 4 && max_kv >= 256) n_splits = 16;
-        else if (T <= 6 && max_kv >= 256) n_splits = 8;
-        else if (T <= 16 && max_kv >= 512) n_splits = 4;
+        // Phase 4 (research (h)): target ~128 blocks so all SMs work at T=1.
+        if (T == 1 && max_kv >= 512) n_splits = 128;
+        else if (T <= 4 && max_kv >= 256) n_splits = 32;
+        else if (T <= 6 && max_kv >= 256) n_splits = 16;
+        else if (T <= 16 && max_kv >= 512) n_splits = 8;
         dim3 grid(T * (n_heads >> 4), n_splits);
         if (kv_type == NcKvType::BF16) {
             k_mqa_attn_mqa16<NcKvType::BF16><<<grid, 512, 0, stream>>>(
@@ -3060,8 +3061,8 @@ void nc_mqa_attention(const __nv_bfloat16* q,
     }
 
     int n_splits = 1;
-    if (T <= 4 && max_kv >= 128) n_splits = 8;
-    else if (T <= 16 && max_kv >= 512) n_splits = 4;
+    if (T <= 4 && max_kv >= 128) n_splits = 16;
+    else if (T <= 16 && max_kv >= 512) n_splits = 8;
 
     dim3 grid(T * n_heads, n_splits);
     if (kv_type == NcKvType::BF16) {

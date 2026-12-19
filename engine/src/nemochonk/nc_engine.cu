@@ -445,6 +445,7 @@ struct GpuCtx {
     cudaStream_t copy_stream = nullptr;
     cublasHandle_t cublas = nullptr;
     std::vector<void*> allocs;
+    size_t total_requested = 0; // Phase 4: sum of dev_alloc bytes (analytic slot sizing)
 
     // Reusable scratch for FP8/K-quant prefill dequant (sm_80+) OR Turing sm_75 FP16 TC prefill fallback
     __nv_bfloat16* d_fp8_deq = nullptr;
@@ -620,6 +621,7 @@ struct GpuCtx {
             return nullptr;
         }
         allocs.push_back(p);
+        total_requested += count * sizeof(T); // Phase 4: analytic slot sizing
         return static_cast<T*>(p);
     }
 
@@ -3052,7 +3054,20 @@ struct NcEngine::Impl {
                 (T >= g.cold_stage_min_t) && g.cold_stage_slots > 0 && g.sm_version >= 80 &&
                 !m.pinned_mxfp4_no_host && !m.slices.empty() &&
                 (m.slices[0].fmt == ExpertFmt::MXFP4 || m.slices[0].fmt == ExpertFmt::KQUANT);
-            for (int e = 0; e < E; ++e) {
+            // Phase 4 (research (d)): launch largest expert groups first to
+            // smooth wave-tail idle gaps (stable: expert-id order on ties).
+            std::vector<int> expert_order;
+            expert_order.reserve((size_t)E);
+            for (int e = 0; e < E; ++e)
+                if (!gpu_buckets[(size_t)e].empty() || !peer_buckets[(size_t)e].empty() ||
+                    !cpu_buckets[(size_t)e].empty())
+                    expert_order.push_back(e);
+            std::stable_sort(expert_order.begin(), expert_order.end(), [&](int a, int b) {
+                const size_t sa = gpu_buckets[(size_t)a].size() + peer_buckets[(size_t)a].size();
+                const size_t sb = gpu_buckets[(size_t)b].size() + peer_buckets[(size_t)b].size();
+                return sa > sb;
+            });
+            for (int e : expert_order) {
                 const auto& gb = gpu_buckets[(size_t)e];
                 if (!gb.empty()) {
                     int slot = m.expert_to_slot[(size_t)e];
@@ -4002,7 +4017,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!(g.d_idx_scores       = g.dev_alloc<float>(idx_tile_rows * (size_t)opts.max_ctx, err))) return false;
         if (!(g.d_idx_topk_scratch = g.dev_alloc<uint32_t>((size_t)2052 + (size_t)opts.max_ctx, err))) return false;
         if (!(g.d_idx_topk         = g.dev_alloc<int32_t>((size_t)Tmax * cfg_.dsa_topk, err))) return false;
-        const size_t max_split_slots = std::max<size_t>((size_t)Tmax, 64u);
+        const size_t max_split_slots = std::max<size_t>((size_t)Tmax, 256u); // Phase 4: headroom for retuned split counts
         if (!(g.d_attn_split_o  = g.dev_alloc<float>(max_split_slots * cfg_.n_heads * cfg_.head_dim, err))) return false;
         if (!(g.d_attn_split_ml = g.dev_alloc<float>(max_split_slots * cfg_.n_heads * 2, err))) return false;
 
@@ -4529,6 +4544,16 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
 
         size_t reserve_b = (size_t)(opts.vram_reserve_gib * 1024.0 * 1024.0 * 1024.0);
         size_t avail_b = (free_b > reserve_b) ? (free_b - reserve_b) : 0;
+        {   // Phase 4 (research Q1-C): analytic avail from total VRAM minus
+            // requested-bytes counter (deterministic; cudaMemGetInfo free
+            // fluctuates ±hundreds of MiB with desktop/other processes,
+            // swinging slots ±5 run-to-run). 768 MiB allowance covers CUDA
+            // context + VMM-mapped KV + fragmentation not seen by dev_alloc.
+            const size_t kAllowance = (size_t)768 << 20;
+            const size_t analytic_used = g.total_requested + reserve_b + kAllowance;
+            const size_t analytic_avail = (tot_b > analytic_used) ? (tot_b - analytic_used) : 0;
+            avail_b = std::min(avail_b, analytic_avail);
+        }
         if (opts.vram_experts_cap_gib >= 0.0) {
             size_t cap_b = (size_t)(opts.vram_experts_cap_gib * 1024.0 * 1024.0 * 1024.0);
             avail_b = std::min(avail_b, cap_b);
