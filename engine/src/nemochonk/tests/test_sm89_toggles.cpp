@@ -180,7 +180,7 @@ int main(int argc, char** argv) {
         chk("cold_first", t.cold_first, 1);
     }
     if (std::strcmp(kase, "defaults") == 0) {
-        chk("pcie_min_exp_toks", t.pcie_min_exp_toks, 0);
+        chk("pcie_min_exp_toks", t.pcie_min_exp_toks, 8);
         chk("cold_bufs", t.cold_bufs, 2);
         chk("cold_first", t.cold_first, 0);
     }

@@ -31,7 +31,7 @@ struct Sm89Toggles {
     bool kcopy = false;          // KCOPY=1 on (Part B3: mapped-memory MoE packets, no H2D memcpy)
     bool cpu_zerocopy = false;   // CPU_ZEROCOPY=1 on (Part B3: mapped CPU latent ring read by nc_add_f32)
     bool l2_scratch = false;     // L2_SCRATCH=1 on (Part B7: decode scratch in persisting-L2 arena head)
-    int pcie_min_exp_toks = 0;   // PCIE_MIN_EXP_TOKS >=0 (Part C: cold experts with <=N tokens go to CPU pool)
+    int pcie_min_exp_toks = 8;   // PCIE_MIN_EXP_TOKS >=0 (Part C: cold experts with <=N tokens go to CPU pool; measured +10% pp)
     int cold_bufs = 2;           // COLD_BUFS 2|3|4 (Part C: ping-pong staging buffers)
     bool cold_first = false;     // COLD_FIRST=1 on (Part C: queue cold batch 0 before hot experts)
     enum PinMode { PIN_BG, PIN_SYNC, PIN_OFF } pin_mode = PIN_BG;
@@ -98,7 +98,7 @@ inline const Sm89Toggles& nc_sm89_toggles()
         v.kcopy = parse_bool("STRATA_SM89_KCOPY", false);
         v.cpu_zerocopy = parse_bool("STRATA_SM89_CPU_ZEROCOPY", false);
         v.l2_scratch = parse_bool("STRATA_SM89_L2_SCRATCH", false);
-        { const long n = parse_long("STRATA_SM89_PCIE_MIN_EXP_TOKS", 0);
+        { const long n = parse_long("STRATA_SM89_PCIE_MIN_EXP_TOKS", 8);
           v.pcie_min_exp_toks = n > 0 ? (int)n : 0; }
         { const long n = parse_long("STRATA_SM89_COLD_BUFS", 2);
           v.cold_bufs = (n == 3 || n == 4) ? (int)n : 2; }
