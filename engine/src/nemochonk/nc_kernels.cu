@@ -3324,7 +3324,7 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_accum_batched(
     const int32_t* __restrict__ tok_idx,
     const float* __restrict__ weights,
     float* __restrict__ latent_accum,
-    int latent_dim, int inter_dim) {
+    int latent_dim, int inter_dim, int splits = 1) {
 
     const int task_i = blockIdx.y;
     const int wid    = threadIdx.x >> 5;
@@ -3337,8 +3337,13 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_accum_batched(
     const uint8_t* sp = s2_ptrs[task_i] + (int64_t)row * n_blocks;
     const uint4* xp = reinterpret_cast<const uint4*>(inter_in + (int64_t)task_i * inter_dim);
 
+    // Phase 3.4 Split-K: blockIdx.z selects the k-block segment; partials
+    // land via the existing atomicAdd epilogue (order-free by design).
+    const int seg = (n_blocks + splits - 1) / splits;
+    const int blk0 = (int)blockIdx.z * seg;
+    const int blk1 = min(blk0 + seg, n_blocks);
     float acc = 0.0f;
-    for (int blk = lane; blk < n_blocks; blk += 32) {
+    for (int blk = blk0 + lane; blk < blk1; blk += 32) {
         uint4 wv = nc_ld_cs_u4(wp + blk);
         float sc_half = 0.5f * d_e8m0_to_f32(__ldg(sp + blk));
         acc += dot32_mxfp4_bf16(wv, sc_half, xp + (blk << 2));
@@ -3364,10 +3369,16 @@ void nc_mxfp4_experts_gpu_batched(
         latent_in, d_w1_ptrs, d_s1_ptrs, d_tok_idx, inter_scratch,
         inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
 
-    dim3 g2((latent_dim + 3) / 4, n_tasks);
+    // Phase 3.4: optional Split-K for the narrow-N (768) W2 decode.
+    static const int splits = []() {
+        const char* e = std::getenv("STRATA_SM89_SPLITK");
+        const int n = e ? std::atoi(e) : 1;
+        return (n == 2 || n == 4) ? n : 1;
+    }();
+    dim3 g2((latent_dim + 3) / 4, n_tasks, (unsigned)splits);
     k_mxfp4_w2_accum_batched<<<g2, 128, 0, stream>>>(
         inter_scratch, d_w2_ptrs, d_s2_ptrs, d_tok_idx, d_weights, latent_accum,
-        latent_dim, inter_dim);
+        latent_dim, inter_dim, splits);
 }
 
 // Grouped Prefill W1: decodes each 8-weight word ONCE into 8 regs, multiplies across cnt<=8 tokens (low regs, 0 spills, 0B smem!)
