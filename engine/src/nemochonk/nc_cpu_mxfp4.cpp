@@ -1,5 +1,6 @@
 // engine/src/nemochonk/nc_cpu_mxfp4.cpp - Baseline-ISA CPU expert coordinator with runtime AVX2 / ARM64 NEON / scalar dispatch + Strata S_K gemm_sk_q8_1.
 #include "nc_cpu_mxfp4.hpp"
+#include "nc_toggles.cuh" // Phase 9: THREAD_PIN toggle
 
 #include <algorithm>
 #include <chrono>
@@ -1046,6 +1047,18 @@ void CpuMxfp4Pool::wait_groups_async() {
 }
 
 void CpuMxfp4Pool::worker_loop(int tid) {
+    if (nc_sm89_toggles().thread_pin) {
+        // Phase 9: pin to a physical core (SMT siblings excluded when the
+        // online count is even, e.g. 9800X3D 16 logical = 8 physical).
+        const long online = sysconf(_SC_NPROCESSORS_ONLN);
+        if (online >= 2) {
+            const int phys = (online % 2 == 0) ? (int)(online / 2) : (int)online;
+            cpu_set_t set;
+            CPU_ZERO(&set);
+            CPU_SET(tid % phys, &set);
+            (void)sched_setaffinity(0, sizeof(set), &set); // best-effort
+        }
+    }
     uint64_t seen = 0;
     while (true) {
         uint64_t cur = epoch_.load(std::memory_order_acquire);

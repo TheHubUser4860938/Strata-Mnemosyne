@@ -18,6 +18,7 @@ struct Sm89Toggles {
     bool dense_q8 = false;       // effective: !(DENSE_Q8=0) && fast
     bool dense_head = true;      // DENSE_Q8_HEAD=0 off (raw; gated by dense_q8)
     bool idx_fp8 = false;        // IDX_FP8=1 on
+    bool thread_pin = false;     // THREAD_PIN=1 pin miss-pool workers to physical cores
     enum PinMode { PIN_BG, PIN_SYNC, PIN_OFF } pin_mode = PIN_BG;
     int splitk = 1;              // SPLITK 2|4 else 1
     int grp_cap_tc = 64;         // GRP_CAP_TC >0 else 64
@@ -44,6 +45,7 @@ inline const Sm89Toggles& nc_sm89_toggles()
         v.dense_q8 = !is0("STRATA_SM89_DENSE_Q8") && v.fast;
         v.dense_head = !is0("STRATA_SM89_DENSE_Q8_HEAD");
         v.idx_fp8 = is1("STRATA_SM89_IDX_FP8");
+        v.thread_pin = is1("STRATA_SM89_THREAD_PIN");
         if (const char* pe = env("STRATA_SM89_PIN")) {
             if (std::strcmp(pe, "sync") == 0) v.pin_mode = Sm89Toggles::PIN_SYNC;
             else if (pe[0] == '0') v.pin_mode = Sm89Toggles::PIN_OFF;
@@ -80,12 +82,12 @@ inline void nc_sm89_toggles_print()
     const Sm89Toggles& t = nc_sm89_toggles();
     std::fprintf(stderr,
         "[nc] sm89 toggles: fast=%d hugepage=%d l2=%d ldcs=%d maxl1=%d pin=%s det=%d "
-        "dense_q8=%d head=%d idx_fp8=%d splitk=%d grp_tc=%d grp_base=%d fp8gemm=%d "
+        "dense_q8=%d head=%d idx_fp8=%d tpin=%d splitk=%d grp_tc=%d grp_base=%d fp8gemm=%d "
         "fp8_bn=%d fp8_stages=%d vrallow_mib=%ld\n",
         (int)t.fast, (int)(t.fast && t.hugepage), (int)(t.fast && t.l2), (int)t.ldcs,
         (int)t.maxl1, t.pin_mode == Sm89Toggles::PIN_SYNC ? "sync"
                       : t.pin_mode == Sm89Toggles::PIN_OFF ? "off" : "bg",
-        (int)t.deterministic, (int)t.dense_q8, (int)t.dense_head, (int)t.idx_fp8,
+        (int)t.deterministic, (int)t.dense_q8, (int)t.dense_head, (int)t.idx_fp8, (int)t.thread_pin,
         t.splitk, t.grp_cap_tc, t.grp_cap_base, t.fp8gemm_raw, t.fp8_bn,
         t.fp8_stages, t.vram_allowance_mib);
 }

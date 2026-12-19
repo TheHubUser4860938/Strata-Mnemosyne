@@ -5579,7 +5579,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_cpu_mxfp4.cpp",
-     "line": 200,
+     "line": 201,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -83225,7 +83225,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 57,
+     "line": 59,
      "backend": "cuda-hip",
      "fn": "env"
     }
@@ -83242,8 +83242,8 @@
    "first_commit": "4c3afb0be6",
    "first_date": "2026-12-18",
    "since": null,
-   "last_commit": "4c3afb0be6",
-   "last_date": "2026-12-18",
+   "last_commit": "ca8191b98f",
+   "last_date": "2026-12-19",
    "status": "",
    "owner": "",
    "note": "",
@@ -83258,7 +83258,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 65,
+     "line": 67,
      "backend": "cuda-hip",
      "fn": "env"
     }
@@ -83275,8 +83275,8 @@
    "first_commit": "4c3afb0be6",
    "first_date": "2026-12-18",
    "since": null,
-   "last_commit": "4c3afb0be6",
-   "last_date": "2026-12-18",
+   "last_commit": "ca8191b98f",
+   "last_date": "2026-12-19",
    "status": "",
    "owner": "",
    "note": "",
@@ -83291,13 +83291,13 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 67,
+     "line": 69,
      "backend": "cuda-hip",
      "fn": "env"
     },
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 67,
+     "line": 69,
      "backend": "cuda-hip",
      "fn": "env"
     }
@@ -83314,8 +83314,8 @@
    "first_commit": "4c3afb0be6",
    "first_date": "2026-12-18",
    "since": null,
-   "last_commit": "4c3afb0be6",
-   "last_date": "2026-12-18",
+   "last_commit": "ca8191b98f",
+   "last_date": "2026-12-19",
    "status": "",
    "owner": "",
    "note": "",
@@ -83330,13 +83330,13 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 55,
+     "line": 57,
      "backend": "cuda-hip",
      "fn": "env"
     },
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 55,
+     "line": 57,
      "backend": "cuda-hip",
      "fn": "env"
     }
@@ -83353,7 +83353,7 @@
    "first_commit": "5ac69c0d2f",
    "first_date": "2026-12-19",
    "since": null,
-   "last_commit": "5ac69c0d2f",
+   "last_commit": "ca8191b98f",
    "last_date": "2026-12-19",
    "status": "",
    "owner": "",
@@ -83369,13 +83369,13 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 53,
+     "line": 55,
      "backend": "cuda-hip",
      "fn": "env"
     },
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 53,
+     "line": 55,
      "backend": "cuda-hip",
      "fn": "env"
     }
@@ -83394,7 +83394,7 @@
    "first_commit": "5ac69c0d2f",
    "first_date": "2026-12-19",
    "since": null,
-   "last_commit": "5ac69c0d2f",
+   "last_commit": "ca8191b98f",
    "last_date": "2026-12-19",
    "status": "",
    "owner": "",
@@ -83410,7 +83410,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 41,
+     "line": 42,
      "backend": "cuda-hip",
      "fn": "env"
     }
@@ -83427,8 +83427,8 @@
    "first_commit": "6570ca29a0",
    "first_date": "2026-12-18",
    "since": null,
-   "last_commit": "6570ca29a0",
-   "last_date": "2026-12-18",
+   "last_commit": "ca8191b98f",
+   "last_date": "2026-12-19",
    "status": "",
    "owner": "",
    "note": "",
@@ -83478,7 +83478,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 47,
+     "line": 49,
      "backend": "cuda-hip",
      "fn": "env"
     }
@@ -83495,8 +83495,8 @@
    "first_commit": "ecd111f715",
    "first_date": "2026-12-18",
    "since": null,
-   "last_commit": "ecd111f715",
-   "last_date": "2026-12-18",
+   "last_commit": "ca8191b98f",
+   "last_date": "2026-12-19",
    "status": "",
    "owner": "",
    "note": "",
@@ -83511,13 +83511,13 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 51,
+     "line": 53,
      "backend": "cuda-hip",
      "fn": "env"
     },
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 51,
+     "line": 53,
      "backend": "cuda-hip",
      "fn": "env"
     }
@@ -83534,8 +83534,8 @@
    "first_commit": "04031c1af7",
    "first_date": "2026-12-18",
    "since": null,
-   "last_commit": "04031c1af7",
-   "last_date": "2026-12-18",
+   "last_commit": "ca8191b98f",
+   "last_date": "2026-12-19",
    "status": "",
    "owner": "",
    "note": "",
@@ -83550,7 +83550,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_toggles.cuh",
-     "line": 69,
+     "line": 71,
      "backend": "cuda-hip",
      "fn": "env"
     }
@@ -83569,8 +83569,8 @@
    "first_commit": "9a0e0b605c",
    "first_date": "2026-12-18",
    "since": null,
-   "last_commit": "9a0e0b605c",
-   "last_date": "2026-12-18",
+   "last_commit": "ca8191b98f",
+   "last_date": "2026-12-19",
    "status": "",
    "owner": "",
    "note": "",

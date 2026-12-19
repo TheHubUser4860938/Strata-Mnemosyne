@@ -165,6 +165,10 @@ if(_nc_is_x86)
 endif()
 
 option(NEMOCHONK_PTXAS_VERBOSE "Pass --ptxas-options=-v to nvcc to inspect register usage and spills" OFF)
+## DLTO tested Phase 9 (2026-12-19) and NOT adopted: -dlto conflicts with
+## CMake -gencode sm_89 (needs code=lto_89), forces PTX JIT at load, and
+## device code is dominated by nc_kernels.cu so cross-TU inlining upside is
+## minimal on sm_89. Do not re-add without a profiled cross-TU bottleneck.
 set(_nc_cuda_extra_flags "")
 if(CMAKE_CUDA_ARCHITECTURES MATCHES "(^|;)(61)([-;]|$)")
   list(APPEND _nc_cuda_extra_flags -Wno-deprecated-gpu-targets)

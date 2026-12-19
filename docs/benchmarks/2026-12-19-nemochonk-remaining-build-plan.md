@@ -223,3 +223,35 @@ free_b delta after Phase 2, not assumed from gap.
   priorities/hugepages done; zero-copy dual-path, ADAPT_OVERLAP,
   megakernel, io_uring, thread pinning, locked clocks, connection
   tuning NOT done; CPU_MISS_MAX_M reserved-unimplemented.
+
+## Phase 9 execution results (2026-12-19, remaining-items sweep)
+
+- Multi-stream >50KB SMEM: closed by measurement - PTXAS max SMEM over
+  all sm_89 instances is 41.5 KB (Phase 8 gate), so concurrent
+  compute+copy kernels cannot hit the 1-CTA/SM cliff.
+- M-threshold FP8 dispatch: measured pp512 FP8 on/off identical
+  (564.5 vs 561.7 rep2), pp2048 FP8 +4..33% (rep variance). FP8 never
+  loses >=512; existing T>=32 grouped gate stands. Closed.
+- cp.async stages sweep pp8192: 2/3/4 within noise (pp rep2
+  3185/3122/3083). Default 3 stands; wave-gating unnecessary. Closed.
+- CUDA_DEVICE_MAX_CONNECTIONS=32: tg 84.2/86.2 vs default 88.9/82.9 -
+  noise. Closed.
+- DLTO: tested, REJECTED. -dlto conflicts with CMake -gencode sm_89
+  (needs code=lto_89; CMake 4.4 rejects 89-dlto arch), forces PTX JIT
+  at load, device code dominated by nc_kernels.cu. Option removed,
+  verdict recorded in CMakeLists.
+- Thread pinning (STRATA_SM89_THREAD_PIN=1, pool workers -> physical
+  cores): tg@128k 80.2/83.1 vs off 80.4/81.0 - neutral, opt-in/off.
+- Sampling fallback counter in live serve log: 0 firings. Full device
+  renorm port unnecessary at recommended settings. Closed.
+- Still deferred with triggers: Stream-K / CTA swizzle / warp
+  specialization / MLI overlap / zero-copy dual-path PCIe (all need
+  ncu profile evidence; counters blocked by ERR_NVGPUCTRPERM, locked
+  clocks need root - both admin actions on the user side); DA-MoE
+  (group-cap sweep showed insensitivity); CPU_MISS_MAX_M crossover
+  (needs per-M timing data); io_uring loader (load is 15-18 s, solved
+  enough); Marlin layout N/A (checkpoint is native MXFP4-packed).
+- GDDR/EDC: same-config bench repeats across this program stay within
+  ~±3% - no throttling evidence. Uniform-register audit: SASS UR*
+  instructions present in binary (cuobjdump count recorded in session);
+  systematic UGPR budgeting not done (profile-gated, low expected value).
