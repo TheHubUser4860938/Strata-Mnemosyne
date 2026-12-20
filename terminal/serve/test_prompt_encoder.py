@@ -86,6 +86,8 @@ class Served(unittest.TestCase):
         svc = Service(MockEngine(tok, "</think>\n\nok", max_context=1 << 20), tok, template)
         full = Service(MockEngine(tok, "</think>\n\nok", max_context=1 << 20), tok, template)
         full.prompts = None                                        # the reference: a full encode every time
+        svc.continuity = None                                      # PromptEncoder in isolation (continuity has its own tests)
+        full.continuity = None
         self.assertIsNotNone(svc.prompts)
         msgs = [{"role": "system", "content": "Explain tags."}]
         for turn in range(5):
@@ -98,7 +100,9 @@ class Served(unittest.TestCase):
 
     def service(self, max_context=1 << 22):
         tok = ByteTokenizer()
-        return Service(MockEngine(tok, "ok", max_context=max_context), tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        svc = Service(MockEngine(tok, "ok", max_context=max_context), tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        svc.continuity = None                                      # PromptEncoder in isolation (continuity has its own tests)
+        return svc
 
     def test_another_conversation_does_not_evict_the_first(self):
         """A subagent beside the main conversation: every rendered prompt starts with the template's header, which
@@ -122,6 +126,7 @@ class Served(unittest.TestCase):
         refused = msgs + [{"role": "assistant", "content": "a"}, {"role": "user", "content": "more " * 20}]
         full = self.service(max_context=4096)
         full.prompts = None
+        full.continuity = None
         refused_ids = full.encode_prompt(refused, None, {})
         with self.assertRaisesRegex(ValueError, "exceeds the context"):
             svc.prepare(refused, None, {}, 1 << 20)
@@ -136,6 +141,8 @@ class Served(unittest.TestCase):
         svc = Service(MockEngine(tok, "ok", max_context=1 << 20), tok, template)
         full = Service(MockEngine(tok, "ok", max_context=1 << 20), tok, template)
         full.prompts = None
+        svc.continuity = None                                      # PromptEncoder in isolation (continuity has its own tests)
+        full.continuity = None
         rng = random.Random(567)
         quoted = ThinkTokenizer.SPECIALS + ["<|im_sta", "</thi"]
         words = ["hello ", "é你 ", "x" * 9, "\n", "tool "]

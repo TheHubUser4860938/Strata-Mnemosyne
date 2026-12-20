@@ -641,6 +641,99 @@ class PromptEncoder:
             self.entries = [e for e in self.entries if e[2] != ids]
 
 
+class ContinuityCache:
+    """Token-id continuity across turns: the ids sent back to the engine for a resent chat history.
+
+    PromptEncoder makes re-encoding cheap but returns the canonical full-encode ids, and those differ
+    from the ids the engine actually holds wherever the history contains text the engine generated last
+    turn (re-tokenizing generated text does not reproduce the generated ids, and the engine's prefix
+    reuse keys on ids). So a resent history reused only up to the last generated span.
+
+    This cache keeps, per recent conversation, the engine's state as (text, ids): the rendered prompt
+    that was sent, extended by the detokenized generated text and the generated ids once the turn
+    finishes (`record_generated`). A new rendered prompt that starts with a kept text is sent as those
+    ids verbatim plus a fresh encode of the genuinely new suffix - the engine then sees an exact
+    append onto its live state (or an exact parked-snapshot prefix) instead of a fresh prefill of every
+    generated span. A history the client edited or renames misses and the caller falls back to the
+    canonical encode, so divergence can only cost the reuse, never corrupt it: the engine always
+    compares the ids it is sent against the tokens it holds.
+
+    Suffix tokenization is standalone (not the canonical full-text encode): its first tokens may differ
+    from a full encode at the boundary. That is harmless - the model reads the same text either way,
+    and the boundary is at a turn edge that follows a special token in chat prompts.
+    """
+
+    def __init__(self, tok, keep: int = 8):
+        self.tok, self.keep = tok, keep
+        self.entries: list[dict] = []                # {"text": str, "ids": list[int]}, MRU last
+        self.lock = threading.Lock()
+
+    def encode(self, text: str, plain=(), store: bool = True):
+        """Ids for `text` reusing a kept conversation's engine state, or None (caller encodes canonically).
+        With store, the hit entry advances to this prompt (its generated ids are appended by
+        record_generated when the turn ends)."""
+        plain = tuple(sorted(plain))
+        with self.lock:
+            hit = None
+            for e in reversed(self.entries):
+                if e["text"] and text.startswith(e["text"]):
+                    hit = e
+                    break
+            if hit is None:
+                return None
+            cut = len(hit["text"])
+            base = list(hit["ids"])
+        rest = tuple((max(x - cut, 0), y - cut) for x, y in plain if y > cut)
+        ids = base + self.tok.encode(text[cut:], parse_special=True, plain=rest)
+        if store:
+            with self.lock:
+                if hit in self.entries:              # still kept (not evicted while encoding)
+                    hit["text"], hit["ids"] = text, ids
+                    self.entries.remove(hit)
+                    self.entries.append(hit)
+        return ids
+
+    def register(self, text: str, ids) -> None:
+        """Keep a canonically-encoded prompt as a new conversation's starting state (after an encode miss)."""
+        entry = {"text": text, "ids": list(ids)}
+        with self.lock:
+            # one entry per conversation: drop any entry that is a prefix of, or extends, this text
+            self.entries = [e for e in self.entries
+                            if not (e["text"] and (text.startswith(e["text"]) or e["text"].startswith(text)))]
+            self.entries.append(entry)
+            if self.keep > 0:
+                del self.entries[:-self.keep]
+            else:
+                self.entries.clear()
+
+    def forget(self, ids) -> None:
+        """The prompt with these ids was refused: it is not kept (mirrors PromptEncoder.forget)."""
+        with self.lock:
+            self.entries = [e for e in self.entries if e["ids"] != list(ids)]
+
+    def entry_for(self, ids):
+        """The kept entry whose ids are exactly the prompt ids about to be generated from, or None."""
+        with self.lock:
+            for e in self.entries:
+                if e["ids"] == list(ids):
+                    return e
+        return None
+
+    def record_generated(self, entry, gen_ids, base_ids=None) -> None:
+        """Append a finished turn's generated ids (and their text) to its entry. A no-op if the entry
+        was superseded meanwhile (its ids no longer end with the prompt this generation started from),
+        so an interleaved generation cannot corrupt a newer turn's state."""
+        if entry is None or not gen_ids:
+            return
+        with self.lock:
+            if entry not in self.entries:
+                return
+            if base_ids is not None and entry["ids"] != list(base_ids):
+                return
+            entry["ids"] = entry["ids"] + list(gen_ids)
+            entry["text"] = entry["text"] + self.tok.decode(list(gen_ids))
+
+
 # ------------------------------------------------------------------ the pack's tokenizer/ directory
 def extract(gguf_path, out_dir) -> dict:
     """Write the tokenizer into `<out_dir>/tokenizer/` so the engine never opens the weight shards for it."""

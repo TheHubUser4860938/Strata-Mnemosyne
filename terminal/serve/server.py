@@ -5718,6 +5718,14 @@ class Service:
         # same ids as a full encode: tools/strata_tokenizer.py PromptEncoder).  Tokenizers without resume points
         # encode in full.
         self.prompts = None
+        self.continuity = None
+        if hasattr(tokenizer, "encode") and hasattr(tokenizer, "decode"):
+            # Token-id continuity: ids sent for a resent history reuse the previous turn's prompt AND
+            # generated ids verbatim (the engine's prefix reuse keys on ids; re-tokenizing generated
+            # text does not reproduce them). See ContinuityCache in tools/strata_tokenizer.py.
+            from strata_tokenizer import ContinuityCache
+            slots = conversation_slots(engine)
+            self.continuity = ContinuityCache(tokenizer, keep=slots if slots is not None and slots > 0 else 8)
         if hasattr(tokenizer, "encode_marked") and hasattr(tokenizer, "max_special_len"):
             from strata_tokenizer import PromptEncoder
             # one kept prompt per conversation the engine's cache can hold (--conversation-cache-slots); the
@@ -7262,10 +7270,23 @@ class Service:
         plain = ()
         if changed:
             prompt, plain = unmark_think_literals(prompt, self.literals)
+        # Token-id continuity first: a resent history reuses the previous turn's prompt+generated ids
+        # verbatim, so the engine resumes at the exact end of its state instead of re-prefilling every
+        # generated span. Pictures go through the canonical path (their ids are placeholders the
+        # embeddings path replaces by position). A miss (edited history, first turn) falls through.
+        cont = self.continuity if (store and self.continuity is not None and not images_of(messages)) else None
+        if cont is not None:
+            hit = cont.encode(prompt, plain)
+            if hit is not None:
+                return hit
         if self.prompts is not None:            # #567: only what follows the last special shared with a recent prompt
-            return self.prompts.encode(prompt, plain, store)
-        return self.tok.encode(prompt, parse_special=True, plain=plain) if plain else \
-            self.tok.encode(prompt, parse_special=True)
+            ids = self.prompts.encode(prompt, plain, store)
+        else:
+            ids = self.tok.encode(prompt, parse_special=True, plain=plain) if plain else \
+                self.tok.encode(prompt, parse_special=True)
+        if cont is not None:
+            cont.register(prompt, ids)
+        return ids
 
     @contextlib.contextmanager
     def _turn(self, cancel=None):
@@ -7337,6 +7358,8 @@ class Service:
     def forget_prompt(self, ids):
         if self.prompts is not None:
             self.prompts.forget(ids)
+        if self.continuity is not None:
+            self.continuity.forget(ids)
 
 
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, req=None, cancel=None,
@@ -7887,6 +7910,7 @@ class Service:
         looped, next_loop_check = False, LOOP_CHECK_EVERY       # #728: reasoning that repeats whole passages
         no_effort_hint = False                                  # #8215: a loop was found but no known effort sentence
         raw_ids = []                                    # every generated id (STRATA_DEBUG: dump raw model text)
+        cont_entry = self.continuity.entry_for(ids) if self.continuity is not None else None   # token-id continuity: this turn's generated ids extend its entry at the end
         admission_rejected = False                      # #3040: the engine's batch slots refused it before it read anything
         emb, self.embeddings.path = getattr(self.embeddings, "path", None), None   # this run's to delete now
         img_keys, self.embeddings.keys = getattr(self.embeddings, "keys", None), None
@@ -8563,6 +8587,8 @@ class Service:
             prompt_total = image_prompt_tokens
         else:
             prompt_total = None
+        if cont_entry is not None:
+            self.continuity.record_generated(cont_entry, raw_ids, base_ids=ids)
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
                 "timings": timings, "reasoning_tokens": thinking_n,
                 "reasoning_recoveries": recovery_count}
@@ -8780,8 +8806,10 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
         if cancel.is_set() or len(results) < len(calls):
             done = {**done, "finish": "cancel"}
             break
-        messages.append({"role": "assistant", "content": "".join(text).strip(),
-                         **({"reasoning_content": "".join(reasoning).strip()} if reasoning else {}),
+        # No strip(): the next round re-renders this turn, and its text must stay byte-identical to what
+        # was generated for token-id continuity (engine prefix reuse) to keep matching.
+        messages.append({"role": "assistant", "content": "".join(text),
+                         **({"reasoning_content": "".join(reasoning)} if reasoning else {}),
                          "tool_calls": [{"function": {"name": c.name, "arguments": c.arguments}} for c in calls]})
         messages += [{"role": "tool", "content": r} for r in results]
         if max_rounds and rounds >= max_rounds:   # max_rounds 0: unlimited, the rounds end when the
