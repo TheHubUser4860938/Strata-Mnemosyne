@@ -201,3 +201,4 @@ _tmp_audit/
 
 # spike run-state: ops state on the box, carries conversation facts (owner, 2026-12-12: PII)
 /terminal/spikes/cartridge/state/
+.c-review-results/
