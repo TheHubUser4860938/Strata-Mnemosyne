@@ -1414,7 +1414,15 @@ int main(int argc, char** argv) {
                 int generated = 0;
                 while (generated < bench_tg) {
                     if (next_id == TekkenTokenizer::ID_EOS) next_id = 1500 + (generated % 5000);
-                    if (opts.load_mtp || opts.lookup_min_match > 0) {
+                    if (eng.dmtp5_loaded()) {
+                        std::vector<int> step_toks;
+                        if (!eng.step_dmtp5_greedy(next_id, step_toks, err)) {
+                            std::fprintf(stderr, "BENCH ERROR (dmtp5): %s\n", err.c_str());
+                            return 1;
+                        }
+                        generated += (int)step_toks.size();
+                        next_id = step_toks.back();
+                    } else if (opts.load_mtp || opts.lookup_min_match > 0) {
                         std::vector<int> step_toks;
                         if (!eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)) {
                             std::fprintf(stderr, "BENCH ERROR (mtp): %s\n", err.c_str());
@@ -1437,7 +1445,8 @@ int main(int argc, char** argv) {
                 const auto& st = eng.stats();
                 double hit_pct = st.total_expert_lookups > 0
                     ? (100.0 * (double)(st.vram_expert_hits + st.peer_expert_hits) / (double)st.total_expert_lookups) : 0.0;
-                const char* mode_lbl = (opts.load_mtp && opts.lookup_min_match > 0) ? "MTP+Lookup"
+                const char* mode_lbl = eng.dmtp5_loaded() ? "DMTP5"
+                                     : (opts.load_mtp && opts.lookup_min_match > 0) ? "MTP+Lookup"
                                      : (opts.load_mtp ? "MTP" : (opts.lookup_min_match > 0 ? "Lookup" : "Base"));
                 std::printf("| %s | %d | %d | %d | %.2f | %.2f | %.1f%% | %llu |\n",
                             mode_lbl,
