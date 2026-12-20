@@ -101,6 +101,11 @@ set(_nc_core_srcs
   nc_kquant_kernels.cu
   nc_engine.cu
 )
+# .strata pack reader (vendored from upstream ncx; used for the DMTP-5 drafter shard).
+find_library(_nc_zstd_lib NAMES zstd)
+if(_nc_zstd_lib)
+  list(APPEND _nc_core_srcs ncx_pack.cpp)
+endif()
 if(_nc_is_x86)
   # Isolate AVX2+FMA+F16C strictly to runtime-dispatched x86 TUs (never compile baseline TUs or sk_codecs.cpp unconditionally with AVX2)
   list(APPEND _nc_core_srcs
@@ -124,6 +129,10 @@ target_include_directories(nemochonk_core PUBLIC
   PRIVATE
   ${_engine_root}/src/quant
 )
+if(_nc_zstd_lib)
+  target_link_libraries(nemochonk_core PUBLIC ${_nc_zstd_lib})
+  target_compile_definitions(nemochonk_core PUBLIC NC_HAVE_ZSTD=1)
+endif()
 if(NEMOCHONK_HIP)
   set(_nc_hip_compat "${_engine_root}/include/strata/hip_compat")
   set_source_files_properties(nc_kernels.cu nc_kquant_kernels.cu nc_engine.cu nc_main.cpp nc_unit_test.cpp PROPERTIES LANGUAGE HIP)

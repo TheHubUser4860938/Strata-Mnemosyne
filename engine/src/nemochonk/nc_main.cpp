@@ -1,6 +1,9 @@
 // engine/src/nemochonk/nc_main.cpp - `strata-nemochonk` native Strata CLI, benchmark runner, and --serve protocol.
 #include "nc_config.hpp"
 #include "nc_engine.hpp"
+#ifdef NC_HAVE_ZSTD
+#include "ncx_pack.hpp"
+#endif
 #include "nc_tekken.hpp"
 #include "nc_http_server.hpp"
 #include "nc_sampling.hpp"
@@ -951,6 +954,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
 int main(int argc, char** argv) {
     NcEngineOpts opts;
     std::string chat_msg, system_msg, prompt_txt, ids_csv, image_path;
+    std::string dmtp5_info_path;
     std::string dump_prompt_ids_path; // Phase 6: --dump-prompt-ids
     std::string reasoning_effort = "low";
     std::string pp_csv = "512,2048";
@@ -1037,6 +1041,7 @@ int main(int argc, char** argv) {
         else if (a == "--seed") { uint64_t uv = seed; if (parse_u64_safe(nx(), uv)) seed = uv; }
         else if (a == "--mtp") opts.load_mtp = (std::atoi(nx().c_str()) != 0);
         else if (a == "--mtp-dir" || a == "--mtp-gguf") { opts.mtp_dir = nx(); opts.load_mtp = true; }
+        else if (a == "--dmtp5-info") dmtp5_info_path = nx();
         else if (a == "--mtp-depth") opts.mtp_depth = std::atoi(nx().c_str());
         else if (a == "--mtp-adaptive") opts.mtp_adaptive = (std::atoi(nx().c_str()) != 0);
         else if (a == "--cuda-graph") opts.cuda_graph = (std::atoi(nx().c_str()) != 0) ? 1 : 0;
@@ -1052,6 +1057,54 @@ int main(int argc, char** argv) {
         else if (a == "--repeats") bench_repeats = std::atoi(nx().c_str());
         else { std::fprintf(stderr, "Unknown argument: %s\n", a.c_str()); print_usage(); return 2; }
     }
+
+    if (!dmtp5_info_path.empty()) {
+        // Inventory a .strata pack (DMTP-5 shard) without touching the GPU: sections,
+        // manifest keys, sec1 tensor codecs/shapes, expert directory codecs.
+#ifdef NC_HAVE_ZSTD
+        ncx::Pack pk;
+        std::string perr;
+        if (!pk.open(dmtp5_info_path, perr)) { std::fprintf(stderr, "dmtp5-info open: %s\n", perr.c_str()); return 1; }
+        if (!pk.read_sec1(perr)) { std::fprintf(stderr, "dmtp5-info read_sec1: %s\n", perr.c_str()); return 1; }
+        std::printf("profile=%u size=%llu\n", pk.profile, (unsigned long long)pk.size);
+        for (int i = 0; i < 6; ++i)
+            std::printf("sec%d off=%llu len=%llu\n", i, (unsigned long long)pk.sec_off[i], (unsigned long long)pk.sec_len[i]);
+        std::printf("manifest keys:");
+        for (auto& kv : pk.manifest.obj) std::printf(" %s", kv.first.c_str());
+        std::printf("\nn_experts=%d moe_ids=%zu experts=%zu tensors=%zu\n", pk.n_experts,
+                    pk.moe_ids.size(), pk.experts.size(), pk.tensors.size());
+        if (const ncx::Json* s2 = pk.manifest.get("section2_layout")) {
+            std::printf("section2_layout keys:");
+            if (s2->type == ncx::Json::Obj) for (auto& kv : s2->obj) std::printf(" %s", kv.first.c_str());
+            std::printf("\n");
+            if (const ncx::Json* ji = s2->get("draft32k_ids_i32"))
+                std::printf("draft32k_ids_i32 offset=%lld bytes=%lld\n", (long long)ji->get("offset")->i64(), (long long)ji->get("bytes")->i64());
+            if (const ncx::Json* js = s2->get("draft32k_mxfp4_slab"))
+                std::printf("draft32k_mxfp4_slab offset=%lld bytes=%lld\n", (long long)js->get("offset")->i64(), (long long)js->get("bytes")->i64());
+        } else {
+            std::printf("section2_layout: ABSENT\n");
+        }
+        int hist[256] = {};
+        for (auto& x : pk.experts) { hist[x.c1]++; hist[x.c2]++; }
+        std::printf("expert codec histogram (c1+c2):");
+        for (int i = 0; i < 256; ++i) if (hist[i]) std::printf(" %d:%d", i, hist[i]);
+        std::printf("\nsec1 tensors (mtp/dmtp5 + first 12):\n");
+        int shown = 0;
+        for (auto& t : pk.tensors) {
+            const bool rel = t.name.find("mtp") != std::string::npos || t.name.find("dmtp5") != std::string::npos;
+            if (!rel && shown >= 12) continue;
+            if (rel) ++shown;
+            std::printf("  %-52s fmt=%-8s code=%2d shape=[", t.name.c_str(), t.fmt.c_str(), t.code);
+            for (size_t i = 0; i < t.shape.size(); ++i) std::printf("%s%lld", i ? "x" : "", (long long)t.shape[i]);
+            std::printf("] bytes=%llu fwht=%d\n", (unsigned long long)t.bytes, (int)t.fwht);
+        }
+        return 0;
+#else
+        std::fprintf(stderr, "dmtp5-info: built without zstd\n");
+        return 1;
+#endif
+    }
+
 
     if (opts.model_dir.empty()) {
         std::fprintf(stderr, "ERROR: --model DIR is required\n");
