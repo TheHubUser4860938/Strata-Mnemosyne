@@ -92,6 +92,7 @@ export function expertParams(cores = null) {
     { id: 'sample.temp', group: 'Sampling', label: 'Temperature', effect: 'Randomness of the answer', type: 'number', value: 0.6, recommended: 0.6 },
     { id: 'sample.topP', group: 'Sampling', label: 'Top-p', effect: 'Nucleus sampling cutoff', type: 'number', value: 0.95, recommended: 0.95 },
     { id: 'sample.topK', group: 'Sampling', label: 'Top-k', effect: 'Candidate pool size', type: 'number', value: 40, recommended: 40 },
+    { id: 'sample.minP', group: 'Sampling', label: 'Min-p', effect: 'Relative probability cutoff (0 = off)', type: 'number', value: 0, recommended: 0 },
     { id: 'sample.repeat', group: 'Sampling', label: 'Repeat penalty', effect: 'Discourages loops', type: 'number', value: 1.05, recommended: 1.05 },
     { id: 'sample.seed', group: 'Sampling', label: 'Seed', effect: 'Fixes output for repeatability', type: 'number', value: -1, recommended: -1 },
 

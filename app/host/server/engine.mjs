@@ -247,13 +247,13 @@ export async function validate(draft = {}) {
   for (const [key, options] of Object.entries(enums)) if (!options.includes(beginner[key])) addError(key, 'choose a supported value.');
   if (typeof beginner.readImages !== 'boolean' || beginner.readImages) addError('readImages', 'image input is not supported by this host.');
   const limits = {
-    'sample.temp': [0, 2], 'sample.topP': [0, 1], 'sample.topK': [0, 10000], 'sample.repeat': [0.5, 3],
+    'sample.temp': [0, 2], 'sample.topP': [0, 1], 'sample.topK': [0, 10000], 'sample.minP': [0, 1], 'sample.repeat': [0.5, 3],
     'sample.seed': [-1, 2147483647], 'sample.maxTokens': [0, 1048576], 'perf.threads': [1, 1024], 'perf.batch': [1, 65536],
     'perf.draftDepth': [1, 64], 'mem.expertCache': [0, 10000], 'server.port': [1, 65535],
     'server.parallel': [1, 64], 'server.queue': [0, 10000], 'server.timeout': [1, 86400],
     'adv.rope': [0.01, 100], 'adv.ropeBase': [1, 1000000000],
   };
-  const fractional = new Set(['sample.temp', 'sample.topP', 'sample.repeat', 'adv.rope']);
+  const fractional = new Set(['sample.temp', 'sample.topP', 'sample.minP', 'sample.repeat', 'adv.rope']);
   for (const p of expertParams(hw.cpu.cores)) {
     const value = values[p.id];
     if (p.type === 'number') {
