@@ -739,7 +739,10 @@ class TestNemochonkTui(unittest.TestCase):
         import strata_mcp
         srv = strata_mcp.Strata()
         self.assertIn("Q4_K_M", srv.own_size_names())
-        self.assertIn("BF16-MXFP4", srv.sizes_of({}, nemochonk_family.FAMILY))
+        self.assertEqual(set(srv.sizes_of({}, nemochonk_family.FAMILY)), {"Ultra", "Compact"})   # the catalog lists the packs; legacy files ride setup's own size list
+        _fam = strata_setup.NEMOCHONK_FAMILIES[nemochonk_family.FAMILY]
+        self.assertIn("BF16-MXFP4", strata_setup.sizes_of_family(_fam))
+        self.assertIn("Q4_K_M", strata_setup.sizes_of_family(_fam))
 
 
 if __name__ == "__main__":

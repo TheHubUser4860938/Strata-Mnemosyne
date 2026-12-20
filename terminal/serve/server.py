@@ -7221,6 +7221,12 @@ class Service:
         if getattr(self, "ling32", False):            # Ling's template thinks when `enable_thinking` is missing: it is always passed (serve/ling32_dialect.py)
             return self.template.render(messages, tools=tools, **ling32_dialect.template_kwargs(kwargs))
         if getattr(self, "nemochonk", False):         # NemoChonk: the template (frontend.ChatTemplate.render) always passes reasoning_effort (low / high / max, or none), serve/nemochonk_dialect.py
+            if not getattr(self.template, "_is_nemochonk", False):
+                # the loaded template is not a Tekken one (a converted tokenizer dir with no chat_template.jinja fell
+                # back to the Qwen template): render v15 through the dialect's own pinned template instead of
+                # sending the model a Qwen-formatted prompt its tokenizer cannot read as control tokens
+                effort = "none" if kwargs.get("enable_thinking") is False else (kwargs.get("reasoning_effort") or nemochonk_dialect.default_effort())
+                return nemochonk_dialect.render_v15_prompt(messages, tools=tools, reasoning_effort=str(effort), json_schema=kwargs.get("json_schema"))
             return self.template.render(messages, tools=tools, **kwargs)
         if getattr(self, "family", None) == "qwen4":   # Qwen4-35B-A3B: its own levels (serve/qwen4_dialect.py); the history is at the request's level, no effort-end rewrite
             # REASON MODES (2026-12-18 fix): this branch used to skip _reason_for entirely, so on a
@@ -14237,6 +14243,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             delay_s=getattr(a, "script_delay", 0.0) or 0.0), None, {}
     # the model's own chat template (exported with its tokenizer), else the original model's
     tpl = tpath / "chat_template.jinja"
+    if not tpl.is_file() and nemochonk_kind.is_nemochonk(cfg):
+        tpl = ROOT / "data" / "nemochonk-chat_template.jinja"   # a converted tokenizer dir may carry no template (the fork's safetensors packs): the Qwen fallback would render a Tekken prompt in Qwen form
     svc = Service(engine, tok, ChatTemplate(tpl if tpl.exists() else ROOT / "serve/chat_template.jinja"),
                   model_name=default_model_name(cfg), vision=vision,
                   sampling_defaults=sampling_defaults,
