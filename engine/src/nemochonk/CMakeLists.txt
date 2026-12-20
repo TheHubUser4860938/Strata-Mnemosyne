@@ -104,7 +104,7 @@ set(_nc_core_srcs
 # .strata pack reader (vendored from upstream ncx; used for the DMTP-5 drafter shard).
 find_library(_nc_zstd_lib NAMES zstd)
 if(_nc_zstd_lib)
-  list(APPEND _nc_core_srcs ncx_pack.cpp)
+  list(APPEND _nc_core_srcs ncx_pack.cpp nc_dmtp5_load.cpp)
 endif()
 if(_nc_is_x86)
   # Isolate AVX2+FMA+F16C strictly to runtime-dispatched x86 TUs (never compile baseline TUs or sk_codecs.cpp unconditionally with AVX2)

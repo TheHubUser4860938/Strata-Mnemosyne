@@ -1041,6 +1041,8 @@ int main(int argc, char** argv) {
         else if (a == "--seed") { uint64_t uv = seed; if (parse_u64_safe(nx(), uv)) seed = uv; }
         else if (a == "--mtp") opts.load_mtp = (std::atoi(nx().c_str()) != 0);
         else if (a == "--mtp-dir" || a == "--mtp-gguf") { opts.mtp_dir = nx(); opts.load_mtp = true; }
+        else if (a == "--dmtp5") opts.dmtp5_path = nx();
+        else if (a == "--dmtp5-head-dir") opts.dmtp5_head_dir = nx();
         else if (a == "--dmtp5-info") dmtp5_info_path = nx();
         else if (a == "--mtp-depth") opts.mtp_depth = std::atoi(nx().c_str());
         else if (a == "--mtp-adaptive") opts.mtp_adaptive = (std::atoi(nx().c_str()) != 0);

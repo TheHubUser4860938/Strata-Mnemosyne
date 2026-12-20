@@ -2,6 +2,7 @@
 // Supports Mistral 5 NemoChonk-Nano-95B AND NemoChonk-Flash-422B (BF16 + FP8-E4M3 block-32 dense,
 // MXFP4 + Strata S4_K/S3_K/S2_K routed experts, GDP, DSA MQA, Wide Residual, MTP).
 #include "nc_engine.hpp"
+#include "nc_dmtp5_load.hpp"
 #include "nc_toggles.cuh" // Phase 8: frozen toggle table
 #include "nc_elastic.hpp"
 #define NC_MMPROJ_STB_IMPL
@@ -392,6 +393,38 @@ struct MtpWeights {
     __nv_bfloat16* final_norm = nullptr;
     DsaCache cache;
     int pos = 0;
+};
+
+// DMTP-5 drafter (upstream ncx_dmtp.inc adapted): MTP block + LoRA adapter + 32K head.
+// Experts live in a host MXFP4 slab (CPU pool executes the draft block's MoE; the trunk
+// verify forward stays on GPU). Linears uploaded BF16 (S8_K/FWHT dequantized at load).
+struct Dmtp5Weights {
+    bool loaded = false;
+    NcLinearWeight linear, down, up, sh_w1, sh_w2, gate;
+    DsaWeights dsa;
+    __nv_bfloat16 *norm_e = nullptr, *norm_h = nullptr, *norm_out = nullptr;
+    __nv_bfloat16 *attn_norm = nullptr, *ffn_norm = nullptr, *sc_norm = nullptr;
+    float* router_bias = nullptr;
+    __nv_bfloat16 *slot_pos = nullptr, *lora_A = nullptr, *lora_B = nullptr, *w_tree = nullptr;
+    std::vector<float> conf_w;
+    float conf_b = 0.0f;
+    std::vector<uint8_t> slab;                    // host MXFP4 experts
+    std::vector<CpuExpertGroup> exp_groups;       // host templates into slab (tok fields set per call)
+    __nv_bfloat16* head = nullptr;                // [32768, 3072] BF16
+    std::vector<int32_t> ids32k;
+    DsaCache cache;
+    int pos = 0;
+    float dcut = 1.01f;
+    // Draft-pass scratch (sized Tsub rows; draft passes use <=5 rows + prefill fill pieces).
+    __nv_bfloat16 *pe = nullptr, *ph = nullptr, *pair = nullptr, *u0 = nullptr;
+    __nv_bfloat16 *u1 = nullptr, *out = nullptr, *h_prev = nullptr;
+    __nv_bfloat16 *hid4 = nullptr, *slot_off = nullptr, *pair1 = nullptr, *hlow = nullptr;
+    __nv_bfloat16 *delta = nullptr, *qbuf = nullptr, *cproj = nullptr, *pall = nullptr;
+    float* d_lg = nullptr;
+    int32_t* d_tp = nullptr;
+    float* d_tv = nullptr;
+    float* d_pm = nullptr;
+    uint64_t drafted = 0, accepted = 0, cycles = 0;
 };
 
 struct alignas(16) GpuTaskPacket {
@@ -822,6 +855,7 @@ struct NcEngine::Impl {
     std::vector<GdpState> gdp_states;
     std::vector<DsaCache> dsa_caches;
     MtpWeights mtp;
+    Dmtp5Weights dmtp5;
 
     std::unique_ptr<uint8_t[]> tok_emb_raw;
     NcQuantType tok_emb_qtype = NcQuantType::BF16;
@@ -3940,6 +3974,87 @@ struct NcEngine::Impl {
         }
     }
 
+    // DMTP-5 drafter load: host dequant (nc_dmtp5_load.cpp) + GPU upload on the last GPU.
+    bool load_dmtp5(const NcConfig& cfg, const NcEngineOpts& opts, std::string& err) {
+#ifdef NC_HAVE_ZSTD
+        const auto t0 = std::chrono::steady_clock::now();
+        auto& g = gpus.back();
+        NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
+        std::string head_dir = opts.dmtp5_head_dir;
+        if (head_dir.empty()) {
+            std::filesystem::path sp(opts.dmtp5_path);
+            head_dir = (sp.parent_path() / "dmtp5-head").string();
+        }
+        Dmtp5HostWeights hw;
+        if (!load_dmtp5_host(opts.dmtp5_path, head_dir, hw, err)) return false;
+        Dmtp5Weights& d = dmtp5;
+        auto up_bf16 = [&](const std::vector<__nv_bfloat16>& v, __nv_bfloat16*& dst) -> bool {
+            dst = g.dev_alloc<__nv_bfloat16>(v.size(), err);
+            if (!dst) return false;
+            NC_CUDA_CHECK(cudaMemcpy(dst, v.data(), v.size() * sizeof(__nv_bfloat16), cudaMemcpyHostToDevice));
+            return true;
+        };
+        auto up_lin = [&](const Dmtp5HostWeights::Lin& L, NcLinearWeight& w) -> bool {
+            w.qtype = NcQuantType::BF16; w.N = L.rows; w.K = L.cols; w.is_fp8 = false;
+            return up_bf16(L.w, w.bf16);
+        };
+        if (!up_bf16(hw.norm_e, d.norm_e) || !up_bf16(hw.norm_h, d.norm_h) || !up_bf16(hw.norm_out, d.norm_out)) return false;
+        if (!up_bf16(hw.attn_norm, d.attn_norm) || !up_bf16(hw.ffn_norm, d.ffn_norm) || !up_bf16(hw.sc_norm, d.sc_norm)) return false;
+        if (!up_lin(hw.linear, d.linear) || !up_lin(hw.down, d.down) || !up_lin(hw.up, d.up)) return false;
+        if (!up_lin(hw.sh_w1, d.sh_w1) || !up_lin(hw.sh_w2, d.sh_w2) || !up_lin(hw.gate, d.gate)) return false;
+        if (!up_lin(hw.wq, d.dsa.wq) || !up_lin(hw.wk, d.dsa.wk) || !up_lin(hw.wv, d.dsa.wv) || !up_lin(hw.wo, d.dsa.wo)) return false;
+        if (!up_bf16(hw.qn_w, d.dsa.idx_q_norm_w) || !up_bf16(hw.qn_b, d.dsa.idx_q_norm_b)) return false;
+        if (!up_lin(hw.idx_wq_b, d.dsa.idx_wq_b) || !up_lin(hw.idx_wk, d.dsa.idx_wk) || !up_lin(hw.idx_wp, d.dsa.idx_w_proj)) return false;
+        if (!up_bf16(hw.kn_w, d.dsa.idx_k_norm_w) || !up_bf16(hw.kn_b, d.dsa.idx_k_norm_b)) return false;
+        d.router_bias = g.dev_alloc<float>(hw.router_bias.size(), err);
+        if (!d.router_bias) return false;
+        NC_CUDA_CHECK(cudaMemcpy(d.router_bias, hw.router_bias.data(), hw.router_bias.size() * sizeof(float),
+                                 cudaMemcpyHostToDevice));
+        if (!up_bf16(hw.slot_pos, d.slot_pos) || !up_bf16(hw.lora_A, d.lora_A) ||
+            !up_bf16(hw.lora_B, d.lora_B) || !up_bf16(hw.w_tree, d.w_tree)) return false;
+        d.conf_w = std::move(hw.conf_w);
+        d.conf_b = hw.conf_b;
+        d.slab = std::move(hw.slab);
+        d.exp_groups.resize(hw.experts.size());
+        for (size_t i = 0; i < hw.experts.size(); ++i) {
+            CpuExpertGroup cg;
+            cg.fmt = ExpertFmt::MXFP4;
+            cg.w1_qtype = NcQuantType::MXFP4_OCP;
+            cg.w2_qtype = NcQuantType::MXFP4_OCP;
+            cg.w1_packed = d.slab.data() + hw.experts[i].w1p;
+            cg.w1_scale = d.slab.data() + hw.experts[i].w1s;
+            cg.w2_packed = d.slab.data() + hw.experts[i].w2p;
+            cg.w2_scale = d.slab.data() + hw.experts[i].w2s;
+            d.exp_groups[i] = cg;
+        }
+        if (!up_bf16(hw.head, d.head)) return false;
+        d.ids32k = std::move(hw.ids32k);
+        if (!alloc_dsa_cache(g, d.cache, cfg, opts, err)) return false;
+        const size_t T = (size_t)std::min(opts.max_chunk, 2048);
+        const int H = cfg.dim;
+        auto alloc_b = [&](__nv_bfloat16*& p, size_t n) -> bool { p = g.dev_alloc<__nv_bfloat16>(n, err); return p != nullptr; };
+        if (!alloc_b(d.pe, T * H) || !alloc_b(d.ph, T * H) || !alloc_b(d.pair, T * 2 * H)) return false;
+        if (!alloc_b(d.u0, T * H) || !alloc_b(d.u1, T * H) || !alloc_b(d.out, T * H)) return false;
+        if (!alloc_b(d.h_prev, H) || !alloc_b(d.hid4, 4 * H) || !alloc_b(d.slot_off, 4 * H)) return false;
+        if (!alloc_b(d.pair1, 2 * H) || !alloc_b(d.hlow, 4 * 64) || !alloc_b(d.delta, 4 * H)) return false;
+        if (!alloc_b(d.qbuf, 4 * 64 + 64) || !alloc_b(d.cproj, 33 * 64) || !alloc_b(d.pall, (size_t)4 * 33 * 64)) return false;
+        d.d_lg = g.dev_alloc<float>((size_t)4 * 32768, err);
+        d.d_tp = g.dev_alloc<int32_t>(32, err);
+        d.d_tv = g.dev_alloc<float>(32, err);
+        d.d_pm = g.dev_alloc<float>(4, err);
+        if (!d.d_lg || !d.d_tp || !d.d_tv || !d.d_pm) return false;
+        if (const char* dc = std::getenv("STRATA_NC_DTP_DCUT")) d.dcut = std::strtof(dc, nullptr);
+        d.loaded = true;
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::fprintf(stderr, "[nc] DMTP-5 loaded: block + adapter + 512 experts (host slab %.2f GiB) + 32K head in %.1fs (dcut=%.3f)\n",
+                     (double)d.slab.size() / 1073741824.0, secs, d.dcut);
+        return true;
+#else
+        err = "--dmtp5 requires a zstd-enabled build";
+        return false;
+#endif
+    }
+
     void run_mtp_step(GpuCtx& gl, const NcConfig& cfg, int tok_id, const __nv_bfloat16* prev_h,
                       __nv_bfloat16* out_h, bool overlap_cpu, int promote_thresh, NcStats& stats,
                       bool is_speculative_draft = false) {
@@ -4731,6 +4846,10 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         cudaMemGetInfo(&fb1, &tb);
         const size_t used_b = (fb0 > fb1) ? (fb0 - fb1) : 0;
         placement_.dense_gib[(size_t)(n_gpus - 1)] += (double)used_b / (1024.0 * 1024.0 * 1024.0);
+    }
+
+    if (!opts.dmtp5_path.empty()) {
+        if (!impl_->load_dmtp5(cfg_, opts, err)) return false;
     }
 
     // Allocate reusable FP8/K-quant prefill dequant scratch (sm_80+), Turing sm_75 FP16-TC scratch, or Pascal sm_61 FP32-SIMT scratch + promo ring
