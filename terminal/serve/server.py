@@ -4008,6 +4008,11 @@ class StrataEngine:
             pass
 
     def session_file(self, action: str, path: str) -> dict:
+        if getattr(self, "nemochonk_engine", False) and "conversation_cache_mib" not in (getattr(self, "info", None) or {}):
+            # the .strata pack engine (ncx) has no SAVE/RESTORE protocol: its INFO carries no
+            # conversation_cache_mib (the fork engine's session-file capability field), and asking
+            # it would wait forever for a SAVED/RESTORED line it never sends
+            raise SessionRefused("invalid", "this engine does not support session files", False)
         with self._exclusive_control():
             return self._session_file(action, path)
 
@@ -5976,7 +5981,11 @@ class Service:
         if self.model_arch == "hy4-flash":
             return error(501, "hy4-flash does not support session files")
         # nemochonk: SAVE/RESTORE are implemented in strata-nemochonk --serve (NCSESS01 blobs);
-        # slot_action flows through like any other engine.
+        # slot_action flows through like any other engine. The .strata pack engine (ncx) has no
+        # SAVE/RESTORE protocol (its INFO carries no conversation_cache_mib): asking it would wait
+        # forever for a SAVED/RESTORED line it never sends, so refuse here like hy4-flash above.
+        if getattr(self, "nemochonk", False) and "conversation_cache_mib" not in (getattr(self.engine, "info", None) or {}):
+            return error(501, "the .strata pack engine does not support session files")
         if not self.slot_save_path or not hasattr(self.engine, "session_file"):
             return error(501, "slot save/restore is disabled (start the server with --slot-save-path DIR)")
         if getattr(self.engine, "batch", 0):
