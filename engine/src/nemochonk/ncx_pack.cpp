@@ -296,7 +296,7 @@ bool Pack::open(const std::string& p, std::string& err) {
         const uint8_t* e = map + 0x20 + 64 * i;
         sec_off[i] = rd64(e);
         sec_len[i] = rd64(e + 8);
-        if (sec_off[i] + sec_len[i] > size) { err = "section " + std::to_string(i) + " beyond end of file"; return false; }
+        if (sec_off[i] > size || sec_len[i] > size - sec_off[i]) { err = "section " + std::to_string(i) + " beyond end of file"; return false; }
     }
     // Section 0: zstd manifest (+ skippable padding frame)
     {
@@ -329,7 +329,7 @@ bool Pack::open(const std::string& p, std::string& err) {
             if (const Json* v = j.get("offset")) t.off = sec_off[1] + (uint64_t)v->i64();
             if (const Json* v = j.get("bytes")) t.bytes = (uint64_t)v->i64();
             if (const Json* v = j.get("fwht128")) t.fwht = v->b;
-            if (t.off + t.bytes > size) { err = "tensor " + t.name + " beyond end of file"; return false; }
+            if (t.off > size || t.bytes > size - t.off) { err = "tensor " + t.name + " beyond end of file"; return false; }
             index[t.name] = (int)tensors.size();
             tensors.push_back(std::move(t));
         }
@@ -353,7 +353,7 @@ bool Pack::open(const std::string& p, std::string& err) {
             x.lid = rd32(r + 0x18);
             uint32_t pb = rd32(r + 0x1C);
             std::memcpy(&x.p_hit, &pb, 4);
-            if (x.off + x.bytes > sec_off[4] + sec_len[4]) { err = "expert slab beyond Section 4"; return false; }
+            if (x.off < sec_off[4] || x.off - sec_off[4] > sec_len[4] || x.bytes > sec_len[4] - (x.off - sec_off[4])) { err = "expert slab beyond Section 4"; return false; }
         }
     }
     // nc-vast: the routing prior used for the residency order is the Section 2 blob `strp_prior_f32` (float32 [moe layers x experts],
@@ -370,7 +370,7 @@ bool Pack::open(const std::string& p, std::string& err) {
             const Json* of = item.get("offset");
             const Json* by = item.get("bytes");
             const uint64_t o = of ? (uint64_t)of->i64() : 0, nb = by ? (uint64_t)by->i64() : 0;
-            if (nb != need || o + nb > sec_len[2]) return;
+            if (nb != need || o > sec_len[2] || nb > sec_len[2] - o) return;
             for (size_t i = 0; i < experts.size(); ++i) {
                 uint32_t pb = rd32(map + sec_off[2] + o + i * 4);
                 std::memcpy(&experts[i].p_hit, &pb, 4);
@@ -396,7 +396,7 @@ bool Pack::open(const std::string& p, std::string& err) {
     if (sec_len[5] > 4) {
         const uint8_t* s5p = map + sec_off[5];
         uint32_t jl = rd32(s5p);
-        if (jl > 0 && jl < sec_len[5]) {
+        if (jl > 0 && (uint64_t)jl + 4 <= sec_len[5]) {
             Json h;
             std::string e2;
             if (json_parse((const char*)s5p + 4, jl, h, e2)) {

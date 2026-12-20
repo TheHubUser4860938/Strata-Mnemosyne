@@ -1,4 +1,7 @@
 // engine/src/nemochonk/nc_unit_test.cpp - Mathematical unit tests for all NemoChonk primitives (CPU + CUDA).
+#ifdef NC_HAVE_ZSTD
+#include "ncx_pack.hpp"
+#endif
 #include "nc_config.hpp"
 #include "nc_cpu_mxfp4.hpp"
 #include "nc_engine.hpp"
@@ -3150,6 +3153,38 @@ static bool test_mxfp4_w1_unaligned_warp_divergence() {
     return ce == cudaSuccess && cos_sim > 0.9999;
 }
 
+// Regression: a crafted .strata header whose sec0 [off, off+len) wraps past 2^64 must be
+// rejected by Pack::open's section bounds check instead of passing it by wraparound and then
+// dereferencing the wild offset for the Section 0 manifest.
+static bool test_pack_section_wrap_rejected() {
+#ifndef NC_HAVE_ZSTD
+    std::printf("[SKIP] Pack section-table wrap rejection (no zstd)\n");
+    return true;
+#else
+    std::vector<uint8_t> hdr(16384, 0);
+    std::memcpy(hdr.data(), "STRATA\0\1", 8);
+    auto wr16 = [&](size_t off, uint16_t v) { std::memcpy(hdr.data() + off, &v, 2); };
+    auto wr64 = [&](size_t off, uint64_t v) { std::memcpy(hdr.data() + off, &v, 8); };
+    wr16(12, 0);                    // profile
+    wr16(14, 6);                    // nsec
+    wr64(0x10, 0x100);              // table sanity word (< 4096)
+    wr64(0x20, UINT64_MAX - 100);   // sec_off[0]
+    wr64(0x28, 1000);               // sec_len[0]: off+len wraps to 899 <= file size
+    const std::filesystem::path p = std::filesystem::temp_directory_path() / "ncx_pack_wrap_test.bin";
+    {
+        std::ofstream o(p, std::ios::binary);
+        o.write(reinterpret_cast<const char*>(hdr.data()), (std::streamsize)hdr.size());
+    }
+    ncx::Pack pk;
+    std::string err;
+    const bool opened = pk.open(p.string(), err);
+    std::remove(p.string().c_str());
+    const bool ok = !opened && err.find("beyond end of file") != std::string::npos;
+    std::printf("[%s] Pack section-table wrap rejected (err=%s)\n", ok ? "PASS/CHECK" : "FAIL", err.c_str());
+    return ok;
+#endif
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     bool ok = true;
@@ -3180,6 +3215,7 @@ int main() {
     ok &= test_eprof_peer_interleave_placement();
     ok &= test_gpu_sampling();
     ok &= test_gumbel_top_draw_clamp();
+    ok &= test_pack_section_wrap_rejected();
     ok &= test_mxfp4_tc_grouped_parity();
     ok &= test_mmproj_gguf();
     ok &= test_dsa_indexer_tc_parity();

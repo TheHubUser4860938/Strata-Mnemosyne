@@ -1079,10 +1079,14 @@ int main(int argc, char** argv) {
             std::printf("section2_layout keys:");
             if (s2->type == ncx::Json::Obj) for (auto& kv : s2->obj) std::printf(" %s", kv.first.c_str());
             std::printf("\n");
+            auto jnum = [](const ncx::Json* j, const char* k) -> long long {
+                const ncx::Json* v = j ? j->get(k) : nullptr;
+                return v ? (long long)v->i64() : -1;
+            };
             if (const ncx::Json* ji = s2->get("draft32k_ids_i32"))
-                std::printf("draft32k_ids_i32 offset=%lld bytes=%lld\n", (long long)ji->get("offset")->i64(), (long long)ji->get("bytes")->i64());
+                std::printf("draft32k_ids_i32 offset=%lld bytes=%lld\n", jnum(ji, "offset"), jnum(ji, "bytes"));
             if (const ncx::Json* js = s2->get("draft32k_mxfp4_slab"))
-                std::printf("draft32k_mxfp4_slab offset=%lld bytes=%lld\n", (long long)js->get("offset")->i64(), (long long)js->get("bytes")->i64());
+                std::printf("draft32k_mxfp4_slab offset=%lld bytes=%lld\n", jnum(js, "offset"), jnum(js, "bytes"));
         } else {
             std::printf("section2_layout: ABSENT\n");
         }

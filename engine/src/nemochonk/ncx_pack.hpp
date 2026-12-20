@@ -108,7 +108,7 @@ struct Pack {
     // Section 1 is read once, sequentially, into RAM (read_sec1) instead of being faulted in page by page
     uint8_t* sec1buf = nullptr;
     const uint8_t* ptr(const Tensor& t) const {
-        if (sec1buf && t.off >= sec_off[1] && t.off + t.bytes <= sec_off[1] + sec_len[1]) return sec1buf + (t.off - sec_off[1]);
+        if (sec1buf && t.off >= sec_off[1] && t.off - sec_off[1] <= sec_len[1] && t.bytes <= sec_len[1] - (t.off - sec_off[1])) return sec1buf + (t.off - sec_off[1]);
         return map + t.off;
     }
     bool read_sec1(std::string& err, int threads = 4);
