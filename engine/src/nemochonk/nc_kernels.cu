@@ -3789,6 +3789,86 @@ inline bool nc_sm89_maxl1_enabled()
     return nc_sm89_toggles().maxl1;
 }
 
+// DMTP-5 draft head: per-row top-8 indices + softmax probs over f32 logits [n_rows, V].
+// One 256-thread block per row; local top-8 merge in shared memory (thread 0 finalizes).
+__global__ void k_top8_softmax_rows(const float* __restrict__ logits, int V,
+                                    int32_t* __restrict__ top_idx, float* __restrict__ top_val,
+                                    float* __restrict__ top_prob) {
+    __shared__ float s_red[8];
+    __shared__ float s_bcast[2];
+    __shared__ int32_t s_cidx[256 * 8];
+    __shared__ float s_cval[256 * 8];
+    const float* row = logits + (size_t)blockIdx.x * V;
+    const int tid = threadIdx.x;
+    float lmax = -FLT_MAX;
+    for (int i = tid; i < V; i += 256) lmax = fmaxf(lmax, row[i]);
+    for (int off = 16; off > 0; off >>= 1) lmax = fmaxf(lmax, __shfl_xor_sync(0xffffffffu, lmax, off));
+    if ((tid & 31) == 0) s_red[tid >> 5] = lmax;
+    __syncthreads();
+    if (tid == 0) { float m = s_red[0]; for (int w = 1; w < 8; ++w) m = fmaxf(m, s_red[w]); s_bcast[0] = m; }
+    __syncthreads();
+    const float mx = s_bcast[0];
+    int li[8];
+    float lv[8];
+    for (int k = 0; k < 8; ++k) { li[k] = INT_MAX; lv[k] = -FLT_MAX; }
+    float lsum = 0.0f;
+    for (int i = tid; i < V; i += 256) {
+        const float v = row[i];
+        lsum += expf(v - mx);
+        // Fixed-index compare-exchange cascade (fully unrolled): keeps li/lv in registers
+        // (a variable-shift insertion spills both arrays to local memory).
+        float cv = v;
+        int ci = i;
+        #pragma unroll
+        for (int p = 7; p >= 0; --p) {
+            if (cv > lv[p] || (cv == lv[p] && ci < li[p])) {
+                const float tv = lv[p]; const int ti = li[p];
+                lv[p] = cv; li[p] = ci; cv = tv; ci = ti;
+            }
+        }
+    }
+    for (int off = 16; off > 0; off >>= 1) lsum += __shfl_xor_sync(0xffffffffu, lsum, off);
+    if ((tid & 31) == 0) s_red[tid >> 5] = lsum;
+    __syncthreads();
+    if (tid == 0) { float s = s_red[0]; for (int w = 1; w < 8; ++w) s += s_red[w]; s_bcast[1] = s; }
+    for (int k = 0; k < 8; ++k) { s_cidx[tid * 8 + k] = li[k]; s_cval[tid * 8 + k] = lv[k]; }
+    __syncthreads();
+    if (tid == 0) {
+        const float sum = s_bcast[1];
+        int oi[8];
+        float ov[8];
+        for (int k = 0; k < 8; ++k) { oi[k] = INT_MAX; ov[k] = -FLT_MAX; }
+        for (int c = 0; c < 256 * 8; ++c) {
+            float cv = s_cval[c];
+            int ci = s_cidx[c];
+            #pragma unroll
+            for (int p = 7; p >= 0; --p) {
+                if (cv > ov[p] || (cv == ov[p] && ci < oi[p])) {
+                    const float tv = ov[p]; const int ti = oi[p];
+                    ov[p] = cv; oi[p] = ci; cv = tv; ci = ti;
+                }
+            }
+        }
+        const int r = blockIdx.x;
+        // The compare-exchange cascade (p=7..0 with displaced-value propagation) maintains ASCENDING
+        // order: oi[7] is the maximum, oi[0] the 8th largest. Emit descending (top-1 first).
+        // top_val carries raw logits (DMTP-5 LiteTree scoring adds a bilinear correction to logits);
+        // top_prob carries the top-1 softmax probability only.
+        for (int k = 0; k < 8; ++k) {
+            const int src = 7 - k;
+            top_idx[r * 8 + k] = (oi[src] == INT_MAX) ? 0 : oi[src];
+            top_val[r * 8 + k] = (oi[src] == INT_MAX) ? 0.0f : ov[src];
+        }
+        top_prob[r] = (oi[7] == INT_MAX || !(sum > 0.0f)) ? 0.0f : expf(ov[7] - mx) / sum;
+    }
+}
+
+void nc_top8_softmax(const float* logits, int n_rows, int V,
+                     int32_t* top_idx, float* top_val, float* top_prob, cudaStream_t stream) {
+    if (n_rows <= 0 || V <= 0) return;
+    k_top8_softmax_rows<<<n_rows, 256, 0, stream>>>(logits, V, top_idx, top_val, top_prob);
+}
+
 void nc_moe_router_topk(const float* router_logits, const float* router_biases,
                         int32_t* topk_ids, float* topk_weights,
                         int T, int E, int K, float routed_scale,

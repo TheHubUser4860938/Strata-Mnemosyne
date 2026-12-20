@@ -1697,6 +1697,56 @@ static bool test_gumbel_top_draw_clamp() {
     return ok;
 }
 
+// DMTP-5 draft head helper: per-row top-8 indices + softmax probs must match a CPU reference.
+static bool test_top8_softmax() {
+    const int V = 32768, R = 3;
+    std::mt19937_64 rng(12345);
+    std::uniform_real_distribution<float> dist(-8.0f, 8.0f);
+    std::vector<float> h((size_t)R * V);
+    for (auto& x : h) x = dist(rng);
+    h[0 * V + 123] = 30.0f; h[0 * V + 4000] = 29.0f;   // planted maxima, row 0
+    h[2 * V + 32767] = 25.0f;                          // planted maximum at the last index, row 2
+    float* d_logits = nullptr;
+    int32_t* d_idx = nullptr;
+    float* d_val = nullptr;
+    float* d_prob = nullptr;
+    cudaMalloc(&d_logits, h.size() * sizeof(float));
+    cudaMalloc(&d_idx, (size_t)R * 8 * sizeof(int32_t));
+    cudaMalloc(&d_val, (size_t)R * 8 * sizeof(float));
+    cudaMalloc(&d_prob, (size_t)R * sizeof(float));
+    cudaMemcpy(d_logits, h.data(), h.size() * sizeof(float), cudaMemcpyHostToDevice);
+    nc_top8_softmax(d_logits, R, V, d_idx, d_val, d_prob, nullptr);
+    cudaDeviceSynchronize();
+    std::vector<int32_t> gi((size_t)R * 8);
+    std::vector<float> gv((size_t)R * 8), gp((size_t)R);
+    cudaMemcpy(gi.data(), d_idx, gi.size() * sizeof(int32_t), cudaMemcpyDeviceToHost);
+    cudaMemcpy(gv.data(), d_val, gv.size() * sizeof(float), cudaMemcpyDeviceToHost);
+    cudaMemcpy(gp.data(), d_prob, gp.size() * sizeof(float), cudaMemcpyDeviceToHost);
+    cudaFree(d_logits); cudaFree(d_idx); cudaFree(d_val); cudaFree(d_prob);
+    bool ok = true;
+    for (int r = 0; r < R; ++r) {
+        const float* row = &h[(size_t)r * V];
+        float mx = row[0];
+        for (int i = 0; i < V; ++i) mx = std::max(mx, row[i]);
+        double sum = 0.0;
+        for (int i = 0; i < V; ++i) sum += std::exp((double)row[i] - mx);
+        std::vector<int> ids((size_t)V);
+        for (int i = 0; i < V; ++i) ids[(size_t)i] = i;
+        std::partial_sort(ids.begin(), ids.begin() + 8, ids.end(),
+                          [&](int a, int b) { return row[a] != row[b] ? row[a] > row[b] : a < b; });
+        for (int k = 0; k < 8; ++k) {
+            // top_val carries raw logits; top_prob carries only the top-1 probability.
+            const double p = std::exp((double)row[ids[(size_t)k]] - mx) / sum;
+            if (gi[(size_t)r * 8 + k] != ids[(size_t)k] ||
+                std::abs((double)gv[(size_t)r * 8 + k] - (double)row[ids[(size_t)k]]) > 1e-4) ok = false;
+            if (k == 0 && std::abs((double)gp[(size_t)r] - p) > 1e-4 * std::max(1.0, p)) ok = false;
+        }
+    }
+    std::printf("[%s] Top8 softmax (V=%d, R=%d): row0 top=%d row2 top=%d\n", ok ? "PASS/CHECK" : "FAIL",
+                V, R, (int)gi[0], (int)gi[(size_t)2 * 8]);
+    return ok;
+}
+
 static bool test_gpu_sampling() {
     const int V = 262144;
     std::vector<float> h_logits(V, -20.0f);
@@ -3215,6 +3265,7 @@ int main() {
     ok &= test_eprof_peer_interleave_placement();
     ok &= test_gpu_sampling();
     ok &= test_gumbel_top_draw_clamp();
+    ok &= test_top8_softmax();
     ok &= test_pack_section_wrap_rejected();
     ok &= test_mxfp4_tc_grouped_parity();
     ok &= test_mmproj_gguf();

@@ -27,7 +27,7 @@
 #include <cstring>
 #include <limits>
 
-namespace strata::nemochonk {
+namespace strata::nemochonk::dmtp5 {
 
 // -----------------------------------------------------------------------------
 // 1. Bit-Exact Scalar & Unaligned-Safe Load Primitives
@@ -1085,4 +1085,4 @@ inline bool dequant_matrix(
     }
 }
 
-} // namespace strata::nemochonk
+} // namespace strata::nemochonk::dmtp5

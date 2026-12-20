@@ -34,21 +34,23 @@ bool tensor_f32(const ncx::Pack& pk, const char* name, const uint8_t tab[256][8]
                 std::vector<float>& out, std::string& err) {
     const ncx::Tensor* t = pk.find(name);
     if (!t) { err = std::string("missing tensor ") + name; return false; }
-    const size_t rows = t->shape.size() >= 2 ? (size_t)t->shape[0] : 1;
-    const size_t cols = t->shape.empty() ? 1 : (size_t)t->shape.back();
-    out.assign(rows * cols, 0.0f);
-    if (!dequant_matrix(pk.ptr(*t), rows, cols, (uint8_t)t->code, out.data(), tab)) {
+    // Total numel: rank-3 adapter tensors ([4,64,6144] etc.) must not truncate to shape[0]*shape.back().
+    size_t numel = 1;
+    for (int d : t->shape) numel *= (size_t)std::max(d, 0);
+    if (t->shape.empty()) numel = 1;
+    out.assign(numel, 0.0f);
+    if (!dmtp5::dequant_matrix(pk.ptr(*t), 1, numel, (uint8_t)t->code, out.data(), tab)) {
         err = std::string("dequant failed for ") + name;
         return false;
     }
-    if (t->fwht) fwht128_inplace(out.data(), out.size());
+    if (t->fwht) dmtp5::fwht128_inplace(out.data(), out.size());
     return true;
 }
 
 std::vector<__nv_bfloat16> to_bf16(const std::vector<float>& f) {
     std::vector<__nv_bfloat16> o(f.size());
     for (size_t i = 0; i < f.size(); ++i) {
-        const uint16_t b = fp32_to_bf16(f[i]);
+        const uint16_t b = dmtp5::fp32_to_bf16(f[i]);
         std::memcpy(&o[i], &b, 2);
     }
     return o;
@@ -159,10 +161,13 @@ bool load_dmtp5_host(const std::string& shard_path, const std::string& head_dir,
                     std::vector<float>& f = is_w1 ? f1 : f2;
                     const int rows = is_w1 ? kExpW1R : kExpW2R;
                     const int cols = is_w1 ? kExpW1C : kExpW2C;
-                    if (!dequant_matrix(src, (size_t)rows, (size_t)cols, code, f.data(), tab)) return false;
-                    // Stored FWHT-rotated (except MXFP4, whose slab is plain - cf. upstream load_dmtp clearing fwht bits).
-                    if ((flags & (is_w1 ? 1u : 2u)) && code != ncx::C_MXFP4) fwht128_inplace(f.data(), f.size());
-                    detail::encode_mxfp4_planar(f.data(), (size_t)rows, (size_t)cols, base + (is_w1 ? 0 : kMxPacked1 + kMxScale1));
+                    if (!dmtp5::dequant_matrix(src, (size_t)rows, (size_t)cols, code, f.data(), tab)) return false;
+                    // Upstream ncx clears the fwht bits for MXFP4 experts (their GPU kernel reads them
+                    // plain; S2_E8P experts keep the flag and the kernel rotates activations instead).
+                    // Our CPU pool dots plain activations, so: un-rotate rows for S2_E8P only, MXFP4 plain.
+                    if ((flags & (is_w1 ? 1u : 2u)) && code != ncx::C_MXFP4)
+                        dmtp5::fwht128_inplace(f.data(), f.size());
+                    dmtp5::detail::encode_mxfp4_planar(f.data(), (size_t)rows, (size_t)cols, base + (is_w1 ? 0 : kMxPacked1 + kMxScale1));
                     return true;
                 };
                 if (!deq(x.c1, x.flags, true) || !deq(x.c2, x.flags, false)) { exp_ok = false; break; }
@@ -187,7 +192,7 @@ bool load_dmtp5_host(const std::string& shard_path, const std::string& head_dir,
         out.ids32k.assign(32768, 0);
         std::memcpy(out.ids32k.data(), idf.data(), idf.size());
         std::vector<float> hf((size_t)32768 * 3072);
-        if (!dequant_matrix(slabf.data(), 32768, 3072, ncx::C_MXFP4, hf.data(), tab)) {
+        if (!dmtp5::dequant_matrix(slabf.data(), 32768, 3072, ncx::C_MXFP4, hf.data(), tab)) {
             err = "draft head dequant failed";
             return false;
         }

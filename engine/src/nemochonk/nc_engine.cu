@@ -411,6 +411,8 @@ struct Dmtp5Weights {
     std::vector<uint8_t> slab;                    // host MXFP4 experts
     std::vector<CpuExpertGroup> exp_groups;       // host templates into slab (tok fields set per call)
     __nv_bfloat16* head = nullptr;                // [32768, 3072] BF16
+    NcLinearWeight head_lin;
+    __nv_bfloat16* ones_lat = nullptr;            // [768] all-ones latent norm (DMTP block uses identity norm)
     std::vector<int32_t> ids32k;
     DsaCache cache;
     int pos = 0;
@@ -4028,6 +4030,15 @@ struct NcEngine::Impl {
             d.exp_groups[i] = cg;
         }
         if (!up_bf16(hw.head, d.head)) return false;
+        d.head_lin.qtype = NcQuantType::BF16;
+        d.head_lin.bf16 = d.head;
+        d.head_lin.N = 32768;
+        d.head_lin.K = cfg.dim;
+        d.head_lin.is_fp8 = false;
+        {
+            std::vector<__nv_bfloat16> ones((size_t)cfg.expert_latent_dim, __nv_bfloat16(1.0f));
+            if (!up_bf16(ones, d.ones_lat)) return false;
+        }
         d.ids32k = std::move(hw.ids32k);
         if (!alloc_dsa_cache(g, d.cache, cfg, opts, err)) return false;
         const size_t T = (size_t)std::min(opts.max_chunk, 2048);
@@ -4053,6 +4064,106 @@ struct NcEngine::Impl {
         err = "--dmtp5 requires a zstd-enabled build";
         return false;
 #endif
+    }
+
+    // DMTP-5 draft block forward (adapted from upstream ncx_dmtp.inc mtp_forward):
+    // pairs (tok[i], hidden[i]) -> d.out [N, H]. slot_off (Pass 2 LoRA offsets) or nullptr.
+    // commit=true advances the drafter KV position by N (prefill fill + Pass 1 + cache sync).
+    // Routed experts run on the CPU pool from the host MXFP4 slab (zero VRAM); the draft
+    // block is one layer, so per-call expert work is small next to the trunk verify.
+    void dmtp5_forward(GpuCtx& gl, const NcConfig& cfg, const int* tok, const __nv_bfloat16* hidden,
+                       int N, const __nv_bfloat16* slot_off, bool commit) {
+        auto& d = dmtp5;
+        const int H = cfg.dim;
+        static const int dtp_topk = []() {
+            const char* e = std::getenv("STRATA_NC_DTP_TOPK");
+            const int v = e ? std::atoi(e) : 6;
+            return std::clamp(v, 1, 8);
+        }();
+        stage_token_embeddings(tok, N, H, cfg.vocab_size, h_emb_stage);
+        cudaMemcpyAsync(d.u1, h_emb_stage, (size_t)N * H * 2, cudaMemcpyHostToDevice, gl.stream);
+        nc_rmsnorm_bf16(d.u1, d.norm_e, d.pe, N, H, cfg.norm_eps, gl.stream);
+        nc_rmsnorm_bf16(hidden, d.norm_h, d.ph, N, H, cfg.norm_eps, gl.stream);
+        nc_concat_bf16(d.pe, d.ph, d.pair, N, H, gl.stream);
+        nc_linear(gl.cublas, d.pair, d.linear, d.u0, N, gl.d_fp8_deq, gl.stream, nullptr, gl.d_act_q8, gl.fp8_deq_elems);
+        if (slot_off) nc_add_bf16(d.u0, slot_off, d.u0, (int64_t)N * H, gl.stream);
+        nc_rmsnorm_bf16(d.u0, d.attn_norm, gl.d_normed, N, H, cfg.norm_eps, gl.stream);
+        run_dsa_mixer(gl, d.dsa, d.cache, cfg, gl.d_normed, gl.d_mixer_out, d.pos, N);
+        nc_rmsnorm_bf16(d.u0, d.sc_norm, gl.d_shortcut, N, H, cfg.norm_eps, gl.stream);
+        nc_add_bf16(d.u0, gl.d_mixer_out, d.u1, (int64_t)N * H, gl.stream);
+        nc_rmsnorm_bf16(d.u1, d.ffn_norm, gl.d_ffn_in, N, H, cfg.norm_eps, gl.stream);
+        nc_linear_f32(gl.cublas, gl.d_shortcut, d.gate, gl.d_router_logits, N, gl.d_fp8_deq, gl.stream,
+                      nullptr, gl.d_act_q8, gl.fp8_deq_elems);
+        nc_moe_router_topk(gl.d_router_logits, d.router_bias, gl.d_topk_ids, gl.d_topk_wts,
+                           N, 512, dtp_topk, cfg.routed_scale, cfg.router_bias_in_score_space, gl.stream);
+        nc_linear(gl.cublas, gl.d_shortcut, d.down, gl.d_latent_in, N, gl.d_fp8_deq, gl.stream,
+                  nullptr, gl.d_act_q8, gl.fp8_deq_elems);
+        // Routed experts on the CPU pool: sync, copy topk+latent out, run, copy z back.
+        cudaStreamSynchronize(gl.stream);
+        const int L = cfg.expert_latent_dim;
+        std::vector<int32_t> tids((size_t)N * dtp_topk);
+        std::vector<float> twts((size_t)N * dtp_topk);
+        cudaMemcpy(tids.data(), gl.d_topk_ids, tids.size() * sizeof(int32_t), cudaMemcpyDeviceToHost);
+        cudaMemcpy(twts.data(), gl.d_topk_wts, twts.size() * sizeof(float), cudaMemcpyDeviceToHost);
+        std::vector<float> latent_f((size_t)N * L), z_f((size_t)N * L, 0.0f);
+        {
+            std::vector<__nv_bfloat16> lb((size_t)N * L);
+            cudaMemcpy(lb.data(), gl.d_latent_in, lb.size() * sizeof(__nv_bfloat16), cudaMemcpyDeviceToHost);
+            for (size_t i = 0; i < lb.size(); ++i) {
+                uint16_t b = 0;
+                std::memcpy(&b, &lb[i], 2);
+                const uint32_t u = (uint32_t)b << 16;
+                std::memcpy(&latent_f[i], &u, 4);
+            }
+        }
+        std::vector<CpuExpertGroup> groups;
+        groups.reserve((size_t)N * dtp_topk);
+        for (int e = 0; e < 512; ++e) {
+            int rows[8];
+            float wts_[8];
+            int cnt = 0;
+            auto flush = [&]() {
+                if (cnt == 0) return;
+                CpuExpertGroup cg = d.exp_groups[(size_t)e];
+                cg.count = cnt;
+                for (int j = 0; j < cnt; ++j) { cg.token_idx[j] = rows[j]; cg.weight[j] = wts_[j]; }
+                groups.push_back(cg);
+                cnt = 0;
+            };
+            for (int r = 0; r < N; ++r) {
+                for (int k = 0; k < dtp_topk; ++k) {
+                    if (tids[(size_t)r * dtp_topk + k] == e) {
+                        rows[cnt] = r;
+                        wts_[cnt] = twts[(size_t)r * dtp_topk + k];
+                        if (++cnt == 8) flush();
+                    }
+                }
+            }
+            flush();
+        }
+        if (!groups.empty())
+            cpu_pool->run_groups(groups.data(), (int)groups.size(), latent_f.data(), z_f.data(),
+                                 N, L, cfg.expert_hidden_dim, cfg.clamp_scale);
+        {
+            std::vector<__nv_bfloat16> zb(z_f.size());
+            for (size_t i = 0; i < z_f.size(); ++i) zb[i] = __float2bfloat16(z_f[i]);
+            // Synchronous copy: zb is a local pageable buffer; an async copy would race its free.
+            cudaMemcpy(gl.d_latent_normed, zb.data(), zb.size() * sizeof(__nv_bfloat16),
+                       cudaMemcpyHostToDevice);
+        }
+        nc_rmsnorm_bf16(gl.d_latent_normed, d.ones_lat, gl.d_latent_in, N, L, cfg.norm_eps, gl.stream);
+        nc_linear(gl.cublas, gl.d_latent_in, d.up, gl.d_routed_out, N, gl.d_fp8_deq, gl.stream,
+                  nullptr, gl.d_act_q8, gl.fp8_deq_elems);
+        nc_linear(gl.cublas, gl.d_ffn_in, d.sh_w1, gl.d_shared_inter, N, gl.d_fp8_deq, gl.stream,
+                  nullptr, gl.d_act_q8, gl.fp8_deq_elems);
+        nc_clamped_relu2_inplace(gl.d_shared_inter, (int64_t)N * cfg.expert_hidden_dim, cfg.clamp_scale,
+                                 gl.stream, nullptr, cfg.expert_hidden_dim);
+        nc_linear(gl.cublas, gl.d_shared_inter, d.sh_w2, gl.d_shared_out, N, gl.d_fp8_deq, gl.stream,
+                  nullptr, gl.d_act_q8, gl.fp8_deq_elems);
+        nc_add_bf16(gl.d_routed_out, gl.d_shared_out, gl.d_ffn_out, (int64_t)N * H, gl.stream);
+        nc_add_bf16(d.u1, gl.d_ffn_out, d.u0, (int64_t)N * H, gl.stream);
+        nc_rmsnorm_bf16(d.u0, d.norm_out, d.out, N, H, cfg.norm_eps, gl.stream);
+        if (commit) d.pos += N;
     }
 
     void run_mtp_step(GpuCtx& gl, const NcConfig& cfg, int tok_id, const __nv_bfloat16* prev_h,
@@ -5764,6 +5875,7 @@ bool NcEngine::deserialize_state(const uint8_t* data, size_t size, std::string& 
     impl_->prefix_kv.kv_tokens = std::move(kv_tokens);
     impl_->prefix_kv.mtp_kv_tokens = std::move(mtp_tokens);
     if (impl_->mtp.loaded) impl_->mtp.pos = h.mtp_pos;
+    if (impl_->dmtp5.loaded) impl_->dmtp5.pos = cur_pos_;  // drafter cache contents survive in-process; align positions
     impl_->checkpoints = std::move(parsed_cps);
     if (impl_->suffix_drafter) {
         impl_->suffix_drafter->reset();
@@ -6229,6 +6341,20 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
             nc_wide_read_rmsnorm(gl.d_streams + (size_t)s0 * R * H, gl.d_readout_logit,
                                  gl.d_final_norm_w, gl.d_final_h,
                                  tn, H, R, cfg_.norm_eps, gl.stream, cfg_.is_gguf, head_q8);
+            if (token_ids && impl_->dmtp5.loaded) {
+                auto& d5 = impl_->dmtp5;
+                if (s0 == 0 && (done > 0 || had_prev) && d5.pos < opts_.max_ctx) {
+                    impl_->dmtp5_forward(gl, cfg_, token_ids + done, gl.d_saved_last_h, 1, nullptr, true);
+                }
+                const int bs5 = (s0 == 0) ? 1 : 0;
+                int cnt5 = tn - bs5;
+                if (cnt5 > 0) {
+                    cnt5 = std::min(cnt5, opts_.max_ctx - d5.pos);
+                    if (cnt5 > 0)
+                        impl_->dmtp5_forward(gl, cfg_, token_ids + done + s0 + bs5,
+                                             gl.d_final_h + (size_t)bs5 * H, cnt5, nullptr, true);
+                }
+            }
             if (token_ids && impl_->mtp.loaded) {
                 if (s0 == 0 && (done > 0 || had_prev) && impl_->mtp.pos < opts_.max_ctx) {
                     impl_->run_mtp_step(gl, cfg_, token_ids[done], gl.d_saved_last_h,
@@ -6575,6 +6701,218 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* 
     }
     return true;
 }
+
+// DMTP-5 speculative step (greedy; adapted from upstream ncx spec_generate):
+// Pass 1 drafts d0 via the MTP block + 32K head; Pass 2's 4 LoRA slots propose up to 4 more
+// (LiteTree rescoring + D-Cut gate); one batched trunk verify + GDP rollback accepts the
+// longest matching prefix. Lossless by construction (verify decides); draft quality only
+// affects acceptance. Falls back to a plain step whenever drafting cannot run.
+bool NcEngine::step_dmtp5_greedy(int last_token, std::vector<int>& out_tokens, std::string& err) {
+    out_tokens.clear();
+    auto& gl = impl_->gpus.back();
+    auto& d = impl_->dmtp5;
+    const int H = cfg_.dim;
+    const int EOS = 2;
+    NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
+    auto plain_step = [&]() -> bool {
+        int nxt = 0;
+        if (!forward_tokens(&last_token, 1, false, nullptr, &nxt, err)) return false;
+        out_tokens.push_back(nxt);
+        return true;
+    };
+    if (!d.loaded) return plain_step();
+    const bool hist_ok = std::all_of(impl_->gdp_states.begin(), impl_->gdp_states.end(),
+                                     [](const GdpState& s) { return s.ssm_hist != nullptr; });
+    const int max_chain = std::min(5, opts_.max_ctx - cur_pos_ - 1);
+    if (!hist_ok || max_chain < 1 || d.pos >= opts_.max_ctx) return plain_step();
+
+    const int saved_pos = cur_pos_;
+    // Pass 1: draft d0 from (last_token, saved_last_h); commit advances the drafter cache by 1.
+    impl_->dmtp5_forward(gl, cfg_, &last_token, gl.d_saved_last_h, 1, nullptr, true);
+    nc_linear_f32(gl.cublas, d.out, d.head_lin, d.d_lg, 1, gl.d_fp8_deq, gl.stream, nullptr, gl.d_act_q8, gl.fp8_deq_elems);
+    nc_top8_softmax(d.d_lg, 1, 32768, d.d_tp, d.d_tv, d.d_pm, gl.stream);
+    int32_t tp1[8] = {};
+    float pm1 = 0.0f;
+    cudaMemcpyAsync(tp1, d.d_tp, sizeof(tp1), cudaMemcpyDeviceToHost, gl.stream);
+    cudaMemcpyAsync(&pm1, d.d_pm, sizeof(float), cudaMemcpyDeviceToHost, gl.stream);
+    cudaStreamSynchronize(gl.stream);
+    const int d0 = d.ids32k[(size_t)tp1[0]];
+    std::vector<int> chain{d0};
+    if (pm1 >= d.dcut && d0 != EOS && max_chain > 1) {
+        // Pass 2: 4 parallel LoRA slots on (d0, h_prev).
+        int d0x4[4] = {d0, d0, d0, d0};
+        impl_->stage_token_embeddings(&d0, 1, H, cfg_.vocab_size, impl_->h_emb_stage);
+        cudaMemcpyAsync(d.u1, impl_->h_emb_stage, (size_t)H * 2, cudaMemcpyHostToDevice, gl.stream);
+        nc_rmsnorm_bf16(d.u1, d.norm_e, d.pe, 1, H, cfg_.norm_eps, gl.stream);
+        nc_rmsnorm_bf16(gl.d_saved_last_h, d.norm_h, d.ph, 1, H, cfg_.norm_eps, gl.stream);
+        nc_concat_bf16(d.pe, d.ph, d.pair1, 1, H, gl.stream);
+        nc_bf16_linear(gl.cublas, d.pair1, d.lora_A, d.hlow, 1, 256, 2 * H, gl.stream, nullptr);
+        for (int s = 0; s < 4; ++s)
+            nc_bf16_linear(gl.cublas, d.hlow + s * 64, d.lora_B + (size_t)s * H * 64, d.delta + (size_t)s * H, 1, H, 64, gl.stream, nullptr);
+        nc_add_bf16(d.delta, d.slot_pos, d.slot_off, (int64_t)4 * H, gl.stream);
+        for (int s = 0; s < 4; ++s)
+            cudaMemcpyAsync(d.hid4 + (size_t)s * H, gl.d_saved_last_h, (size_t)H * 2, cudaMemcpyDeviceToDevice, gl.stream);
+        impl_->dmtp5_forward(gl, cfg_, d0x4, d.hid4, 4, d.slot_off, false);
+        nc_linear_f32(gl.cublas, d.out, d.head_lin, d.d_lg, 4, gl.d_fp8_deq, gl.stream, nullptr, gl.d_act_q8, gl.fp8_deq_elems);
+        nc_top8_softmax(d.d_lg, 4, 32768, d.d_tp, d.d_tv, d.d_pm, gl.stream);
+        int32_t tp4[32] = {};
+        float tv4[32] = {}, pm4[4] = {};
+        std::vector<uint16_t> hs((size_t)4 * H);
+        cudaMemcpyAsync(tp4, d.d_tp, sizeof(tp4), cudaMemcpyDeviceToHost, gl.stream);
+        cudaMemcpyAsync(tv4, d.d_tv, sizeof(tv4), cudaMemcpyDeviceToHost, gl.stream);
+        cudaMemcpyAsync(pm4, d.d_pm, sizeof(pm4), cudaMemcpyDeviceToHost, gl.stream);
+        cudaMemcpyAsync(hs.data(), d.out, hs.size() * 2, cudaMemcpyDeviceToHost, gl.stream);
+        cudaStreamSynchronize(gl.stream);
+        const int max_extra = std::min(4, max_chain - 1);
+        int cand[4][8];
+        float cval[4][8], p_top[4] = {};
+        for (int s = 0; s < 4; ++s) {
+            p_top[s] = pm4[s];
+            for (int k = 0; k < 8; ++k) {
+                // top_val carries raw logits (kernel contract); LiteTree adds its bilinear correction to them.
+                cval[s][k] = tv4[s * 8 + k];
+                cand[s][k] = d.ids32k[(size_t)tp4[s * 8 + k]];
+            }
+        }
+        int ids33[33];
+        ids33[0] = d0;
+        for (int s = 0; s < 4; ++s) for (int k = 0; k < 8; ++k) ids33[1 + 8 * s + k] = (s < max_extra) ? cand[s][k] : d0;
+        impl_->stage_token_embeddings(ids33, 33, H, cfg_.vocab_size, impl_->h_emb_stage);
+        cudaMemcpyAsync(d.u1, impl_->h_emb_stage, (size_t)33 * H * 2, cudaMemcpyHostToDevice, gl.stream);
+        nc_bf16_linear(gl.cublas, d.u1, d.w_tree, d.cproj, 33, 64, H, gl.stream, nullptr);
+        for (int s = 0; s < 4; ++s) {
+            nc_bf16_linear(gl.cublas, d.out + (size_t)s * H, d.w_tree + (size_t)s * 64 * H, d.qbuf + s * 64, 1, 64, H, gl.stream, nullptr);
+            nc_bf16_linear(gl.cublas, d.u1, d.w_tree + (size_t)((s + 1) % 4) * 64 * H, d.pall + (size_t)s * 33 * 64, 33, 64, H, gl.stream, nullptr);
+        }
+        std::vector<uint16_t> cp(33 * 64), qb(4 * 64), pa((size_t)4 * 33 * 64);
+        cudaMemcpyAsync(cp.data(), d.cproj, cp.size() * 2, cudaMemcpyDeviceToHost, gl.stream);
+        cudaMemcpyAsync(qb.data(), d.qbuf, qb.size() * 2, cudaMemcpyDeviceToHost, gl.stream);
+        cudaMemcpyAsync(pa.data(), d.pall, pa.size() * 2, cudaMemcpyDeviceToHost, gl.stream);
+        cudaStreamSynchronize(gl.stream);
+        auto bf2f = [](uint16_t b) {
+            const uint32_t u = (uint32_t)b << 16;
+            float f;
+            std::memcpy(&f, &u, 4);
+            return f;
+        };
+        const float rs = 1.0f / std::sqrt(64.0f);
+        float cum_conf = std::max(pm1, 0.5f);
+        int prev_row = 0;
+        for (int s = 0; s < max_extra; ++s) {
+            float cl = d.conf_b;
+            for (int i = 0; i < H; ++i) cl += d.conf_w[(size_t)i] * bf2f(hs[(size_t)s * H + i]);
+            const float conf_s = 1.0f / (1.0f + std::exp(-cl));
+            int best_k = 0;
+            float best_v = -1e30f;
+            for (int k = 0; k < 8; ++k) {
+                float sc = 0.0f;
+                for (int r = 0; r < 64; ++r) {
+                    const float q = bf2f(qb[(size_t)s * 64 + r]);
+                    const float pp = bf2f(pa[((size_t)s * 33 + prev_row) * 64 + r]);
+                    const float silu_q = q / (1.0f + std::exp(-q));
+                    sc += silu_q * (pp * rs) * bf2f(cp[(size_t)(1 + 8 * s + k) * 64 + r]);
+                }
+                sc *= rs;
+                const float tot = cval[s][k] + sc;
+                if (tot > best_v) { best_v = tot; best_k = k; }
+            }
+            const int best_c = cand[s][best_k];
+            const float step_conf = 0.5f * conf_s + 0.5f * p_top[s];
+            cum_conf *= std::max(step_conf, 0.35f);
+            if (cum_conf < d.dcut && s > 0) break;
+            chain.push_back(best_c);
+            prev_row = 1 + 8 * s + best_k;
+            if (best_c == EOS) break;
+        }
+    }
+
+    // Verify: one batched trunk forward over [last_token, chain...] with GDP history (stock pattern).
+    // loaded=false during verify (stock MTP pattern): stops the prefill catch-up fill from
+    // firing on verify tokens and double-advancing the drafter cache position.
+    const bool old_dmtp_flag = d.loaded;
+    d.loaded = false;
+    impl_->record_gdp_hist = true;
+    impl_->defer_final_sync = true;
+    std::vector<int> verify_in;
+    verify_in.push_back(last_token);
+    for (int t : chain) verify_in.push_back(t);
+    const int Vlen = (int)verify_in.size();
+    bool ok = forward_tokens(verify_in.data(), Vlen, false, nullptr, nullptr, err);
+    impl_->defer_final_sync = false;
+    impl_->record_gdp_hist = false;
+    d.loaded = old_dmtp_flag;
+    if (!ok) return false;
+    NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
+    const uint8_t* v_head_q8 = (Vlen <= 6 && impl_->is_gguf && nc_qtype_is_kquant(gl.output_w.qtype)) ? gl.d_act_q8 : nullptr;
+    nc_linear_f32(gl.cublas, gl.d_final_h, gl.output_w, gl.d_logits, Vlen, gl.d_fp8_deq, gl.stream, v_head_q8, gl.d_act_q8, gl.fp8_deq_elems);
+    for (int i = 0; i < Vlen; ++i)
+        nc_argmax_f32(gl.d_logits + (size_t)i * cfg_.vocab_size, cfg_.vocab_size, gl.d_argmax_id + i, gl.d_argmax_val + i, gl.stream);
+    std::vector<int> target_ids((size_t)Vlen);
+    NC_CUDA_CHECK(cudaMemcpyAsync(target_ids.data(), gl.d_argmax_id, (size_t)Vlen * sizeof(int32_t), cudaMemcpyDeviceToHost, gl.stream));
+    NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
+    int accepted = 0;
+    for (int dd = 0; dd < (int)chain.size(); ++dd) {
+        if (target_ids[(size_t)dd] == chain[(size_t)dd]) { out_tokens.push_back(chain[(size_t)dd]); ++accepted; }
+        else { out_tokens.push_back(target_ids[(size_t)dd]); break; }
+    }
+    if (accepted == (int)chain.size()) out_tokens.push_back(target_ids[chain.size()]);
+    stats_.mtp_drafted += (uint64_t)chain.size();
+    stats_.mtp_accepted += (uint64_t)accepted;
+    stats_.mtp_steps += 1;
+    if (accepted < (int)chain.size()) {
+        const size_t q_sz = (size_t)cfg_.gdp_q_dim() * 3;
+        const size_t k_sz = (size_t)cfg_.gdp_k_dim() * 3;
+        const size_t v_sz = (size_t)cfg_.gdp_v_dim() * 3;
+        const size_t s_sz = (size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim;
+        for (int gi = 0; gi < (int)impl_->gpus.size(); ++gi) {
+            auto& g = impl_->gpus[(size_t)gi];
+            NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
+            if (g.d_rb_desc == nullptr) {
+                std::vector<NcRollbackDesc> descs;
+                for (int b = 0; b < (int)impl_->blocks.size(); ++b) {
+                    const auto& bw = impl_->blocks[(size_t)b];
+                    if (bw.spec.mixer != MixerKind::GDP || bw.gpu_slot != gi) continue;
+                    auto& gs = impl_->gdp_states[(size_t)bw.spec.gdp_idx];
+                    descs.push_back({gs.q_conv, gs.q_conv_hist, (unsigned long long)(q_sz * 2)});
+                    descs.push_back({gs.k_conv, gs.k_conv_hist, (unsigned long long)(k_sz * 2)});
+                    descs.push_back({gs.v_conv, gs.v_conv_hist, (unsigned long long)(v_sz * 2)});
+                    descs.push_back({gs.ssm, gs.ssm_hist, (unsigned long long)(s_sz * 4)});
+                }
+                if (descs.empty()) continue;
+                NcRollbackDesc* d_tmp = nullptr;
+                cudaError_t de = cudaMalloc(&d_tmp, descs.size() * sizeof(NcRollbackDesc));
+                if (de == cudaSuccess) de = cudaMemcpy(d_tmp, descs.data(), descs.size() * sizeof(NcRollbackDesc), cudaMemcpyHostToDevice);
+                if (de != cudaSuccess) {
+                    if (d_tmp) cudaFree(d_tmp);
+                    err = std::string("DMTP-5 rollback descriptors: ") + cudaGetErrorString(de);
+                    return false;
+                }
+                g.d_rb_desc = d_tmp;
+                g.n_rb_desc = (int)descs.size();
+                g.rb_max_bytes = std::max({q_sz * 2, k_sz * 2, v_sz * 2, s_sz * 4});
+            }
+            nc_rollback_copy(g.d_rb_desc, g.n_rb_desc, accepted, g.rb_max_bytes, g.stream);
+            NC_CUDA_CHECK(cudaGetLastError());
+        }
+        cur_pos_ = saved_pos + accepted + 1;
+        active_tokens_.resize((size_t)cur_pos_);
+        NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
+        cudaMemcpyAsync(gl.d_saved_last_h, gl.d_final_h + (size_t)accepted * H, (size_t)H * 2, cudaMemcpyDeviceToDevice, gl.stream);
+    }
+    if (accepted == (int)chain.size()) {
+        // Full accept: saved_last_h must become the hidden that produced the bonus token
+        // (verify row `accepted`); the rollback branch above handles the partial case.
+        NC_CUDA_CHECK(cudaMemcpyAsync(gl.d_saved_last_h, gl.d_final_h + (size_t)accepted * H, (size_t)H * 2, cudaMemcpyDeviceToDevice, gl.stream));
+    }
+    // Drafter cache sync: commit accepted drafts (pairs chain[j], hidden after token j).
+    if (accepted > 0 && d.pos < opts_.max_ctx) {
+        const int cnt = std::min(accepted, opts_.max_ctx - d.pos);
+        if (cnt > 0) impl_->dmtp5_forward(gl, cfg_, chain.data(), gl.d_final_h, cnt, nullptr, true);
+    }
+    return true;
+}
+
+bool NcEngine::dmtp5_loaded() const { return impl_->dmtp5.loaded; }
 
 bool NcEngine::has_mmproj() const {
     return impl_ && impl_->mmproj.is_loaded();

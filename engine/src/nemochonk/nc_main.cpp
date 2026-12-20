@@ -3,6 +3,9 @@
 #include "nc_engine.hpp"
 #ifdef NC_HAVE_ZSTD
 #include "ncx_pack.hpp"
+#include "nc_dmtp5_codecs.hpp"
+#include "nc_cpu_mxfp4.hpp"
+#include <random>
 #endif
 #include "nc_tekken.hpp"
 #include "nc_http_server.hpp"
@@ -875,11 +878,14 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                     finish = "stopped";
                     break;
                 }
-                if ((pl.mtp_loaded || opts.lookup_min_match > 0) && (temp <= 0.0f || opts.mtp_sample)) {
+                if ((eng.dmtp5_loaded() && temp <= 0.0f) ||
+                    ((pl.mtp_loaded || opts.lookup_min_match > 0) && (temp <= 0.0f || opts.mtp_sample))) {
                     std::vector<int> step_toks;
-                    const bool step_ok = temp <= 0.0f
-                        ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)
-                        : eng.step_mtp_sample(next_id, opts.mtp_depth, sp, rng, step_toks, err);
+                    const bool step_ok = (eng.dmtp5_loaded() && temp <= 0.0f)
+                        ? eng.step_dmtp5_greedy(next_id, step_toks, err)
+                        : temp <= 0.0f
+                            ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)
+                            : eng.step_mtp_sample(next_id, opts.mtp_depth, sp, rng, step_toks, err);
                     if (!step_ok) {
                         std::printf("ERR %s\n", err.c_str());
                         std::fflush(stdout);
@@ -955,6 +961,7 @@ int main(int argc, char** argv) {
     NcEngineOpts opts;
     std::string chat_msg, system_msg, prompt_txt, ids_csv, image_path;
     std::string dmtp5_info_path;
+    std::string dmtp5_selftest_path;
     std::string dump_prompt_ids_path; // Phase 6: --dump-prompt-ids
     std::string reasoning_effort = "low";
     std::string pp_csv = "512,2048";
@@ -1044,6 +1051,7 @@ int main(int argc, char** argv) {
         else if (a == "--dmtp5") opts.dmtp5_path = nx();
         else if (a == "--dmtp5-head-dir") opts.dmtp5_head_dir = nx();
         else if (a == "--dmtp5-info") dmtp5_info_path = nx();
+        else if (a == "--dmtp5-selftest") dmtp5_selftest_path = nx();
         else if (a == "--mtp-depth") opts.mtp_depth = std::atoi(nx().c_str());
         else if (a == "--mtp-adaptive") opts.mtp_adaptive = (std::atoi(nx().c_str()) != 0);
         else if (a == "--cuda-graph") opts.cuda_graph = (std::atoi(nx().c_str()) != 0) ? 1 : 0;
@@ -1111,6 +1119,141 @@ int main(int argc, char** argv) {
 #endif
     }
 
+
+    if (!dmtp5_selftest_path.empty()) {
+        // Verify host dequantizers against the pack's Section-5 golden vectors (fp16 refs + dots).
+#ifdef NC_HAVE_ZSTD
+        ncx::Pack pk;
+        std::string err;
+        if (!pk.open(dmtp5_selftest_path, err)) { std::fprintf(stderr, "dmtp5-selftest open: %s\n", err.c_str()); return 1; }
+        if (!pk.s5_blob || pk.s5.empty()) { std::fprintf(stderr, "dmtp5-selftest: no Section 5 records\n"); return 1; }
+        // File-provided E8P table (head dir derived from shard path, or --dmtp5-head-dir).
+        std::string head_dir = opts.dmtp5_head_dir;
+        if (head_dir.empty()) {
+            std::filesystem::path sp(dmtp5_selftest_path);
+            head_dir = (sp.parent_path() / "dmtp5-head").string();
+        }
+        uint8_t file_tab[256][8] = {};
+        bool have_file_tab = false;
+        {
+            std::ifstream f(head_dir + "/sq_e8p_tables.bin", std::ios::binary);
+            if (f && f.read(reinterpret_cast<char*>(file_tab), sizeof(file_tab))) have_file_tab = true;
+        }
+        const uint8_t (*def_tab)[8] = dmtp5::default_e8p_table();
+        if (have_file_tab)
+            std::printf("e8p file tab == default tab: %s\n", std::memcmp(file_tab, def_tab, sizeof(file_tab)) == 0 ? "yes" : "NO (using file tab)");
+        bool all_ok = true;
+        for (const auto& rec : pk.s5) {
+            const int code = rec.code_id;
+            const size_t n = (size_t)rec.n_elems;
+            std::vector<float> got(n, 0.0f);
+            const uint8_t* enc = pk.s5_blob + rec.enc_off;
+            const uint8_t (*tab)[8] = have_file_tab ? file_tab : def_tab;
+            const bool dec_ok = dmtp5::dequant_matrix(enc, 1, n, (uint8_t)code, got.data(), tab);
+            double maxdiff = 0.0;
+            if (dec_ok) {
+                for (size_t i = 0; i < n; ++i) {
+                    uint16_t h = 0;
+                    std::memcpy(&h, pk.s5_blob + rec.dec_off + 2 * i, 2);
+                    const double ref = (double)dmtp5::fp16_to_fp32(h);
+                    maxdiff = std::max(maxdiff, std::fabs((double)got[i] - ref));
+                }
+            }
+            bool ok = dec_ok && maxdiff <= 1e-3 * 1.0 + 1e-7 * (double)n;  // loose abs bound; per-elem rel check below
+            if (dec_ok) {
+                ok = true;
+                for (size_t i = 0; i < n; ++i) {
+                    uint16_t h = 0;
+                    std::memcpy(&h, pk.s5_blob + rec.dec_off + 2 * i, 2);
+                    const double ref = (double)dmtp5::fp16_to_fp32(h);
+                    if (std::fabs((double)got[i] - ref) > 1e-3 * std::fabs(ref) + 1e-7) { ok = false; break; }
+                }
+            }
+            std::printf("[%s] sec5 %s (code %d, n=%zu): dequant_ok=%d maxdiff=%.3e\n",
+                        ok ? "PASS" : "FAIL", rec.code.c_str(), code, n, (int)dec_ok, maxdiff);
+            all_ok &= ok;
+            if (rec.dot_f32 != 0.0 || rec.dot_fwht != 0.0) {
+                std::vector<float> x(n), xf(n);
+                std::memcpy(x.data(), pk.s5_blob + pk.s5_x_off, n * 4);
+                xf = x;
+                dmtp5::fwht128_inplace(xf.data(), xf.size());
+                double dot = 0.0, dotw = 0.0;
+                for (size_t i = 0; i < n; ++i) { dot += (double)got[i] * x[i]; dotw += (double)got[i] * xf[i]; }
+                std::printf("  dots: f32 got=%.6g ref=%.6g | fwht got=%.6g ref=%.6g\n", dot, rec.dot_f32, dotw, rec.dot_fwht);
+            }
+        }
+        // --- Expert slab round-trip: pack dequant -> MXFP4 planar encode -> CPU pool vs f32 ref.
+        {
+            const int L = 768, I = 4096;
+            CpuMxfp4Pool pool(4);
+            auto clamp_relu2_ref = [](float x, float clamp_scale) {
+                if (x <= 0.0f) return 0.0f;
+                float c = clamp_scale * std::tanh(x / clamp_scale);
+                auto bf = [](float v) { uint32_t u; std::memcpy(&u, &v, 4); u = (u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u; float r; std::memcpy(&r, &u, 4); return r; };
+                c = bf(c);
+                return c > 0.0f ? bf(c * c) : 0.0f;
+            };
+            const uint8_t (*tab)[8] = have_file_tab ? file_tab : def_tab;
+            for (int ei : {0, 1, 100}) {
+                if (ei >= (int)pk.experts.size() || !pk.read_sec1(err)) continue;
+                const auto& x = pk.experts[(size_t)ei];
+                std::vector<float> W1((size_t)I * L), W2((size_t)L * I);
+                bool ok1 = dmtp5::dequant_matrix(pk.map + x.off, 1, (size_t)I * L, x.c1, W1.data(), tab);
+                bool ok2 = dmtp5::dequant_matrix(pk.map + x.off + x.w2off, 1, (size_t)L * I, x.c2, W2.data(), tab);
+                if (!ok1 || !ok2) { std::printf("[FAIL] expert %d dequant\n", ei); all_ok = false; continue; }
+                if (x.flags & 1u) dmtp5::fwht128_inplace(W1.data(), W1.size());
+                if (x.flags & 2u) dmtp5::fwht128_inplace(W2.data(), W2.size());
+                // planar slab
+                std::vector<uint8_t> slab((size_t)I * L / 2 + (size_t)I * L / 32 + (size_t)L * I / 2 + (size_t)L * I / 32);
+                uint8_t* w1p = slab.data();
+                uint8_t* w1s = w1p + (size_t)I * L / 2;
+                uint8_t* w2p = w1s + (size_t)I * L / 32;
+                uint8_t* w2s = w2p + (size_t)L * I / 2;
+                dmtp5::detail::encode_mxfp4_planar(W1.data(), (size_t)I, (size_t)L, w1p);
+                dmtp5::detail::encode_mxfp4_planar(W2.data(), (size_t)L, (size_t)I, w2p);
+                // random latent (seeded, moderate scale like real latents rms~2)
+                std::mt19937_64 rng(777 + ei);
+                std::normal_distribution<float> nd(0.0f, 2.0f);
+                std::vector<float> lat((size_t)L);
+                for (auto& v : lat) v = nd(rng);
+                // f32 ref
+                std::vector<float> inter((size_t)I), ref((size_t)L, 0.0f);
+                for (int r = 0; r < I; ++r) {
+                    double s = 0.0;
+                    for (int c = 0; c < L; ++c) s += (double)W1[(size_t)r * L + c] * lat[(size_t)c];
+                    inter[(size_t)r] = clamp_relu2_ref((float)s, 16.0f);
+                }
+                for (int r = 0; r < L; ++r) {
+                    double s = 0.0;
+                    for (int c = 0; c < I; ++c) s += (double)W2[(size_t)r * I + c] * inter[(size_t)c];
+                    ref[(size_t)r] = (float)s;
+                }
+                // pool
+                CpuExpertGroup cg;
+                cg.fmt = ExpertFmt::MXFP4;
+                cg.w1_qtype = NcQuantType::MXFP4_OCP;
+                cg.w2_qtype = NcQuantType::MXFP4_OCP;
+                cg.w1_packed = w1p; cg.w1_scale = w1s; cg.w2_packed = w2p; cg.w2_scale = w2s;
+                cg.count = 1; cg.token_idx[0] = 0; cg.weight[0] = 1.0f;
+                std::vector<float> got((size_t)L, 0.0f);
+                pool.run_groups(&cg, 1, lat.data(), got.data(), 1, L, I, 16.0f);
+                double dot = 0.0, na = 0.0, nb = 0.0;
+                for (size_t i = 0; i < (size_t)L; ++i) { dot += (double)got[i] * ref[i]; na += (double)got[i] * got[i]; nb += (double)ref[i] * ref[i]; }
+                const double cos = dot / (std::sqrt(na * nb) + 1e-30);
+                const bool ok = cos > 0.97;
+                std::printf("[%s] expert %d (c1=%d c2=%d flags=%u) pool-vs-f32 cos=%.5f ref_rms=%.3f got_rms=%.3f\n",
+                            ok ? "PASS" : "FAIL", ei, (int)x.c1, (int)x.c2, (unsigned)x.flags, cos,
+                            std::sqrt(nb / L), std::sqrt(na / L));
+                all_ok &= ok;
+            }
+        }
+        std::printf("dmtp5-selftest: %s\n", all_ok ? "PASS" : "FAIL");
+        return all_ok ? 0 : 1;
+#else
+        std::fprintf(stderr, "dmtp5-selftest: built without zstd\n");
+        return 1;
+#endif
+    }
 
     if (opts.model_dir.empty()) {
         std::fprintf(stderr, "ERROR: --model DIR is required\n");
@@ -1300,8 +1443,14 @@ int main(int argc, char** argv) {
                             mode_lbl,
                             eng.placement().num_gpus, pp_n, generated, pp_tps, tg_tps, hit_pct,
                             (unsigned long long)st.lru_promotions);
-    if (st.mtp_steps > 0) {
+    if (st.mtp_steps > 0 && !eng.dmtp5_loaded()) {
         std::fprintf(stderr, "[nc] MTP: accepted=%llu/%llu (%.1f%%, %.2f tok/step)\n",
+                     (unsigned long long)st.mtp_accepted, (unsigned long long)st.mtp_drafted,
+                     100.0 * (double)st.mtp_accepted / std::max<double>(1.0, (double)st.mtp_drafted),
+                     (double)(st.mtp_accepted + st.mtp_steps) / (double)st.mtp_steps);
+    }
+    if (eng.dmtp5_loaded() && st.mtp_steps > 0) {
+        std::fprintf(stderr, "[nc] DMTP-5: accepted=%llu/%llu (%.1f%%, %.2f tok/step)\n",
                      (unsigned long long)st.mtp_accepted, (unsigned long long)st.mtp_drafted,
                      100.0 * (double)st.mtp_accepted / std::max<double>(1.0, (double)st.mtp_drafted),
                      (double)(st.mtp_accepted + st.mtp_steps) / (double)st.mtp_steps);
@@ -1447,12 +1596,15 @@ int main(int argc, char** argv) {
         if (next_id == TekkenTokenizer::ID_EOS) break;
         if (gen_cnt >= gen_n) break;
 
-        if ((opts.load_mtp || opts.lookup_min_match > 0) && (temp <= 0.0f || opts.mtp_sample)) {
+        if ((eng.dmtp5_loaded() && temp <= 0.0f) ||
+            ((opts.load_mtp || opts.lookup_min_match > 0) && (temp <= 0.0f || opts.mtp_sample))) {
             std::vector<int> step_toks;
-            const bool step_ok = temp <= 0.0f
-                ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)
-                : eng.step_mtp_sample(next_id, opts.mtp_depth, NcSamplingParams{temp, top_p, min_p, top_k}, rng,
-                                      step_toks, err);
+            const bool step_ok = (eng.dmtp5_loaded() && temp <= 0.0f)
+                ? eng.step_dmtp5_greedy(next_id, step_toks, err)
+                : temp <= 0.0f
+                    ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)
+                    : eng.step_mtp_sample(next_id, opts.mtp_depth, NcSamplingParams{temp, top_p, min_p, top_k}, rng,
+                                          step_toks, err);
             if (!step_ok) {
                 std::fprintf(stderr, "\nERROR in MTP decode: %s\n", err.c_str());
                 return 1;
@@ -1487,8 +1639,14 @@ int main(int argc, char** argv) {
                  hit_pct, (unsigned long long)(st.vram_expert_hits + st.peer_expert_hits),
                  (unsigned long long)st.total_expert_lookups,
                  (unsigned long long)st.lru_promotions);
-    if (st.mtp_steps > 0) {
+    if (st.mtp_steps > 0 && !eng.dmtp5_loaded()) {
         std::fprintf(stderr, "[nc] MTP: accepted=%llu/%llu (%.1f%%, %.2f tok/step)\n",
+                     (unsigned long long)st.mtp_accepted, (unsigned long long)st.mtp_drafted,
+                     100.0 * (double)st.mtp_accepted / std::max<double>(1.0, (double)st.mtp_drafted),
+                     (double)(st.mtp_accepted + st.mtp_steps) / (double)st.mtp_steps);
+    }
+    if (eng.dmtp5_loaded() && st.mtp_steps > 0) {
+        std::fprintf(stderr, "[nc] DMTP-5: accepted=%llu/%llu (%.1f%%, %.2f tok/step)\n",
                      (unsigned long long)st.mtp_accepted, (unsigned long long)st.mtp_drafted,
                      100.0 * (double)st.mtp_accepted / std::max<double>(1.0, (double)st.mtp_drafted),
                      (double)(st.mtp_accepted + st.mtp_steps) / (double)st.mtp_steps);

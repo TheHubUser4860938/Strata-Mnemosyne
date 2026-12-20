@@ -364,6 +364,10 @@ public:
     bool step_mtp_sample(int last_token, int depth, const NcSamplingParams& sp, std::mt19937_64& rng,
                          std::vector<int>& out_tokens, std::string& err);
 
+    // DMTP-5 speculative step (greedy only, lossless verify; plain-step fallback when not loaded).
+    bool step_dmtp5_greedy(int last_token, std::vector<int>& out_tokens, std::string& err);
+    bool dmtp5_loaded() const;
+
     const NcConfig& config() const { return cfg_; }
     const NcPlacementSummary& placement() const { return placement_; }
     const NcStats& stats() const { return stats_; }

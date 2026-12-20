@@ -284,6 +284,12 @@ void nc_moe_router_topk(const float* router_logits, const float* router_biases,
                         int T, int E, int K, float routed_scale,
                         bool bias_in_score_space, cudaStream_t stream);
 
+// Top-8 + softmax probabilities over rows of f32 logits [n_rows, V] (DMTP-5 draft head).
+// top_idx/top_val: [n_rows, 8] descending by logit (ties keep the lower index);
+// top_prob[r] = softmax prob of the top-1 entry.
+void nc_top8_softmax(const float* logits, int n_rows, int V,
+                     int32_t* top_idx, float* top_val, float* top_prob, cudaStream_t stream);
+
 void nc_mxfp4_experts_gpu_batched(
     const __nv_bfloat16* latent_in,
     const uint8_t* const* d_w1_ptrs,

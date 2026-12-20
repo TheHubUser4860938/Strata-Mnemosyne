@@ -29,7 +29,7 @@
 #define STRATA_NC_HD inline
 #endif
 
-namespace strata::nemochonk {
+namespace strata::nemochonk::dmtp5 {
 
 // OCP MXFP4 E2M1 nibble decode without a memory LUT (usable in device code, no local
 // stack array): magnitudes x2 = {0,1,2,3,4,6,8,12} packed as nibbles of 0xC8643210.
@@ -483,4 +483,4 @@ struct alignas(64) JoinWord {
     }
 };
 
-} // namespace strata::nemochonk
+} // namespace strata::nemochonk::dmtp5
