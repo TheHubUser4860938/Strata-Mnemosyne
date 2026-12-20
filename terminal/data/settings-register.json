@@ -283,7 +283,8 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/DETAILS.md:1236",
-    "docs/DETAILS.md:1736"
+    "docs/DETAILS.md:1736",
+    "docs/bench-results/2026-10-11-rtx-5090-callback-affinity/README.md:46"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -323,7 +324,9 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:197"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -421,7 +424,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/DETAILS.md:1288"
+    "docs/DETAILS.md:1288",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:67",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:82",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:135",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:208"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -653,7 +660,9 @@
     "docs/DETAILS.md:1513",
     "docs/DETAILS.md:1515",
     "docs/DETAILS.md:1519",
-    "docs/DETAILS.md:1781"
+    "docs/DETAILS.md:1781",
+    "docs/bench-results/2026-10-05-community-e5-2673v3-rtx-4060ti/README.md:56",
+    "docs/bench-results/2026-10-09-community-rtx-5080-4060ti-0.1.41/README.md:40"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -760,7 +769,14 @@
     "docs/DETAILS.md:1513",
     "docs/DETAILS.md:1515",
     "docs/DETAILS.md:1519",
-    "docs/DETAILS.md:1520"
+    "docs/DETAILS.md:1520",
+    "docs/bench-results/2026-10-04-community-rtx-5070ti-windows/README.md:113",
+    "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:104",
+    "docs/bench-results/2026-10-04-community-rx-7900-gre/README.md:55",
+    "docs/bench-results/2026-10-06-community-2x-rx-7900-gre/README.md:103",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:68",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:165",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:208"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -825,12 +841,13 @@
     "docs/OLDER_GPUS.md:260",
     "docs/NVIDIA_V100.md:57",
     "docs/SECOND_GPU.md:118",
-    "docs/AMD_HIP.md:609",
     "docs/DETAILS.md:1286",
     "docs/DETAILS.md:1288",
     "docs/DETAILS.md:1514",
     "docs/DETAILS.md:1519",
-    "docs/DETAILS.md:1782"
+    "docs/DETAILS.md:1782",
+    "docs/AMD_HIP.md:609",
+    "docs/bench-results/2026-12-05-community-rx-9070-xt-linux-hip/README.md:82"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -1335,7 +1352,9 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/DETAILS.md:289",
-    "docs/DETAILS.md:1728"
+    "docs/DETAILS.md:1728",
+    "docs/bench-results/2026-10-03-community-2x-mi50/README.md:52",
+    "docs/bench-results/2026-10-03-community-2x-mi50/README.md:69"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -1413,11 +1432,12 @@
     "docs/MULTI_GPU.md:164",
     "docs/SECOND_GPU.md:24",
     "docs/BATCHING.md:411",
-    "docs/AMD_HIP.md:506",
     "docs/DETAILS.md:295",
     "docs/DETAILS.md:298",
+    "docs/AMD_HIP.md:506",
     "docs/STRIX_HALO.md:42",
-    "docs/STRIX_HALO.md:179"
+    "docs/STRIX_HALO.md:179",
+    "docs/bench-results/2026-10-11-community-rtx3090-5600x-arena-pin-by-need/README.md:8"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -1550,7 +1570,9 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-10-04-windows-mapped-release/README.md:105"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -1905,7 +1927,11 @@
    "doc_mentions": [
     "docs/RADEON_780M.md:86",
     "docs/COMMUNITY_BENCHMARKS.md:51",
-    "docs/STRIX_HALO.md:115"
+    "docs/STRIX_HALO.md:115",
+    "docs/bench-results/2026-12-06-community-rx9070xt-qwen4-reserve1280/README.md:42",
+    "docs/bench-results/2026-12-06-community-rx9070xt-qwen4-reserve1280/README.md:43",
+    "docs/bench-results/2026-12-06-community-rx9070xt-qwen4-reserve1280/README.md:110",
+    "docs/bench-results/2026-12-06-community-rx9070xt-qwen4-reserve1280/README.md:146"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -2070,7 +2096,11 @@
    "doc_mentions": [
     "docs/OLDER_GPUS.md:37",
     "docs/OLDER_GPUS.md:143",
-    "docs/NVIDIA_V100.md:42"
+    "docs/NVIDIA_V100.md:42",
+    "docs/bench-results/2026-10-04-rdna2-pre75-attention/README.md:9",
+    "docs/bench-results/2026-10-04-rdna2-pre75-attention/README.md:49",
+    "docs/bench-results/2026-10-04-rdna2-pre75-attention/README.md:62",
+    "docs/bench-results/2026-10-04-rdna2-pre75-attention/README.md:115"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -2306,7 +2336,8 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/INTEL.md:639",
-    "docs/DETAILS.md:1471"
+    "docs/DETAILS.md:1471",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:341"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -6298,7 +6329,12 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/INTEL.md:474",
-    "docs/AMD_HIP.md:544"
+    "docs/AMD_HIP.md:544",
+    "docs/bench-results/2026-10-05-community-arc-b65/BUILD.md:3",
+    "docs/bench-results/2026-10-05-community-arc-b65/BUILD.md:93",
+    "docs/bench-results/2026-10-05-community-arc-b65/README.md:58",
+    "docs/bench-results/2026-10-07-community-arc-b65-v01402/BUILD.md:92",
+    "docs/bench-results/2026-10-07-community-arc-b65-v01402/README.md:36"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -6421,8 +6457,23 @@
     "docs/OLDER_GPUS.md:271",
     "docs/QUANTS.md:106",
     "docs/MULTI_GPU.md:258",
+    "docs/DETAILS.md:372",
     "docs/AMD_HIP.md:297",
-    "docs/DETAILS.md:372"
+    "docs/bench-results/2026-10-04-rdna2-helper-pcie-share/README.md:8",
+    "docs/bench-results/2026-10-04-rdna2-pre75-attention/README.md:96",
+    "docs/bench-results/2026-10-05-community-arc-b65/BUILD.md:95",
+    "docs/bench-results/2026-10-05-community-e5-2673v3-rtx-4060ti/README.md:54",
+    "docs/bench-results/2026-10-05-community-e5-2673v3-rtx-4060ti/README.md:96",
+    "docs/bench-results/2026-10-07-community-arc-b65-v01402/BUILD.md:92",
+    "docs/bench-results/2026-10-07-community-rtx-5090-laptop-ud-iq4xs/README.md:83",
+    "docs/bench-results/2026-10-07-v100-decode-kernels/README.md:59",
+    "docs/bench-results/2026-10-11-community-rtx3090-5600x-arena-async/README.md:28",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:9",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:80",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:96",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:153",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:44",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:136"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -6487,7 +6538,10 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-10-04-community-rtx-4080s-iq3s/README.md:82",
+    "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:86"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -6530,7 +6584,7 @@
    "launch_reads": [
     {
      "file": "terminal/setup.py",
-     "line": 10387
+     "line": 10410
     }
    ],
    "doc_mentions": [
@@ -6546,18 +6600,18 @@
     "docs/NVIDIA_V100.md:55",
     "docs/BATCHING.md:514",
     "docs/BATCHING.md:516",
-    "docs/AMD_HIP.md:565",
     "docs/DETAILS.md:1227",
     "docs/DETAILS.md:1308",
     "docs/DETAILS.md:1514",
     "docs/DETAILS.md:1530",
-    "docs/DETAILS.md:1545"
+    "docs/DETAILS.md:1545",
+    "docs/AMD_HIP.md:565"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
-   "last_commit": "adc635c428",
-   "last_date": "2026-12-14",
+   "last_commit": "675a562014",
+   "last_date": "2026-12-18",
    "status": "rollback",
    "owner": "core",
    "note": "[auto] described as on by default (docs/MMVQ_IL_TABLE.md:18); rollback wording at docs/release-notes-0.2.7.md:33; first named in release notes 0.2.7; name first appears in v0.2.7",
@@ -6632,7 +6686,14 @@
     "docs/OLDER_GPUS.md:328",
     "docs/OLDER_GPUS.md:362",
     "docs/OLDER_GPUS.md:365",
-    "docs/COMMUNITY_BENCHMARKS.md:112"
+    "docs/COMMUNITY_BENCHMARKS.md:112",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:9",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:15",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:129",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:133",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:147",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:178",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:181"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -7030,8 +7091,10 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
+    "docs/DETAILS.md:1312",
     "docs/AMD_HIP.md:291",
-    "docs/DETAILS.md:1312"
+    "docs/bench-results/2026-10-05-community-gfx1151/prefill-ab.md:24",
+    "docs/bench-results/2026-10-05-community-gfx1151/prefill-ab.md:26"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -7349,7 +7412,9 @@
     "docs/DETAILS.md:1334",
     "docs/DETAILS.md:1522",
     "docs/DETAILS.md:1772",
-    "docs/DETAILS.md:1879"
+    "docs/DETAILS.md:1879",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:8",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:147"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -9306,7 +9371,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/DISJOINT_EXPERT_CACHE.md:15"
+    "docs/DISJOINT_EXPERT_CACHE.md:15",
+    "docs/bench-results/2026-10-09-community-rtx-5080-4060ti-0.1.41/README.md:40"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -10692,7 +10758,10 @@
     "docs/DETAILS.md:299",
     "docs/DETAILS.md:1424",
     "docs/DETAILS.md:1522",
-    "docs/DETAILS.md:1738"
+    "docs/DETAILS.md:1738",
+    "docs/bench-results/2026-10-06-community-2x-rx-7900-gre/README.md:104",
+    "docs/bench-results/2026-10-06-community-rtxpro-v0140/README.md:117",
+    "docs/bench-results/2026-10-07-community-rtx-5090-laptop-ud-iq4xs/README.md:116"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -11602,7 +11671,9 @@
     "docs/OLDER_GPUS.md:252",
     "docs/QWEN4_35B.md:524",
     "docs/QWEN4_35B.md:526",
-    "docs/AMD_HIP.md:681"
+    "docs/AMD_HIP.md:681",
+    "docs/bench-results/2026-10-07-v100-decode-kernels/README.md:9",
+    "docs/bench-results/2026-10-07-v100-decode-kernels/README.md:95"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -11643,7 +11714,9 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:544"
+    "docs/AMD_HIP.md:544",
+    "docs/bench-results/2026-10-04-rdna2-fp16-prompt/README.md:80",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:43"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -11803,7 +11876,11 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/DETAILS.md:291",
-    "docs/DETAILS.md:1737"
+    "docs/DETAILS.md:1737",
+    "docs/bench-results/2026-10-04-windows-mapped-release/README.md:4",
+    "docs/bench-results/2026-10-04-windows-mapped-release/README.md:18",
+    "docs/bench-results/2026-10-04-windows-mapped-release/README.md:106",
+    "docs/bench-results/2026-10-04-windows-mapped-release/README.md:110"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -12821,7 +12898,9 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/GDN_CONTRACT.md:71",
-    "docs/NVIDIA_V100.md:79"
+    "docs/NVIDIA_V100.md:79",
+    "docs/bench-results/2026-10-02-gdn-chunk/RESULTS.md:26",
+    "docs/bench-results/2026-12-05-community-rx-9070-xt-linux-hip/README.md:82"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -12919,10 +12998,11 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/GDN_CONTRACT.md:66",
+    "docs/DETAILS.md:1291",
+    "docs/DETAILS.md:1778",
     "docs/AMD_HIP.md:326",
     "docs/AMD_HIP.md:336",
-    "docs/DETAILS.md:1291",
-    "docs/DETAILS.md:1778"
+    "docs/bench-results/2026-10-09-community-rtx5090-9800x3d-swift-1m/README.md:73"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -14534,8 +14614,8 @@
    "first_commit": "34b82b5409",
    "first_date": "2026-11-21",
    "since": "v0.2.19",
-   "last_commit": "5ea521afe4",
-   "last_date": "2026-11-22",
+   "last_commit": "675a562014",
+   "last_date": "2026-12-18",
    "status": "rollback",
    "owner": "core",
    "note": "default on in engine/include/strata/core/gfx11_extra.hpp:29 and engine/src/kernels/cuda/dflash2.cu:558; =0 disables bundled gfx11 tuning defaults",
@@ -14721,10 +14801,10 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:185",
     "docs/DETAILS.md:1231",
     "docs/DETAILS.md:1232",
-    "docs/DETAILS.md:1234"
+    "docs/DETAILS.md:1234",
+    "docs/AMD_HIP.md:185"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -14833,7 +14913,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:657"
+    "docs/AMD_HIP.md:657",
+    "docs/bench-results/2026-10-08-gfx906-qsa-query-swizzle/README.md:17"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -15357,7 +15438,11 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-10-04-community-rtx-5070ti-windows/README.md:58",
+    "docs/bench-results/2026-10-04-community-rtx-5070ti-windows/README.md:104",
+    "docs/bench-results/2026-10-06-community-rtx5070ti-5900x/README.md:63"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -15537,7 +15622,8 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/OLDER_GPUS.md:260",
-    "docs/AMD_HIP.md:685"
+    "docs/AMD_HIP.md:685",
+    "docs/bench-results/2026-10-07-v100-decode-kernels/README.md:11"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -15585,7 +15671,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/INTEL.md:636"
+    "docs/INTEL.md:636",
+    "docs/bench-results/2026-12-05-community-rx-9070-xt-linux-hip/README.md:82"
    ],
    "first_commit": "d31256b79d",
    "first_date": "2026-11-21",
@@ -16426,7 +16513,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/DETAILS.md:1329"
+    "docs/DETAILS.md:1329",
+    "docs/bench-results/2026-10-03-community-rx7900xtx-rocm102-nightly/README.md:29",
+    "docs/bench-results/2026-10-04-community-rx7900xtx-hipblaslt-100500/README.md:35",
+    "docs/bench-results/2026-10-09-community-rtx-5080-4060ti-0.1.41/README.md:39",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:137"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -18159,7 +18250,9 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/RADEON_780M.md:80",
-    "docs/STRIX_HALO.md:112"
+    "docs/STRIX_HALO.md:112",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:7",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:87"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -18244,7 +18337,16 @@
    "doc_mentions": [
     "docs/AMD_HIP.md:305",
     "docs/AMD_HIP.md:548",
-    "docs/AMD_HIP.md:890"
+    "docs/AMD_HIP.md:890",
+    "docs/bench-results/README.md:157",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:1",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:57",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:82",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:98",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:114",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:119",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:150",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:160"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -18330,7 +18432,15 @@
     "docs/AMD_HIP.md:818",
     "docs/STRIX_HALO.md:120",
     "docs/STRIX_HALO.md:121",
-    "docs/STRIX_HALO.md:238"
+    "docs/STRIX_HALO.md:238",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:107",
+    "docs/bench-results/2026-10-09-community-strix-halo-laptop-70w/README.md:31",
+    "docs/bench-results/2026-11-07-community-rtx-4060-ti-plus-rtx-3090-ud-q5-k-xl/README.md:25",
+    "docs/bench-results/2026-11-22-community-rtx-4090-qwen3-8-flash-next-unsloth-ud-iq3-xxs/README.md:24",
+    "docs/bench-results/2026-12-03-community-rtx-5090-qwen4-35b-a3b/README.md:10",
+    "docs/bench-results/2026-12-03-community-rtx-5090-qwen4-35b-a3b/README.md:17",
+    "docs/bench-results/2026-12-06-community-qwen4-trunk40-split-2gpu/README.md:65",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:76"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -18914,12 +19024,15 @@
     "docs/RADEON_780M.md:92",
     "docs/RADEON_780M.md:113",
     "docs/QWEN4_35B.md:527",
-    "docs/AMD_HIP.md:487",
     "docs/DETAILS.md:1327",
     "docs/DETAILS.md:1772",
+    "docs/AMD_HIP.md:487",
     "docs/STRIX_HALO.md:134",
     "docs/STRIX_HALO.md:142",
-    "docs/STRIX_HALO.md:147"
+    "docs/STRIX_HALO.md:147",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:106",
+    "docs/bench-results/2026-10-09-community-strix-halo-laptop-70w/README.md:30",
+    "docs/bench-results/2026-10-12-community-gfx1103/README.md:154"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -19486,7 +19599,8 @@
     "docs/release-notes-0.2.1.md:42",
     "docs/RADEON_780M.md:62",
     "docs/AMD_HIP.md:88",
-    "docs/AMD_HIP.md:89"
+    "docs/AMD_HIP.md:89",
+    "docs/bench-results/2026-12-06-community-rx9070xt-qwen4-reserve1280/README.md:41"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -19543,7 +19657,22 @@
     "docs/AMD_HIP.md:593",
     "docs/AMD_HIP.md:721",
     "docs/AMD_HIP.md:738",
-    "docs/STRIX_HALO.md:94"
+    "docs/STRIX_HALO.md:94",
+    "docs/bench-results/2026-10-03-community-r9700-windows/README.md:127",
+    "docs/bench-results/2026-10-04-community-rx-7900-gre/README.md:54",
+    "docs/bench-results/2026-10-04-community-rx7900xtx-hipblaslt-100500/README.md:35",
+    "docs/bench-results/2026-10-04-community-rx7900xtx-hipblaslt-100500/README.md:45",
+    "docs/bench-results/2026-10-06-community-2x-rx-7900-gre/README.md:102",
+    "docs/bench-results/2026-10-06-community-rx-7900-xtx/README.md:25",
+    "docs/bench-results/2026-10-06-community-rx-7900-xtx/README.md:59",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:49",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:121",
+    "docs/bench-results/2026-10-08-community-r9700-linux/README.md:71",
+    "docs/bench-results/2026-10-09-community-4x-rx-7900-xt/README.md:48",
+    "docs/bench-results/2026-10-09-community-gfx1151-ud-iq4xs-0.1.41/REPRODUCE.md:59",
+    "docs/bench-results/2026-10-09-community-strix-halo-laptop-70w/README.md:30",
+    "docs/bench-results/2026-10-10-community-rx-9070/README.md:62",
+    "docs/bench-results/2026-11-22-community-rx-9070-xt/README.md:43"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -19615,7 +19744,13 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:723"
+    "docs/AMD_HIP.md:723",
+    "docs/bench-results/2026-10-03-community-r9700-windows/METHOD-AND-DISCLOSURES.md:150",
+    "docs/bench-results/2026-10-03-community-r9700-windows/METHOD-AND-DISCLOSURES.md:218",
+    "docs/bench-results/2026-10-03-community-r9700-windows/README.md:67",
+    "docs/bench-results/2026-10-03-community-r9700-windows/README.md:74",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:33",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:48"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -19657,9 +19792,18 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
+    "docs/DETAILS.md:1312",
     "docs/AMD_HIP.md:292",
     "docs/AMD_HIP.md:306",
-    "docs/DETAILS.md:1312"
+    "docs/bench-results/2026-10-07-rdna2-qsa-select-simt/README.md:13",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:23",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:73",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:77",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:78",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:85",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:127",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:168",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:205"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -19913,7 +20057,10 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-12-05-community-rx-9070-xt-linux-hip/README.md:29",
+    "docs/bench-results/2026-12-05-community-rx-9070-xt-linux-hip/README.md:82"
+   ],
    "first_commit": "34b82b5409",
    "first_date": "2026-11-21",
    "since": "v0.2.19",
@@ -20239,7 +20386,22 @@
     "docs/AMD_HIP.md:802",
     "docs/AMD_HIP.md:809",
     "docs/AMD_HIP.md:875",
-    "docs/AMD_HIP.md:886"
+    "docs/AMD_HIP.md:886",
+    "docs/bench-results/2026-10-04-rdna2-fp16-prompt/README.md:7",
+    "docs/bench-results/2026-10-04-rdna2-fp16-prompt/README.md:37",
+    "docs/bench-results/2026-10-04-rdna2-fp16-prompt/README.md:156",
+    "docs/bench-results/2026-10-04-rdna2-fp16-prompt/README.md:171",
+    "docs/bench-results/2026-10-06-community-2x-rx-6900xt-0.1.40.1/README.md:6",
+    "docs/bench-results/2026-10-06-community-2x-rx-6900xt-0.1.40.1/README.md:67",
+    "docs/bench-results/2026-10-06-community-2x-rx-6900xt-0.1.40.1/README.md:77",
+    "docs/bench-results/2026-10-06-community-2x-rx-6900xt-0.1.40.1/README.md:226",
+    "docs/bench-results/2026-10-06-community-rx-6800m/README.md:100",
+    "docs/bench-results/2026-10-06-community-rx-6800m/README.md:122",
+    "docs/bench-results/2026-10-07-rdna2-qsa-select-simt/README.md:12",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:9",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:71",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:78",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:83"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -20686,7 +20848,20 @@
     "docs/AMD_HIP.md:483",
     "docs/STRIX_HALO.md:136",
     "docs/STRIX_HALO.md:142",
-    "docs/STRIX_HALO.md:147"
+    "docs/STRIX_HALO.md:147",
+    "docs/bench-results/2026-10-03-community-r9700-windows/METHOD-AND-DISCLOSURES.md:172",
+    "docs/bench-results/2026-10-03-community-r9700-windows/README.md:236",
+    "docs/bench-results/2026-10-03-community-r9700-windows/README.md:287",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:103",
+    "docs/bench-results/2026-10-08-community-r9700-linux/README.md:70",
+    "docs/bench-results/2026-10-09-community-strix-halo-laptop-70w/README.md:31",
+    "docs/bench-results/2026-10-10-community-rx-9060-xt/METHODS.md:48",
+    "docs/bench-results/2026-10-10-community-rx-9060-xt/README.md:29",
+    "docs/bench-results/2026-10-10-community-rx-9070/README.md:68",
+    "docs/bench-results/2026-10-10-community-rx-9070/README.md:161",
+    "docs/bench-results/2026-10-12-community-gfx1103/README.md:153",
+    "docs/bench-results/2026-11-22-community-rx-9070-xt/README.md:43",
+    "docs/bench-results/2026-12-05-community-rx-9070-xt-linux-hip/README.md:82"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -36573,7 +36748,9 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/DETAILS.md:317",
-    "docs/DETAILS.md:1729"
+    "docs/DETAILS.md:1729",
+    "docs/bench-results/2026-10-08-community-rtx4090-iq3xxs-200k-code/README.md:92",
+    "docs/bench-results/2026-10-08-community-rtx4090-iq3xxs-200k-ru/README.md:99"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -36694,7 +36871,10 @@
     "docs/BATCHING.md:312",
     "docs/DETAILS.md:317",
     "docs/DETAILS.md:324",
-    "docs/DETAILS.md:325"
+    "docs/DETAILS.md:325",
+    "docs/bench-results/2026-10-08-community-rtx4090-iq3xxs-200k-code/README.md:92",
+    "docs/bench-results/2026-10-08-community-rtx4090-iq3xxs-200k-ru/README.md:99",
+    "docs/bench-results/2026-10-12-community-gfx1103/README.md:126"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -36829,7 +37009,12 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/AMD_HIP_PERFORMANCE.md:22",
-    "docs/AMD_HIP.md:306"
+    "docs/AMD_HIP.md:306",
+    "docs/bench-results/2026-10-06-community-2x-rx-6900xt-0.1.40.1/README.md:68",
+    "docs/bench-results/2026-10-07-rdna2-qsa-select-simt/README.md:13",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:342",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:79",
+    "docs/bench-results/2026-10-09-community-rtx-5080-4060ti-0.1.41/README.md:39"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -36869,7 +37054,9 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:108"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -37209,7 +37396,9 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-10-09-community-rtx-5080-w7-2475x-ud-iq4xs-786k/README.md:56"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -37279,7 +37468,21 @@
     "docs/DETAILS.md:398",
     "docs/DETAILS.md:679",
     "docs/DETAILS.md:1307",
-    "docs/DETAILS.md:1685"
+    "docs/DETAILS.md:1685",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:54",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:58",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:237",
+    "docs/bench-results/2026-10-03-community-r9700-windows/METHOD-AND-DISCLOSURES.md:242",
+    "docs/bench-results/2026-10-03-community-r9700-windows/README.md:153",
+    "docs/bench-results/2026-10-08-community-r9700-linux/README.md:64",
+    "docs/bench-results/2026-10-09-community-gfx1151-ud-iq4xs-0.1.41/README.md:105",
+    "docs/bench-results/2026-10-09-community-rtx-5080-w7-2475x-ud-iq4xs-786k/README.md:56",
+    "docs/bench-results/2026-10-09-community-rtx-5080-w7-2475x-ud-iq4xs-786k/README.md:65",
+    "docs/bench-results/2026-10-09-community-rtx-5080-w7-2475x-ud-iq4xs-786k/README.md:156",
+    "docs/bench-results/2026-10-11-community-rtx3090-5600x-arena-async/README.md:43",
+    "docs/bench-results/2026-10-11-community-rtx3090-5600x-arena-pin-by-need/README.md:37",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:154",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:157"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -37331,7 +37534,10 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-10-01-iq4xs-64gb/README.md:29",
+    "docs/bench-results/2026-10-09-community-rtx-5080-w7-2475x-ud-iq4xs-786k/README.md:56"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -37374,7 +37580,8 @@
    "doc_mentions": [
     "docs/release-notes-0.2.2.md:9",
     "docs/release-notes-0.2.2.md:36",
-    "docs/GYRO.md:94"
+    "docs/GYRO.md:94",
+    "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:83"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -37724,7 +37931,11 @@
     "docs/QUANTS.md:40",
     "docs/QUANTS.md:41",
     "docs/QUANTS.md:125",
-    "docs/UNSLOTH_Q4.md:232"
+    "docs/UNSLOTH_Q4.md:232",
+    "docs/bench-results/2026-10-01-community-rtx-pro-4500/README.md:104",
+    "docs/bench-results/2026-10-01-community-rtx-pro-4500/README.md:346",
+    "docs/bench-results/2026-10-01-community-rtx-pro-4500/README.md:348",
+    "docs/bench-results/2026-10-01-community-rtx-pro-4500/README.md:432"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -37765,8 +37976,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:646",
-    "docs/DETAILS.md:1226"
+    "docs/DETAILS.md:1226",
+    "docs/AMD_HIP.md:646"
    ],
    "first_commit": "461b94b43a",
    "first_date": "2026-11-19",
@@ -39968,11 +40179,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
-   "first_commit": null,
-   "first_date": null,
-   "since": null,
-   "last_commit": null,
-   "last_date": null,
+   "first_commit": "675a562014",
+   "first_date": "2026-12-18",
+   "since": "v0.2.35",
+   "last_commit": "675a562014",
+   "last_date": "2026-12-18",
    "status": "rollback",
    "owner": "core/generate",
    "note": "[fx-amd-perf] =0 keeps the whole K/V on the card on a HIP card whose K/V cannot grow (RDNA2, Linux): by default, when the whole K/V of --max-context would take more than a quarter of the free VRAM, only the newest 16384 / 32768 cells stay there and the older pages live in pinned RAM (--kv-resident), so the expert cache keeps its room (#10217). On by default.",
@@ -40446,7 +40657,12 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/KV_PREFETCH.md:15"
+    "docs/KV_PREFETCH.md:15",
+    "docs/bench-results/README.md:108",
+    "docs/bench-results/2026-10-06-community-rtx4090-opt-ins/README.md:1",
+    "docs/bench-results/2026-10-06-community-rtx4090-opt-ins/README.md:10",
+    "docs/bench-results/2026-10-06-community-rtx4090-opt-ins/README.md:24",
+    "docs/bench-results/2026-10-06-community-rtx4090-opt-ins/README.md:30"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -43810,7 +44026,11 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/DETAILS.md:1293",
-    "docs/DETAILS.md:1692"
+    "docs/DETAILS.md:1692",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:135",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:137",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:143",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:150"
    ],
    "first_commit": "534802c8dc",
    "first_date": "2026-11-22",
@@ -44416,7 +44636,12 @@
    "doc_mentions": [
     "docs/QUANTS.md:60",
     "docs/UNSLOTH_Q4.md:198",
-    "docs/UNSLOTH_Q4.md:223"
+    "docs/UNSLOTH_Q4.md:223",
+    "docs/bench-results/2026-10-03-v100-prompt-attn/README.md:63",
+    "docs/bench-results/2026-10-04-rdna2-fp16-prompt/README.md:110",
+    "docs/bench-results/2026-10-04-rdna2-pre75-attention/README.md:85",
+    "docs/bench-results/2026-10-07-v100-prompt-experts/README.md:45",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:111"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -44500,7 +44725,10 @@
    "doc_mentions": [
     "docs/QUANTS.md:60",
     "docs/UNSLOTH_Q4.md:198",
-    "docs/UNSLOTH_Q4.md:223"
+    "docs/UNSLOTH_Q4.md:223",
+    "docs/bench-results/2026-10-03-v100-prompt-attn/README.md:63",
+    "docs/bench-results/2026-10-04-rdna2-fp16-prompt/README.md:111",
+    "docs/bench-results/2026-10-07-v100-prompt-experts/README.md:45"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -44543,7 +44771,10 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/UNSLOTH_Q4.md:231",
-    "docs/DETAILS.md:325"
+    "docs/DETAILS.md:325",
+    "docs/bench-results/2026-10-01-iq4xs-64gb/README.md:105",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:107",
+    "docs/bench-results/2026-10-08-community-rtx4070-iq2-xs/README.md:55"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -44654,7 +44885,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/DETAILS.md:374"
+    "docs/DETAILS.md:374",
+    "docs/bench-results/2026-10-05-community-e5-2673v3-rtx-4060ti/README.md:31"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -47606,7 +47838,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 16620,
+     "line": 16643,
      "value": "\"1\" if stream else \"0\""
     }
    ],
@@ -47998,7 +48230,10 @@
     "docs/INTEL_ARC.md:191",
     "docs/INTEL.md:134",
     "docs/INTEL.md:449",
-    "docs/INTEL.md:462"
+    "docs/INTEL.md:462",
+    "docs/bench-results/2026-10-04-community-2x-arc-pro-b60/README.md:52",
+    "docs/bench-results/2026-10-05-community-arc-b65/BUILD.md:91",
+    "docs/bench-results/2026-10-07-community-arc-b65-v01402/BUILD.md:89"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -48335,7 +48570,11 @@
     "docs/UNSLOTH_Q4.md:220",
     "docs/UNSLOTH_Q4.md:333",
     "docs/COMMUNITY_BENCHMARKS.md:51",
-    "docs/DETAILS.md:1232"
+    "docs/DETAILS.md:1232",
+    "docs/bench-results/2026-11-07-community-rtx-4060-ti-plus-rtx-3090-ud-q5-k-xl/README.md:25",
+    "docs/bench-results/2026-12-06-community-rx9070xt-qwen4-reserve1280/README.md:42",
+    "docs/bench-results/2026-12-06-community-rx9070xt-qwen4-reserve1280/README.md:113",
+    "docs/bench-results/2026-12-06-community-rx9070xt-qwen4-reserve1280/README.md:146"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -48652,7 +48891,13 @@
    "doc_mentions": [
     "docs/MMVQ_IL_TABLE.md:1",
     "docs/MMVQ_IL_TABLE.md:5",
-    "docs/OLDER_GPUS.md:253"
+    "docs/OLDER_GPUS.md:253",
+    "docs/bench-results/2026-10-07-v100-decode-kernels/README.md:10",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:341",
+    "docs/bench-results/2026-10-08-community-rtx4090-iq3xxs-200k-code/README.md:78",
+    "docs/bench-results/2026-10-08-community-rtx4090-iq3xxs-200k-code/README.md:92",
+    "docs/bench-results/2026-10-08-community-rtx4090-iq3xxs-200k-ru/README.md:99",
+    "docs/bench-results/2026-10-09-community-rtx-5080-4060ti-0.1.41/README.md:40"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -50517,7 +50762,12 @@
    "doc_mentions": [
     "docs/MULTI_GPU.md:194",
     "docs/QWEN4_35B.md:224",
-    "docs/QWEN4_4090_KV_MTP_RESEARCH.md:216"
+    "docs/QWEN4_4090_KV_MTP_RESEARCH.md:216",
+    "docs/bench-results/2026-10-20-0.2.1-idle-gpu/README.md:36",
+    "docs/bench-results/2026-10-20-0.2.1-idle-gpu/README.md:48",
+    "docs/bench-results/2026-12-03-qwen4-35b-a3b-1x-v100-mtp/README.md:24",
+    "docs/bench-results/2026-12-03-qwen4-35b-a3b-2x-v100-mtp/README.md:25",
+    "docs/bench-results/2026-12-04-community-rtx-4090-qwen4-35b-a3b-iq3-xxs-iq3xxs/README.md:66"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -51389,7 +51639,16 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/QWEN4_35B.md:68",
-    "docs/TROUBLESHOOTING.md:121"
+    "docs/TROUBLESHOOTING.md:121",
+    "docs/bench-results/2026-10-12-community-gfx1103/README.md:122",
+    "docs/bench-results/2026-12-03-qwen4-35b-a3b-1x-v100-mtp/README.md:24",
+    "docs/bench-results/2026-12-03-qwen4-35b-a3b-1x-v100/README.md:24",
+    "docs/bench-results/2026-12-03-qwen4-35b-a3b-2x-v100-mtp/README.md:25",
+    "docs/bench-results/2026-12-03-qwen4-35b-a3b-2x-v100/README.md:25",
+    "docs/bench-results/2026-12-03-qwen4-35b-a3b-3x-v100/README.md:26",
+    "docs/bench-results/2026-12-04-community-rtx-2080-ti-qwen4-35b-a3b-q4km/README.md:70",
+    "docs/bench-results/2026-12-04-community-rtx-3090-qwen4-35b-a3b-ud-q4-k-xl/README.md:63",
+    "docs/bench-results/2026-12-06-community-r9700-qwen4-35b-a3b-ista-gsq-rco/README.md:72"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -51621,7 +51880,9 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-10-01-iq4xs-64gb/README.md:122"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -52958,7 +53219,7 @@
    "launch_reads": [
     {
      "file": "terminal/setup.py",
-     "line": 10386
+     "line": 10409
     }
    ],
    "doc_mentions": [
@@ -53171,7 +53432,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/EXPERTDEC.md:33"
+    "docs/EXPERTDEC.md:33",
+    "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:85"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -54027,7 +54289,10 @@
     "docs/AMD_HIP.md:485",
     "docs/STRIX_HALO.md:135",
     "docs/STRIX_HALO.md:142",
-    "docs/STRIX_HALO.md:147"
+    "docs/STRIX_HALO.md:147",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:106",
+    "docs/bench-results/2026-10-09-community-strix-halo-laptop-70w/README.md:31",
+    "docs/bench-results/2026-10-12-community-gfx1103/README.md:153"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -54392,10 +54657,13 @@
    ],
    "launch_reads": [],
    "doc_mentions": [
+    "docs/DETAILS.md:1227",
     "docs/AMD_HIP.md:456",
     "docs/AMD_HIP.md:554",
     "docs/AMD_HIP.md:564",
-    "docs/DETAILS.md:1227"
+    "docs/bench-results/2026-10-20-0.2.1-idle-gpu/README.md:45",
+    "docs/bench-results/2026-11-14-rdna2-pcie-auto/README.md:3",
+    "docs/bench-results/2026-11-14-rdna2-pcie-auto/README.md:58"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -54470,7 +54738,10 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-10-11-community-rtx3090-5600x-arena-pin-by-need/README.md:9",
+    "docs/bench-results/2026-10-11-community-rtx3090-5600x-arena-pin-by-need/README.md:30"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -54757,7 +55028,7 @@
    "first_commit": "7e1f6a04fa",
    "first_date": "2026-11-27",
    "since": "v0.2.24",
-   "last_commit": "415d9a3a13",
+   "last_commit": "9b8726cd7b",
    "last_date": "2026-12-18",
    "status": "opt-in",
    "owner": "core",
@@ -55610,10 +55881,6 @@
     "docs/MULTI_GPU.md:361",
     "docs/QWEN4_35B.md:527",
     "docs/QWEN4_35B.md:529",
-    "docs/AMD_HIP.md:322",
-    "docs/AMD_HIP.md:544",
-    "docs/AMD_HIP.md:851",
-    "docs/AMD_HIP.md:879",
     "docs/DETAILS.md:1223",
     "docs/DETAILS.md:1229",
     "docs/DETAILS.md:1371",
@@ -55621,10 +55888,49 @@
     "docs/DETAILS.md:1531",
     "docs/DETAILS.md:1533",
     "docs/DETAILS.md:1683",
+    "docs/AMD_HIP.md:322",
+    "docs/AMD_HIP.md:544",
+    "docs/AMD_HIP.md:851",
+    "docs/AMD_HIP.md:879",
     "docs/STRIX_HALO.md:132",
     "docs/STRIX_HALO.md:144",
     "docs/STRIX_HALO.md:147",
-    "docs/STRIX_HALO.md:156"
+    "docs/STRIX_HALO.md:156",
+    "docs/bench-results/COMMUNITY.md:32",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:58",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:195",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:196",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:197",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:245",
+    "docs/bench-results/2026-10-03-community-r9700-windows/METHOD-AND-DISCLOSURES.md:122",
+    "docs/bench-results/2026-10-03-community-r9700-windows/README.md:238",
+    "docs/bench-results/2026-10-03-dev-5090/README.md:5",
+    "docs/bench-results/2026-10-03-dev-5090/README.md:26",
+    "docs/bench-results/2026-10-03-dev-5090/README.md:43",
+    "docs/bench-results/2026-10-03-dev-5090/README.md:52",
+    "docs/bench-results/2026-10-04-community-rtx-4080s-iq3s/README.md:15",
+    "docs/bench-results/2026-10-04-community-rtx-4080s-iq3s/README.md:82",
+    "docs/bench-results/2026-10-04-community-rtx-4080s-iq3s/README.md:220",
+    "docs/bench-results/2026-10-04-community-rtx-4080s-iq3s/README.md:233",
+    "docs/bench-results/2026-10-04-community-rtx-4080s-iq3s/README.md:243",
+    "docs/bench-results/2026-10-04-community-rtx-5070ti-windows/README.md:58",
+    "docs/bench-results/2026-10-04-community-rtx-5070ti-windows/README.md:102",
+    "docs/bench-results/2026-10-04-community-rtx-5090-9700x/README.md:53",
+    "docs/bench-results/2026-10-04-community-rtx-5090-9700x/README.md:188",
+    "docs/bench-results/2026-10-05-community-rtx-5090-9700x-iq3s/README.md:56",
+    "docs/bench-results/2026-10-05-community-rtx-5090-9700x-iq3s/README.md:156",
+    "docs/bench-results/2026-10-06-community-2x-rx-7900-gre/README.md:105",
+    "docs/bench-results/2026-10-06-community-rtx5070ti-5900x/README.md:63",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:104",
+    "docs/bench-results/2026-10-09-community-4x-rx-7900-xt/README.md:51",
+    "docs/bench-results/2026-10-09-community-4x-rx-7900-xt/README.md:56",
+    "docs/bench-results/2026-10-09-community-rtx-5080-4060ti-0.1.41/README.md:40",
+    "docs/bench-results/2026-10-09-community-strix-halo-laptop-70w/README.md:30",
+    "docs/bench-results/2026-10-12-community-gfx1103/README.md:153",
+    "docs/bench-results/2026-10-20-0.2.1-idle-gpu/README.md:45",
+    "docs/bench-results/2026-11-22-community-rx-9070-xt/README.md:43",
+    "docs/bench-results/2026-12-05-community-rx-9070-xt-linux-hip/README.md:29",
+    "docs/bench-results/2026-12-05-community-rx-9070-xt-linux-hip/README.md:82"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -55889,8 +56195,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:322",
-    "docs/DETAILS.md:1380"
+    "docs/DETAILS.md:1380",
+    "docs/AMD_HIP.md:322"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -56350,7 +56656,11 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-10-04-community-rtx-5070ti-windows/README.md:58",
+    "docs/bench-results/2026-10-04-community-rtx-5070ti-windows/README.md:103",
+    "docs/bench-results/2026-10-06-community-rtx5070ti-5900x/README.md:63"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -56576,7 +56886,12 @@
     "docs/AMD_HIP.md:892",
     "docs/STRIX_HALO.md:133",
     "docs/STRIX_HALO.md:142",
-    "docs/STRIX_HALO.md:147"
+    "docs/STRIX_HALO.md:147",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:105",
+    "docs/bench-results/2026-10-09-community-4x-rx-7900-xt/README.md:51",
+    "docs/bench-results/2026-10-09-community-4x-rx-7900-xt/README.md:56",
+    "docs/bench-results/2026-10-09-community-strix-halo-laptop-70w/README.md:30",
+    "docs/bench-results/2026-10-12-community-gfx1103/README.md:153"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -58382,7 +58697,10 @@
     "docs/AMD_HIP.md:880",
     "docs/STRIX_HALO.md:128",
     "docs/STRIX_HALO.md:138",
-    "docs/STRIX_HALO.md:144"
+    "docs/STRIX_HALO.md:144",
+    "docs/bench-results/2026-10-09-community-4x-rx-7900-xt/README.md:51",
+    "docs/bench-results/2026-10-09-community-4x-rx-7900-xt/README.md:56",
+    "docs/bench-results/2026-10-09-community-strix-halo-laptop-70w/README.md:31"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -58596,7 +58914,10 @@
     "docs/NVIDIA_V100.md:87",
     "docs/NVIDIA_V100.md:91",
     "docs/NVIDIA_V100.md:95",
-    "docs/NVIDIA_V100.md:133"
+    "docs/NVIDIA_V100.md:133",
+    "docs/bench-results/2026-10-07-v100-prompt-experts/README.md:9",
+    "docs/bench-results/2026-10-07-v100-prompt-experts/README.md:10",
+    "docs/bench-results/2026-10-07-v100-prompt-experts/README.md:21"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -58808,7 +59129,10 @@
     "docs/DOCKER.md:159",
     "docs/TERMINAL_LAUNCH.md:81",
     "docs/DETAILS.md:294",
-    "docs/DETAILS.md:1735"
+    "docs/DETAILS.md:1735",
+    "docs/bench-results/README.md:153",
+    "docs/bench-results/2026-10-11-community-rtx3090-5600x-arena-pin-by-need/README.md:1",
+    "docs/bench-results/2026-10-11-community-rtx3090-5600x-arena-pin-by-need/README.md:8"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -58992,7 +59316,8 @@
     "docs/QWEN4_35B.md:272",
     "docs/QWEN4_35B.md:289",
     "docs/QWEN4_35B.md:301",
-    "docs/AMD_HIP.md:306"
+    "docs/AMD_HIP.md:306",
+    "docs/bench-results/2026-12-04-community-rtx-3090-qwen4-35b-a3b-ud-q4-k-xl/README.md:83"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -60239,7 +60564,8 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/AMD_HIP.md:331",
-    "docs/AMD_HIP.md:441"
+    "docs/AMD_HIP.md:441",
+    "docs/bench-results/2026-12-04-community-3x-tesla-32gb-qwen4-35b-a3b/README.md:49"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -60340,7 +60666,10 @@
    "doc_mentions": [
     "docs/OLDER_GPUS.md:104",
     "docs/RADEON_780M.md:87",
-    "docs/STRIX_HALO.md:117"
+    "docs/STRIX_HALO.md:117",
+    "docs/bench-results/2026-10-03-community-r9700-windows/METHOD-AND-DISCLOSURES.md:123",
+    "docs/bench-results/2026-10-03-community-r9700-windows/README.md:243",
+    "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:84"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -60453,7 +60782,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/DETAILS.md:1892"
+    "docs/DETAILS.md:1892",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:135"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -60531,7 +60861,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/DETAILS.md:1892"
+    "docs/DETAILS.md:1892",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:135"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -60657,7 +60988,10 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-10-05-community-arc-b65/BUILD.md:95",
+    "docs/bench-results/2026-10-07-community-arc-b65-v01402/BUILD.md:92"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -61270,7 +61604,10 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-10-04-rdna2-fp16-prompt/README.md:125",
+    "docs/bench-results/2026-10-04-rdna2-fp16-prompt/README.md:149"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -61477,13 +61814,35 @@
     "docs/OLDER_GPUS.md:381",
     "docs/DETERMINISTIC.md:16",
     "docs/COMMUNITY_BENCHMARKS.md:52",
-    "docs/AMD_HIP.md:306",
     "docs/DETAILS.md:400",
     "docs/DETAILS.md:1223",
     "docs/DETAILS.md:1224",
     "docs/DETAILS.md:1225",
     "docs/DETAILS.md:1304",
-    "docs/DETAILS.md:1764"
+    "docs/DETAILS.md:1764",
+    "docs/AMD_HIP.md:306",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:108",
+    "docs/bench-results/2026-10-07-community-v100-p100-helper/README.md:75",
+    "docs/bench-results/2026-10-07-community-v100-p100-helper/README.md:84",
+    "docs/bench-results/2026-10-07-community-v100-p100-helper/README.md:150",
+    "docs/bench-results/2026-10-07-rdna2-qsa-select-simt/README.md:13",
+    "docs/bench-results/2026-10-08-community-rtx4090-iq3xxs-200k-code/README.md:92",
+    "docs/bench-results/2026-10-08-community-rtx4090-iq3xxs-200k-ru/README.md:99",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:79",
+    "docs/bench-results/2026-10-09-community-rtx-3060-0141/README.md:131",
+    "docs/bench-results/2026-10-09-community-rtx-5060-ti-e5-2680-v4/README.md:44",
+    "docs/bench-results/2026-10-09-community-rtx-5060-ti-e5-2680-v4/README.md:67",
+    "docs/bench-results/2026-10-09-community-rtx-5060ti-wsl2-iq3_s-0141/README.md:76",
+    "docs/bench-results/2026-10-09-community-rtx-5080-4060ti-0.1.41/README.md:82",
+    "docs/bench-results/2026-10-09-community-rtx-5080-w7-2475x-ud-iq4xs-786k/README.md:56",
+    "docs/bench-results/2026-10-09-community-rtx-5080-w7-2475x-ud-iq4xs-786k/README.md:66",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:154",
+    "docs/bench-results/2026-10-20-0.2.1-idle-gpu/README.md:45",
+    "docs/bench-results/2026-12-06-community-qwen4-trunk40-split-2gpu/README.md:66",
+    "docs/bench-results/2026-12-06-community-rx9070xt-qwen4-reserve1280/README.md:41",
+    "docs/bench-results/2026-12-06-community-rx9070xt-qwen4-reserve1280/README.md:115",
+    "docs/bench-results/2026-12-06-community-rx9070xt-qwen4-reserve1280/README.md:141",
+    "docs/bench-results/2026-12-06-community-rx9070xt-qwen4-reserve1280/README.md:143"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -61880,7 +62239,10 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/DETAILS.md:1301"
+    "docs/DETAILS.md:1301",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:90",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:105",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:327"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -62034,7 +62396,8 @@
     "docs/MULTI_GPU.md:293",
     "docs/MULTI_GPU.md:294",
     "docs/GYRO.md:367",
-    "docs/BATCHING.md:309"
+    "docs/BATCHING.md:309",
+    "docs/bench-results/2026-10-06-community-2x-rx-7900-gre/README.md:104"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -62573,7 +62936,32 @@
     "docs/INTEL_INT8_EXPERTS.md:28",
     "docs/INTEL_INT8_EXPERTS.md:37",
     "docs/INTEL.md:247",
-    "docs/INTEL.md:459"
+    "docs/INTEL.md:459",
+    "docs/bench-results/2026-10-02-community-2x-rtx-pro-4500-engine-0.1.36/README.md:91",
+    "docs/bench-results/2026-10-04-community-rx-7900-gre/README.md:36",
+    "docs/bench-results/2026-10-04-rdna2-fp16-prompt/README.md:15",
+    "docs/bench-results/2026-10-04-rdna2-helper-pcie-share/README.md:21",
+    "docs/bench-results/2026-10-04-rdna2-pre75-attention/README.md:18",
+    "docs/bench-results/2026-10-05-community-2x-rx-6900xt/README.md:35",
+    "docs/bench-results/2026-10-05-community-rx-6700-xt/README.md:33",
+    "docs/bench-results/2026-10-05-rdna2-rocblas-table/README.md:29",
+    "docs/bench-results/2026-10-06-community-2x-rx-6900xt-0.1.40.1/README.md:44",
+    "docs/bench-results/2026-10-06-community-2x-rx-7900-gre/README.md:55",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:20",
+    "docs/bench-results/2026-10-07-rdna2-qsa-select-simt/README.md:10",
+    "docs/bench-results/2026-10-08-community-r9700-linux/README.md:70",
+    "docs/bench-results/2026-10-08-community-r9700-linux/REPRODUCE.md:38",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:41",
+    "docs/bench-results/2026-10-09-community-4x-rx-7900-xt/README.md:23",
+    "docs/bench-results/2026-10-09-community-gfx1151-ud-iq4xs-0.1.41/README.md:19",
+    "docs/bench-results/2026-10-09-community-gfx1151-ud-iq4xs-0.1.41/REPRODUCE.md:25",
+    "docs/bench-results/2026-10-09-community-strix-halo-laptop-70w/README.md:14",
+    "docs/bench-results/2026-10-12-community-gfx1103/README.md:15",
+    "docs/bench-results/2026-12-06-community-arc-b390-igpu-qwen4-ud-q4-k-xl/README.md:13",
+    "docs/bench-results/2026-12-06-community-arc-b390-igpu-qwen4-ud-q4-k-xl/README.md:40",
+    "docs/bench-results/2026-12-06-community-arc-b390-igpu-qwen4-ud-q4-k-xl/README.md:48",
+    "docs/bench-results/2026-12-06-community-arc-b390-igpu-qwen4-ud-q4-k-xl/README.md:51",
+    "docs/bench-results/2026-12-06-community-arc-b390-igpu-qwen4-ud-q4-k-xl/README.md:160"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -62832,7 +63220,14 @@
    "doc_mentions": [
     "docs/AMD_HIP_PERFORMANCE.md:21",
     "docs/DETAILS.md:359",
-    "docs/DETAILS.md:1233"
+    "docs/DETAILS.md:1233",
+    "docs/bench-results/2026-10-03-community-rx7900xtx-rocm102-nightly/README.md:29",
+    "docs/bench-results/2026-10-04-community-rx7900xtx-hipblaslt-100500/README.md:35",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:89",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:104",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:111",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:326",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:343"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -63016,7 +63411,8 @@
     "docs/STRIX_HALO.md:139",
     "docs/STRIX_HALO.md:144",
     "docs/STRIX_HALO.md:156",
-    "docs/STRIX_HALO.md:243"
+    "docs/STRIX_HALO.md:243",
+    "docs/bench-results/2026-10-09-community-strix-halo-laptop-70w/README.md:31"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -63143,7 +63539,14 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/GDN_CONTRACT.md:16",
-    "docs/OLDER_GPUS.md:271"
+    "docs/OLDER_GPUS.md:271",
+    "docs/bench-results/2026-10-04-community-rx7900xtx-hipblaslt-100500/README.md:36",
+    "docs/bench-results/2026-10-04-community-rx7900xtx-hipblaslt-100500/README.md:63",
+    "docs/bench-results/2026-10-04-rdna2-fp16-prompt/README.md:61",
+    "docs/bench-results/2026-10-05-rdna2-rocblas-table/README.md:44",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:74",
+    "docs/bench-results/2026-10-07-v100-prompt-experts/README.md:29",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:44"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -63192,7 +63595,11 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/release-notes-0.2.1.md:48",
-    "docs/AMD_HIP.md:329"
+    "docs/AMD_HIP.md:329",
+    "docs/bench-results/2026-12-06-community-rx-7900-xtx-32gb-ram-qwen4-ud-q4-k-xl/README.md:39",
+    "docs/bench-results/2026-12-06-community-rx-7900-xtx-32gb-ram-qwen4-ud-q4-k-xl/README.md:45",
+    "docs/bench-results/2026-12-06-community-rx-7900-xtx-32gb-ram-qwen4-ud-q4-k-xl/README.md:115",
+    "docs/bench-results/2026-12-06-community-rx9070xt-qwen4-reserve1280/README.md:41"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -64414,7 +64821,9 @@
    "doc_mentions": [
     "docs/OLDER_GPUS.md:142",
     "docs/NVIDIA_V100.md:43",
-    "docs/NVIDIA_V100.md:116"
+    "docs/NVIDIA_V100.md:116",
+    "docs/bench-results/2026-10-03-v100-prompt-attn/README.md:5",
+    "docs/bench-results/2026-10-03-v100-prompt-attn/README.md:102"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -64995,7 +65404,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/DETAILS.md:1298"
+    "docs/DETAILS.md:1298",
+    "docs/bench-results/2026-10-09-community-rtx-5060-ti-e5-2680-v4/README.md:66"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -68585,8 +68995,8 @@
    "first_commit": "1a47ed2c80",
    "first_date": "2026-12-04",
    "since": "v0.2.26",
-   "last_commit": "e0a0ffdf13",
-   "last_date": "2026-12-17",
+   "last_commit": "5e36f6cca2",
+   "last_date": "2026-12-18",
    "status": "rollback",
    "owner": "q4lite",
    "note": "In a q4_lite build (Qwen4-35B-A3B, the qwen4exp engine) the qwen4-opt speed-ups of alesha-pro/Strata (fused 256x8 router, lfuse and the one-token self-commit, 2048-wide BF16 reads, Q4_K as the i8 expert down type) are compiled in. CUDA: on by default, 0 turns them off at run time. HIP: they run only with STRATA_RDNA23=1 on the RX 7900 XT / RX 6700 XT, and 0 turns them off there; this switch alone turns nothing on (review M2). Not compiled into any other build.",
@@ -70738,7 +71148,11 @@
     "docs/release-notes-0.2.7.md:52",
     "docs/RADEON_780M.md:87",
     "docs/QWEN4_35B.md:527",
-    "docs/STRIX_HALO.md:117"
+    "docs/STRIX_HALO.md:117",
+    "docs/bench-results/2026-10-07-community-arc-b65-v01402/BUILD.md:92",
+    "docs/bench-results/2026-10-07-community-arc-b65-v01402/QUALIFICATION.md:11",
+    "docs/bench-results/2026-10-09-community-gfx1151-ud-iq4xs-0.1.41/README.md:32",
+    "docs/bench-results/2026-12-05-community-instinct-mi50-qwen4/README.md:72"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -71572,7 +71986,8 @@
     "docs/QWEN4_35B.md:529",
     "docs/DETAILS.md:1322",
     "docs/DETAILS.md:1513",
-    "docs/DETAILS.md:1772"
+    "docs/DETAILS.md:1772",
+    "docs/bench-results/2026-12-05-community-rx-9070-xt-linux-hip/README.md:82"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -77538,10 +77953,10 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/UNSLOTH_Q4.md:39",
-    "docs/AMD_HIP.md:164",
-    "docs/AMD_HIP.md:166",
     "docs/DETAILS.md:904",
-    "docs/DETAILS.md:913"
+    "docs/DETAILS.md:913",
+    "docs/AMD_HIP.md:164",
+    "docs/AMD_HIP.md:166"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -78446,8 +78861,8 @@
    "first_commit": "546b6321db",
    "first_date": "2026-12-13",
    "since": "v0.2.32",
-   "last_commit": "5fdf49b588",
-   "last_date": "2026-12-14",
+   "last_commit": "5e36f6cca2",
+   "last_date": "2026-12-18",
    "status": "default",
    "owner": "program/generate",
    "note": "#9688: on a discrete gfx103x card. Unset: nine decode settings are the default (STRATA_HIP_EXP8, ADAPT_OVERLAP, SH_STREAM, SIDE_MIXER=2, ROUTE_WIN, B6_MMVQ_ROWS, Q80_ROWS1, FUSE_WAIT, FUSE_HITS; same tokens on an RX 6700 XT gfx1031). =1 adds STRATA_GR_RDNA=1 (changes the answer: opt-in). =0 or STRATA_DEFAULTS=026: none. A value the person set wins. HIP only.",
@@ -78484,7 +78899,8 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/AMD_HIP.md:545",
-    "docs/AMD_HIP.md:887"
+    "docs/AMD_HIP.md:887",
+    "docs/bench-results/2026-10-04-rdna2-fp16-prompt/README.md:59"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -78937,7 +79353,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 10361,
+     "line": 10384,
      "value": "6"
     },
     {
@@ -78950,10 +79366,23 @@
    "doc_mentions": [
     "docs/UNSLOTH_Q4.md:39",
     "docs/UNSLOTH_Q4.md:178",
-    "docs/AMD_HIP.md:282",
     "docs/DETAILS.md:271",
     "docs/DETAILS.md:910",
-    "docs/TROUBLESHOOTING.md:295"
+    "docs/AMD_HIP.md:282",
+    "docs/TROUBLESHOOTING.md:295",
+    "docs/bench-results/2026-10-04-community-4090-32gb-ram-512k/README.md:13",
+    "docs/bench-results/2026-10-04-community-4090-32gb-ram-512k/README.md:76",
+    "docs/bench-results/2026-10-04-community-4090-32gb-ram-512k/README.md:105",
+    "docs/bench-results/2026-10-04-community-4090-agents-vs-dense-27b/README.md:17",
+    "docs/bench-results/2026-10-09-community-rtx-3060-0141/README.md:29",
+    "docs/bench-results/2026-10-09-community-rtx-3060-0141/README.md:201",
+    "docs/bench-results/2026-12-06-community-arc-b390-igpu-qwen4-ud-q4-k-xl/README.md:51",
+    "docs/bench-results/2026-12-06-community-arc-b390-igpu-qwen4-ud-q4-k-xl/README.md:172",
+    "docs/bench-results/2026-12-06-community-rx-7900-xtx-32gb-ram-qwen4-ud-q4-k-xl/README.md:10",
+    "docs/bench-results/2026-12-06-community-rx-7900-xtx-32gb-ram-qwen4-ud-q4-k-xl/README.md:38",
+    "docs/bench-results/2026-12-06-community-rx-7900-xtx-32gb-ram-qwen4-ud-q4-k-xl/README.md:68",
+    "docs/bench-results/2026-12-06-community-rx-7900-xtx-32gb-ram-qwen4-ud-q4-k-xl/README.md:83",
+    "docs/bench-results/2026-12-06-community-rx-7900-xtx-32gb-ram-qwen4-ud-q4-k-xl/README.md:106"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -79025,7 +79454,8 @@
     "docs/UNSLOTH_Q4.md:235",
     "docs/DETAILS.md:286",
     "docs/DETAILS.md:915",
-    "docs/TROUBLESHOOTING.md:276"
+    "docs/TROUBLESHOOTING.md:276",
+    "docs/bench-results/2026-12-06-community-rx9070xt-gyro-s/README.md:34"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -79114,7 +79544,11 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/DETAILS.md:1625",
-    "docs/DETAILS.md:1828"
+    "docs/DETAILS.md:1828",
+    "docs/bench-results/2026-10-04-community-rtx-4080s-iq3s/README.md:262",
+    "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:105",
+    "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:110",
+    "docs/bench-results/2026-10-06-community-2x-rx-7900-gre/README.md:104"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -79187,7 +79621,13 @@
     "docs/AMD_HIP.md:546",
     "docs/AMD_HIP.md:776",
     "docs/AMD_HIP.md:779",
-    "docs/AMD_HIP.md:809"
+    "docs/AMD_HIP.md:809",
+    "docs/bench-results/2026-10-05-rdna2-rocblas-table/README.md:13",
+    "docs/bench-results/2026-10-05-rdna2-rocblas-table/README.md:45",
+    "docs/bench-results/2026-10-06-community-2x-rx-6900xt-0.1.40.1/README.md:40",
+    "docs/bench-results/2026-10-06-community-2x-rx-6900xt-0.1.40.1/README.md:68",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:44",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:79"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -79234,7 +79674,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:777"
+    "docs/AMD_HIP.md:777",
+    "docs/bench-results/2026-10-05-rdna2-rocblas-table/README.md:45"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -79894,7 +80335,12 @@
     "docs/DETAILS.md:1255",
     "docs/DETAILS.md:1259",
     "docs/DETAILS.md:1260",
-    "docs/DETAILS.md:1766"
+    "docs/DETAILS.md:1766",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:154",
+    "docs/bench-results/2026-10-20-0.2.1-idle-gpu/README.md:45",
+    "docs/bench-results/2026-11-07-community-rtx-4060-ti-plus-rtx-3090-ud-q5-k-xl/README.md:25",
+    "docs/bench-results/2026-11-22-community-rtx-4090-qwen3-8-flash-next-unsloth-ud-iq3-xxs/README.md:24",
+    "docs/bench-results/2026-12-06-community-rtx-4070-qwen4-35b-a3b-ud-q4-k-xl/quality/README.md:44"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -79961,7 +80407,10 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:68",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:198"
+   ],
    "first_commit": "d59c367522",
    "first_date": "2026-11-19",
    "since": "v0.2.17",
@@ -79994,7 +80443,10 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:68",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:135"
+   ],
    "first_commit": "a9a00cd48e",
    "first_date": "2026-11-19",
    "since": "v0.2.17",
@@ -81273,11 +81725,14 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/NVIDIA_V100.md:57",
+    "docs/DETAILS.md:1370",
+    "docs/DETAILS.md:1514",
     "docs/AMD_HIP.md:323",
     "docs/AMD_HIP.md:370",
     "docs/AMD_HIP.md:371",
-    "docs/DETAILS.md:1370",
-    "docs/DETAILS.md:1514"
+    "docs/bench-results/2026-10-11-gfx1100-qsa-scores/README.md:15",
+    "docs/bench-results/2026-10-11-gfx1100-qsa-scores/README.md:62",
+    "docs/bench-results/2026-10-11-gfx1100-qsa-scores/README.md:198"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -81312,7 +81767,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:373"
+    "docs/AMD_HIP.md:373",
+    "docs/bench-results/2026-10-11-gfx1100-qsa-scores/README.md:34"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -81653,10 +82109,11 @@
    "doc_mentions": [
     "docs/OLDER_GPUS.md:281",
     "docs/OLDER_GPUS.md:291",
+    "docs/DETAILS.md:1371",
     "docs/AMD_HIP.md:547",
     "docs/AMD_HIP.md:804",
     "docs/AMD_HIP.md:889",
-    "docs/DETAILS.md:1371"
+    "docs/bench-results/2026-10-07-rdna2-qsa-select-simt/README.md:3"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -81955,7 +82412,15 @@
     "docs/AMD_HIP.md:486",
     "docs/STRIX_HALO.md:137",
     "docs/STRIX_HALO.md:142",
-    "docs/STRIX_HALO.md:147"
+    "docs/STRIX_HALO.md:147",
+    "docs/bench-results/2026-10-03-community-r9700-windows/METHOD-AND-DISCLOSURES.md:173",
+    "docs/bench-results/2026-10-03-community-r9700-windows/README.md:287",
+    "docs/bench-results/2026-10-03-community-rx7900xtx-rocm102-nightly/README.md:29",
+    "docs/bench-results/2026-10-04-community-rx7900xtx-hipblaslt-100500/README.md:36",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:106",
+    "docs/bench-results/2026-10-09-community-strix-halo-laptop-70w/README.md:31",
+    "docs/bench-results/2026-10-12-community-gfx1103/README.md:154",
+    "docs/bench-results/2026-12-05-community-rx-9070-xt-linux-hip/README.md:82"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -82446,13 +82911,31 @@
     "docs/STRIX_HALO_WINDOWS.md:111",
     "docs/RADEON_780M.md:87",
     "docs/NVIDIA_V100.md:57",
+    "docs/DETAILS.md:1514",
     "docs/AMD_HIP.md:289",
     "docs/AMD_HIP.md:294",
     "docs/AMD_HIP.md:307",
     "docs/AMD_HIP.md:310",
-    "docs/DETAILS.md:1514",
     "docs/STRIX_HALO.md:118",
-    "docs/STRIX_HALO.md:231"
+    "docs/STRIX_HALO.md:231",
+    "docs/bench-results/COMMUNITY.md:53",
+    "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:20",
+    "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:29",
+    "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:72",
+    "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:82",
+    "docs/bench-results/2026-10-05-community-gfx1151/prefill-ab.md:19",
+    "docs/bench-results/2026-10-05-community-gfx1151/prefill-ab.md:27",
+    "docs/bench-results/2026-10-05-community-gfx1151/prefill-ab.md:28",
+    "docs/bench-results/2026-10-05-community-gfx1151/prefill-ab.md:58",
+    "docs/bench-results/2026-10-06-community-2x-rx-6900xt-0.1.40.1/README.md:6",
+    "docs/bench-results/2026-10-06-community-2x-rx-6900xt-0.1.40.1/README.md:67",
+    "docs/bench-results/2026-10-06-community-2x-rx-6900xt-0.1.40.1/README.md:173",
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md:93",
+    "docs/bench-results/2026-10-07-rdna2-qsa-select-simt/README.md:12",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:9",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:71",
+    "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:78",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:78"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -82604,7 +83087,9 @@
     "docs/DETAILS.md:1514",
     "docs/DETAILS.md:1515",
     "docs/DETAILS.md:1516",
-    "docs/DETAILS.md:1772"
+    "docs/DETAILS.md:1772",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:68",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:135"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -83213,7 +83698,9 @@
    "doc_mentions": [
     "docs/DETAILS.md:1516",
     "docs/DETAILS.md:1555",
-    "docs/DETAILS.md:1560"
+    "docs/DETAILS.md:1560",
+    "docs/bench-results/2026-12-03-community-rtx-5090-qwen4-35b-a3b/README.md:10",
+    "docs/bench-results/2026-12-03-community-rtx-5090-qwen4-35b-a3b/README.md:58"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -83424,7 +83911,10 @@
    "doc_mentions": [
     "docs/OLDER_GPUS.md:139",
     "docs/OLDER_GPUS.md:252",
-    "docs/OLDER_GPUS.md:253"
+    "docs/OLDER_GPUS.md:253",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:10",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:11",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:147"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -83526,7 +84016,13 @@
     "docs/NVIDIA_V100.md:57",
     "docs/NVIDIA_V100.md:132",
     "docs/COMMUNITY_BENCHMARKS.md:87",
-    "docs/DETAILS.md:1514"
+    "docs/DETAILS.md:1514",
+    "docs/bench-results/COMMUNITY.md:109",
+    "docs/bench-results/2026-10-08-community-v100-sm70-table/README.md:4",
+    "docs/bench-results/2026-10-08-community-v100-sm70-table/README.md:42",
+    "docs/bench-results/2026-10-08-community-v100-sm70-table/README.md:75",
+    "docs/bench-results/2026-10-08-community-v100-sm70-table/README.md:78",
+    "docs/bench-results/2026-10-08-community-v100-sm70-table/README.md:89"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -84299,7 +84795,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 13859,
+     "line": 13882,
      "value": "1"
     }
    ],
@@ -84314,8 +84810,8 @@
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
-   "last_commit": "4058aa782b",
-   "last_date": "2026-11-17",
+   "last_commit": "5e36f6cca2",
+   "last_date": "2026-12-18",
    "status": "default",
    "owner": "program",
    "note": "[auto] on by default for some GPU architectures only (sm_121 src/core/nv_defaults.cpp:80=1); opt-in elsewhere; the variable overrides it",
@@ -84533,7 +85029,9 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/DETAILS.md:646",
-    "docs/DETAILS.md:1786"
+    "docs/DETAILS.md:1786",
+    "docs/bench-results/2026-10-08-community-rtx4090-iq3xxs-200k-code/README.md:92",
+    "docs/bench-results/2026-10-08-community-rtx4090-iq3xxs-200k-ru/README.md:99"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -85375,7 +85873,9 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-09-29-layer-split/README.md:76"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -85417,7 +85917,10 @@
    "doc_mentions": [
     "docs/MULTI_GPU.md:149",
     "docs/MULTI_GPU.md:295",
-    "docs/BATCHING.md:309"
+    "docs/BATCHING.md:309",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:109",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:134",
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:78"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -85495,7 +85998,10 @@
     "docs/MULTI_GPU.md:174",
     "docs/MULTI_GPU.md:298",
     "docs/MULTI_GPU.md:299",
-    "docs/LOOPED_ADAPTER.md:99"
+    "docs/LOOPED_ADAPTER.md:99",
+    "docs/bench-results/2026-10-20-0.2.1-idle-gpu/README.md:28",
+    "docs/bench-results/2026-10-20-0.2.1-idle-gpu/README.md:47",
+    "docs/bench-results/2026-10-20-0.2.1-idle-gpu/README.md:54"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -85538,7 +86044,11 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/MULTI_GPU.md:147",
-    "docs/MULTI_GPU.md:292"
+    "docs/MULTI_GPU.md:292",
+    "docs/bench-results/2026-10-02-community-2x5060ti/README.md:87",
+    "docs/bench-results/2026-10-06-community-2x-rx-7900-gre/README.md:104",
+    "docs/bench-results/2026-10-09-community-4x-rx-7900-xt/README.md:51",
+    "docs/bench-results/2026-10-09-community-4x-rx-7900-xt/README.md:54"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -85666,7 +86176,9 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/MULTI_GPU.md:152"
+    "docs/MULTI_GPU.md:152",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:111",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:347"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -85820,7 +86332,11 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-09-29-layer-split/README.md:58",
+    "docs/bench-results/2026-09-29-rtx3090-epyc-milan/README.md:25",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:107"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -86132,7 +86648,9 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/UNSLOTH_Q4.md:234"
+    "docs/UNSLOTH_Q4.md:234",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:7",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:67"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -86168,7 +86686,10 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/DETAILS.md:1241",
-    "docs/DETAILS.md:1788"
+    "docs/DETAILS.md:1788",
+    "docs/bench-results/2026-10-08-community-2x-rtx3080-20gb-ud-q4-k-xl-512k-pool/README.md:341",
+    "docs/bench-results/2026-10-08-community-rtx4090-iq3xxs-200k-code/README.md:92",
+    "docs/bench-results/2026-10-08-community-rtx4090-iq3xxs-200k-ru/README.md:99"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -86247,7 +86768,13 @@
    "doc_mentions": [
     "docs/UNSLOTH_Q4.md:234",
     "docs/INTEL.md:45",
-    "docs/DETAILS.md:1239"
+    "docs/DETAILS.md:1239",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:7",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:67",
+    "docs/bench-results/2026-10-05-community-arc-b65/BUILD.md:94",
+    "docs/bench-results/2026-10-07-community-arc-b65-v01402/BUILD.md:91",
+    "docs/bench-results/2026-10-09-community-rtx-5080-w7-2475x-ud-iq4xs-786k/README.md:56",
+    "docs/bench-results/2026-10-09-community-rtx-5080-w7-2475x-ud-iq4xs-786k/README.md:63"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -86352,7 +86879,19 @@
     "docs/MULTI_GPU.md:170",
     "docs/MULTI_GPU.md:224",
     "docs/MULTI_GPU.md:296",
-    "docs/BATCHING.md:118"
+    "docs/BATCHING.md:118",
+    "docs/bench-results/2026-10-06-community-2x-rx-7900-gre/README.md:17",
+    "docs/bench-results/2026-10-06-community-2x-rx-7900-gre/README.md:103",
+    "docs/bench-results/2026-10-06-community-2x-rx-7900-gre/README.md:155",
+    "docs/bench-results/2026-10-06-community-2x-rx-7900-gre/README.md:223",
+    "docs/bench-results/2026-10-06-community-2x-rx-7900-gre/README.md:224",
+    "docs/bench-results/2026-10-06-community-2x-rx-7900-gre/README.md:306",
+    "docs/bench-results/2026-10-08-community-2x-titan-rtx-0.1.40.3/README.md:6",
+    "docs/bench-results/2026-10-08-community-2x-titan-rtx-0.1.40.3/README.md:49",
+    "docs/bench-results/2026-10-08-community-2x-titan-rtx-0.1.40.3/README.md:106",
+    "docs/bench-results/2026-10-08-community-2x-titan-rtx-0.1.40.3/README.md:123",
+    "docs/bench-results/2026-10-09-community-4x-rx-7900-xt/README.md:51",
+    "docs/bench-results/2026-10-09-community-4x-rx-7900-xt/README.md:55"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -89738,8 +90277,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:332",
     "docs/DETAILS.md:1311",
+    "docs/AMD_HIP.md:332",
     "docs/TROUBLESHOOTING.md:268"
    ],
    "first_commit": "4058aa782b",
@@ -90150,7 +90689,9 @@
     "docs/BATCHING.md:151",
     "docs/INTEL.md:434",
     "docs/DETAILS.md:1353",
-    "docs/DETAILS.md:1868"
+    "docs/DETAILS.md:1868",
+    "docs/bench-results/2026-10-05-community-arc-b65/benchy-v1/README.md:14",
+    "docs/bench-results/2026-10-07-community-arc-b65-v01402/BUILD.md:109"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -90774,7 +91315,25 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/QUANTS.md:139",
-    "docs/TROUBLESHOOTING.md:284"
+    "docs/TROUBLESHOOTING.md:284",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:9",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:15",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:67",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:113",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:114",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:118",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:119",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:151",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:152",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:156",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:157",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:222",
+    "docs/bench-results/2026-10-01-community-rtx-5090-5950x/README.md:233",
+    "docs/bench-results/2026-10-03-community-r9700-windows/README.md:273",
+    "docs/bench-results/2026-10-09-community-rtx-3060-0141/README.md:30",
+    "docs/bench-results/2026-10-09-community-rtx-3060-0141/README.md:33",
+    "docs/bench-results/2026-10-09-community-rtx-3060-0141/README.md:201",
+    "docs/bench-results/2026-10-09-community-rtx-5080-4060ti-0.1.41/README.md:98"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -91013,7 +91572,9 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-10-06-community-2x-rtx-pro-4500-engine-0.1.40.1/README.md:21"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -91135,10 +91696,10 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:182",
-    "docs/AMD_HIP.md:185",
     "docs/DETAILS.md:1234",
-    "docs/DETAILS.md:1296"
+    "docs/DETAILS.md:1296",
+    "docs/AMD_HIP.md:182",
+    "docs/AMD_HIP.md:185"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -91179,7 +91740,9 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-10-05-community-arc-b65/README.md:219"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -91495,7 +92058,10 @@
     "docs/INTEL_ARC.md:151",
     "docs/INTEL.md:45",
     "docs/INTEL.md:102",
-    "docs/INTEL.md:111"
+    "docs/INTEL.md:111",
+    "docs/bench-results/2026-10-05-community-arc-b65/BUILD.md:91",
+    "docs/bench-results/2026-10-05-community-arc-b65/README.md:54",
+    "docs/bench-results/2026-10-07-community-arc-b65-v01402/BUILD.md:89"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -91566,7 +92132,9 @@
     "docs/A770_SPEED_SPEC.md:419",
     "docs/A770_SPEED_SPEC.md:655",
     "docs/A770_SPEED_SPEC.md:717",
-    "docs/A770_SPEED_SPEC.md:736"
+    "docs/A770_SPEED_SPEC.md:736",
+    "docs/bench-results/2026-10-05-community-arc-b65/BUILD.md:95",
+    "docs/bench-results/2026-10-07-community-arc-b65-v01402/BUILD.md:92"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -91873,7 +92441,13 @@
     "docs/INTEL.md:217",
     "docs/INTEL.md:260",
     "docs/INTEL.md:270",
-    "docs/INTEL.md:448"
+    "docs/INTEL.md:448",
+    "docs/bench-results/2026-10-04-community-2x-arc-pro-b60/README.md:34",
+    "docs/bench-results/2026-10-04-community-2x-arc-pro-b60/README.md:66",
+    "docs/bench-results/2026-10-05-community-arc-b65/BUILD.md:91",
+    "docs/bench-results/2026-10-05-community-arc-b65/README.md:54",
+    "docs/bench-results/2026-10-07-community-arc-b65-v01402/BUILD.md:89",
+    "docs/bench-results/2026-10-07-community-arc-b65-v01402/README.md:32"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -91955,7 +92529,10 @@
     "docs/A770_SPEED_SPEC.md:736",
     "docs/OLDER_GPUS.md:271",
     "docs/QUANTS.md:106",
-    "docs/DETAILS.md:372"
+    "docs/DETAILS.md:372",
+    "docs/bench-results/2026-10-07-v100-decode-kernels/README.md:59",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:44",
+    "docs/bench-results/2026-10-12-p40-sm61-kernels/README.md:141"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -92035,7 +92612,9 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-12-05-community-rx-9070-xt-linux-hip/README.md:82"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -92383,7 +92962,11 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/bench-results/2026-10-05-community-arc-b65/BUILD.md:92",
+    "docs/bench-results/2026-10-05-community-arc-b65/README.md:65",
+    "docs/bench-results/2026-10-07-community-arc-b65-v01402/BUILD.md:90"
+   ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
    "since": "v0.2.16",
@@ -93270,9 +93853,9 @@
    "name": "--dmtp5 FILE",
    "kind": "engine-flag",
    "family": "nemochonk",
-   "status": "opt-in",
-   "default": "",
-   "note": "ncx (the runtime of our .strata packs): the DMTP5 drafter shard; written only on `--mtp on` and only when the shard is on the disk (drafting is off by default: net slower on every measured device)",
+   "status": "default",
+   "default": "on on verified Fast Partial-MTP classes (0.35 GiB); off elsewhere",
+   "note": "ncx/ncsy (the runtime of our .strata packs): the DMTP5 drafter shard (0.35 GiB Fast Partial-MTP); written by default on verified winning classes (bw_big, bw_small 16 GB+, ada 24 GB+, ampere 24 GB+, volta 16 GB+, rdna4, rdna3 20 GB+, rdna35, sycl B70, gb10) when the shard is on disk",
    "where": {
     "terminal/strata_control/nemochonk_fit.py": "\"dmtp5\": \"--dmtp5\""
    }
@@ -93293,8 +93876,8 @@
    "kind": "engine-flag",
    "family": "nemochonk",
    "status": "default",
-   "default": "1 when part of the experts is not on the card",
-   "note": "PR #10138 engine (community GGUF / safetensors): the CUDA VMM lets the KV cache and the expert cache borrow video memory from each other: written when the placement is not all in video memory, and for a context of 256K or more",
+   "default": "auto in CUDA ncx (<=24.5 GiB or ctx > 128K)",
+   "note": "PR #10138 engine (legacy safetensors/GGUF): CUDA VMM elastic KV/expert borrowing; CUDA ncx auto-enables elastic KV + VMM shrinkable PoolArena on <=24.5 GiB cards or ctx > 128K without needing this CLI flag",
    "where": {
     "terminal/strata_control/nemochonk_fit.py": "\"elastic\": \"--elastic\""
    }
@@ -93305,7 +93888,7 @@
    "family": "nemochonk",
    "status": "default",
    "default": "bf16",
-   "note": "the attention memory format the engine's --kv takes; bf16 (its own default, nothing written) is exact, q8_0 and q4_0 halve and quarter the cache (the 8 sparse-attention layers keep 1152 / 672 / 416 bytes a token and layer)",
+   "note": "the attention memory format for the legacy PR #10138 engine's --kv; ncx (.strata packs) plans BF16 KV itself (1280 bytes a token and layer across the 8 sparse-attention layers) and does not take --kv",
    "where": {
     "terminal/strata_cli/launch/runner.py": "apply_nemochonk_choices",
     "terminal/strata_control/nemochonk_family.py": "KV_FORMATS"
@@ -93317,7 +93900,7 @@
    "family": "nemochonk",
    "status": "default",
    "default": "",
-   "note": "PR #10138 engine (community GGUF / safetensors): the picture reader: our Vision shard (a community GGUF: its mmproj-*.gguf beside it); written only when the file is there",
+   "note": "PR #10138 engine (legacy safetensors/GGUF): the picture reader; not emitted for ncx .strata packs (which use --vision / --vision-mode)",
    "where": {
     "terminal/strata_control/nemochonk_fit.py": "\"mmproj\": \"--mmproj\""
    }
@@ -93327,8 +93910,8 @@
    "kind": "launcher-flag",
    "family": "nemochonk",
    "status": "default",
-   "default": "on",
-   "note": "the DMTP5 drafter shard (1.00 GiB, NemoChonk-Nano-95B-A7B-DMTP5.strata): on by default except on a card under 12 GB (it takes room the experts need); off writes --mtp 0",
+   "default": "on on verified Fast Partial-MTP classes (0.35 GiB VRAM) and Apple Silicon Mac; off elsewhere",
+   "note": "the DMTP5 drafter shard (1.00 GiB, NemoChonk-Nano-95B-A7B-DMTP5.strata): Fast Partial-MTP (0.35 GiB) is on by default on bw_big, bw_small (16 GB+), ada (24 GB+), ampere (24 GB+), volta (16 GB+), rdna4, rdna3 (20 GB+), rdna35 Strix Halo, sycl Arc Pro B70, gb10 DGX Spark, and Apple Silicon Mac (--spec-pack); refused on unsupported cards; explicit --mtp on|off or --drafting mtp|off always wins",
    "where": {
     "terminal/strata_control/nemochonk_fit.py": "dmtp5_wanted",
     "terminal/strata_cli/launch/runner.py": "NemoChonk-Nano-95B-A7B"
@@ -93340,7 +93923,7 @@
    "family": "nemochonk",
    "status": "default",
    "default": "",
-   "note": "PR #10138 engine (community GGUF / safetensors): the file that supplies the MTP head: our DMTP5 shard (a GGUF: --mtp-gguf); written with --mtp 1 --mtp-depth 2 only when the shard is on the disk",
+   "note": "PR #10138 engine (legacy safetensors/GGUF): the file that supplies the MTP head; not emitted for ncx .strata packs (which use --dmtp5)",
    "where": {
     "terminal/strata_control/nemochonk_fit.py": "\"mtp_file\": \"--mtp-dir\""
    }
@@ -93351,7 +93934,7 @@
    "family": "nemochonk",
    "status": "default",
    "default": "",
-   "note": "ncx: the second card of a two-card start holds the expert tier; the stronger card of an asymmetric pair leads",
+   "note": "ncx (CUDA only): emitted only when two discrete CUDA cards hold 100 % of the routed experts in VRAM (tier A; peer EP-2 has no pool); otherwise runs single-GPU pool+RAM on the lead card",
    "where": {
     "terminal/strata_control/nemochonk_fit.py": "\"peer_device\": \"--peer-device\""
    }
@@ -93373,8 +93956,8 @@
    "kind": "engine-flag",
    "family": "nemochonk",
    "status": "default",
-   "default": "cpu under 24 GB, gpu from 24 GB",
-   "note": "ncx: the Vision shard and where its encoder runs (the owner rule; `--vision gpu|cpu` of the launcher or STRATA_NEMOCHONK_VISION_DEVICE wins); written only when the shard is on the disk",
+   "default": "cpu under 40 GB discrete, gpu on 40 GB+ and unified memory",
+   "note": "ncx/ncsy: the Vision shard and where its encoder runs (discrete cards <40 GB default to cpu to save ~2 GiB VRAM for hot experts; `--vision gpu|cpu`, `--vision-mode gpu|cpu`, config `nemochonk_vision_device`/`vision_device`, or STRATA_NEMOCHONK_VISION_DEVICE wins); written only when the shard is on the disk",
    "where": {
     "terminal/strata_control/nemochonk_fit.py": "\"vision_mode\": \"--vision-mode\""
    }
@@ -93385,7 +93968,7 @@
    "family": "nemochonk",
    "status": "default",
    "default": "on",
-   "note": "pictures: on by default (the Vision shard NemoChonk-Nano-95B-A7B-Vision.strata, 1.62 GiB, is in the download set); off leaves the shard out and takes --mmproj away",
+   "note": "pictures: on by default (the Vision shard NemoChonk-Nano-95B-A7B-Vision.strata, 1.62 GiB, is in the download set; cpu under 40 GB discrete, gpu on 40 GB+ and unified memory, or --vision gpu|cpu / --vision-mode gpu|cpu); off leaves the shard out and omits --vision / --vision-mode; not supported on a Mac yet",
    "where": {
     "terminal/strata_cli/launch/runner.py": "apply_nemochonk_choices",
     "terminal/setup.py": "nemochonk_fetch_optional"

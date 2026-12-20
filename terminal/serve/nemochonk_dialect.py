@@ -455,8 +455,10 @@ def _scan_balanced(s: str, open_ch: str, close_ch: str) -> int:
 
 
 def call_text(name: str, args_json: str) -> str:
-    """One whole call in the form OutputParser reads (the arguments as the model's own JSON object)."""
-    return f"<tool_call>\n<function={name.strip()}>\n<arguments>{args_json}</arguments>\n</function>\n</tool_call>"
+    """One whole call in the form OutputParser reads (the arguments as the model's own JSON object).
+    Escape `</` as `\\u003c/` (valid RFC 8259 JSON string escape) so literal `</tool_call>` / `</arguments>` / `</function>` inside argument strings cannot prematurely close the wrapper (PR #10394)."""
+    safe = args_json.replace("</", r"\u003c/")
+    return f"<tool_call>\n<function={name.strip()}>\n<arguments>{safe}</arguments>\n</function>\n</tool_call>"
 
 def render_v15_prompt(messages: list[dict], tools: list[dict] | None = None, reasoning_effort: str | None = "high", json_schema: dict | None = None) -> str:
     """Messages -> the Tekken v15 prompt text, by the pack's own chat template (data/nemochonk-chat_template.jinja) through serve's ChatTemplate: the same text serve renders.
