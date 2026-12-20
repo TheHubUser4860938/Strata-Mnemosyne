@@ -410,6 +410,18 @@ struct Dmtp5Weights {
     float conf_b = 0.0f;
     std::vector<uint8_t> slab;                    // host MXFP4 experts
     std::vector<CpuExpertGroup> exp_groups;       // host templates into slab (tok fields set per call)
+    // GPU-resident experts (grouped MXFP4 kernel; slab uploaded at load). Null -> CPU pool fallback.
+    uint8_t* d_slab = nullptr;
+    bool gpu_exp = false;
+    GpuExpertGroup* d_exp_groups = nullptr;       // device staging [512] (tok_offset/count rewritten per call)
+    int32_t* d_exp_toks = nullptr;
+    float* d_exp_wts = nullptr;
+    __nv_bfloat16* d_exp_inter = nullptr;
+    float* d_exp_accum = nullptr;
+    GpuExpertGroup* h_exp_groups = nullptr;       // pinned host staging for async upload
+    int32_t* h_exp_toks = nullptr;
+    float* h_exp_wts = nullptr;
+    std::vector<GpuExpertGroup> exp_groups_dev;   // host templates with device pointers (per expert)
     __nv_bfloat16* head = nullptr;                // [32768, 3072] BF16
     NcLinearWeight head_lin;
     __nv_bfloat16* ones_lat = nullptr;            // [768] all-ones latent norm (DMTP block uses identity norm)
@@ -4029,6 +4041,49 @@ struct NcEngine::Impl {
             cg.w2_scale = d.slab.data() + hw.experts[i].w2s;
             d.exp_groups[i] = cg;
         }
+        // GPU-resident experts: upload the requantized MXFP4 slab once; per-forward cost is then
+        // grouped-kernel launches only (no stream sync / CPU pool round-trip). CPU pool remains
+        // the fallback (alloc failure or STRATA_NC_DTP_CPUEXP=1).
+        {
+            // Default CPU pool: GPU slab measured no tg gain (draft forwards ~1ms either way;
+            // batched-verify host dispatch dominates) and costs trunk expert slots. Opt in via env.
+            static const bool cpu_exp = std::getenv("STRATA_NC_DTP_GPUEXP") == nullptr;
+            const int L = cfg.expert_latent_dim, I = cfg.expert_hidden_dim;
+            const size_t kSliceRows = 256, kMaxTasksSlice = kSliceRows * 8;
+            if (!cpu_exp && !d.slab.empty()) {
+                d.d_slab = g.dev_alloc<uint8_t>(d.slab.size(), err);
+                if (d.d_slab) {
+                    NC_CUDA_CHECK(cudaMemcpy(d.d_slab, d.slab.data(), d.slab.size(), cudaMemcpyHostToDevice));
+                    d.exp_groups_dev.resize(hw.experts.size());
+                    for (size_t i = 0; i < hw.experts.size(); ++i) {
+                        GpuExpertGroup gg;
+                        gg.w1_packed = d.d_slab + hw.experts[i].w1p;
+                        gg.w1_scale  = d.d_slab + hw.experts[i].w1s;
+                        gg.w2_packed = d.d_slab + hw.experts[i].w2p;
+                        gg.w2_scale  = d.d_slab + hw.experts[i].w2s;
+                        gg.tok_offset = 0; gg.count = 0;
+                        d.exp_groups_dev[i] = gg;
+                    }
+                    d.d_exp_groups = g.dev_alloc<GpuExpertGroup>(2048, err);
+                    d.d_exp_toks = g.dev_alloc<int32_t>(kMaxTasksSlice, err);
+                    d.d_exp_wts = g.dev_alloc<float>(kMaxTasksSlice, err);
+                    d.d_exp_inter = g.dev_alloc<__nv_bfloat16>(kMaxTasksSlice * (size_t)I, err);
+                    d.d_exp_accum = g.dev_alloc<float>((size_t)2048 * L, err);
+                    if (cudaMallocHost(&d.h_exp_groups, 2048 * sizeof(GpuExpertGroup)) == cudaSuccess &&
+                        cudaMallocHost(&d.h_exp_toks, kMaxTasksSlice * sizeof(int32_t)) == cudaSuccess &&
+                        cudaMallocHost(&d.h_exp_wts, kMaxTasksSlice * sizeof(float)) == cudaSuccess &&
+                        d.d_exp_groups && d.d_exp_toks && d.d_exp_wts && d.d_exp_inter && d.d_exp_accum) {
+                        d.gpu_exp = true;
+                    } else {
+                        std::fprintf(stderr, "[nc] DMTP-5: GPU expert upload failed, falling back to CPU pool\n");
+                        d.gpu_exp = false;
+                    }
+                } else {
+                    std::fprintf(stderr, "[nc] DMTP-5: GPU expert slab alloc failed (%s), falling back to CPU pool\n", err.c_str());
+                    err.clear();
+                }
+            }
+        }
         if (!up_bf16(hw.head, d.head)) return false;
         d.head_lin.qtype = NcQuantType::BF16;
         d.head_lin.bf16 = d.head;
@@ -4057,8 +4112,8 @@ struct NcEngine::Impl {
         if (const char* dc = std::getenv("STRATA_NC_DTP_DCUT")) d.dcut = std::strtof(dc, nullptr);
         d.loaded = true;
         const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        std::fprintf(stderr, "[nc] DMTP-5 loaded: block + adapter + 512 experts (host slab %.2f GiB) + 32K head in %.1fs (dcut=%.3f)\n",
-                     (double)d.slab.size() / 1073741824.0, secs, d.dcut);
+        std::fprintf(stderr, "[nc] DMTP-5 loaded: block + adapter + 512 experts (host slab %.2f GiB%s) + 32K head in %.1fs (dcut=%.3f)\n",
+                     (double)d.slab.size() / 1073741824.0, d.gpu_exp ? ", GPU-resident" : "", secs, d.dcut);
         return true;
 #else
         err = "--dmtp5 requires a zstd-enabled build";
@@ -4098,60 +4153,110 @@ struct NcEngine::Impl {
                            N, 512, dtp_topk, cfg.routed_scale, cfg.router_bias_in_score_space, gl.stream);
         nc_linear(gl.cublas, gl.d_shortcut, d.down, gl.d_latent_in, N, gl.d_fp8_deq, gl.stream,
                   nullptr, gl.d_act_q8, gl.fp8_deq_elems);
-        // Routed experts on the CPU pool: sync, copy topk+latent out, run, copy z back.
-        cudaStreamSynchronize(gl.stream);
         const int L = cfg.expert_latent_dim;
-        std::vector<int32_t> tids((size_t)N * dtp_topk);
-        std::vector<float> twts((size_t)N * dtp_topk);
-        cudaMemcpy(tids.data(), gl.d_topk_ids, tids.size() * sizeof(int32_t), cudaMemcpyDeviceToHost);
-        cudaMemcpy(twts.data(), gl.d_topk_wts, twts.size() * sizeof(float), cudaMemcpyDeviceToHost);
-        std::vector<float> latent_f((size_t)N * L), z_f((size_t)N * L, 0.0f);
-        {
-            std::vector<__nv_bfloat16> lb((size_t)N * L);
-            cudaMemcpy(lb.data(), gl.d_latent_in, lb.size() * sizeof(__nv_bfloat16), cudaMemcpyDeviceToHost);
-            for (size_t i = 0; i < lb.size(); ++i) {
-                uint16_t b = 0;
-                std::memcpy(&b, &lb[i], 2);
-                const uint32_t u = (uint32_t)b << 16;
-                std::memcpy(&latent_f[i], &u, 4);
-            }
-        }
-        std::vector<CpuExpertGroup> groups;
-        groups.reserve((size_t)N * dtp_topk);
-        for (int e = 0; e < 512; ++e) {
-            int rows[8];
-            float wts_[8];
-            int cnt = 0;
-            auto flush = [&]() {
-                if (cnt == 0) return;
-                CpuExpertGroup cg = d.exp_groups[(size_t)e];
-                cg.count = cnt;
-                for (int j = 0; j < cnt; ++j) { cg.token_idx[j] = rows[j]; cg.weight[j] = wts_[j]; }
-                groups.push_back(cg);
-                cnt = 0;
-            };
-            for (int r = 0; r < N; ++r) {
-                for (int k = 0; k < dtp_topk; ++k) {
-                    if (tids[(size_t)r * dtp_topk + k] == e) {
-                        rows[cnt] = r;
-                        wts_[cnt] = twts[(size_t)r * dtp_topk + k];
-                        if (++cnt == 8) flush();
+        if (d.gpu_exp) {
+            // GPU-resident experts: small D2H for routing only, grouped MXFP4 kernel in slices.
+            cudaStreamSynchronize(gl.stream);
+            std::vector<int32_t> tids((size_t)N * dtp_topk);
+            std::vector<float> twts((size_t)N * dtp_topk);
+            cudaMemcpy(tids.data(), gl.d_topk_ids, tids.size() * sizeof(int32_t), cudaMemcpyDeviceToHost);
+            cudaMemcpy(twts.data(), gl.d_topk_wts, twts.size() * sizeof(float), cudaMemcpyDeviceToHost);
+            cudaMemsetAsync(d.d_exp_accum, 0, (size_t)N * L * sizeof(float), gl.stream);
+            const int SLICE = 256;
+            for (int r0 = 0; r0 < N; r0 += SLICE) {
+                const int rows = std::min(SLICE, N - r0);
+                int ngroups = 0, ntasks = 0, max_cnt = 0;
+                for (int e = 0; e < 512; ++e) {
+                    int srows[8];
+                    float swts[8];
+                    int cnt = 0;
+                    auto flush_g = [&]() {
+                        if (cnt == 0) return;
+                        GpuExpertGroup gg = d.exp_groups_dev[(size_t)e];
+                        gg.tok_offset = ntasks;
+                        gg.count = cnt;
+                        d.h_exp_groups[ngroups++] = gg;
+                        for (int j2 = 0; j2 < cnt; ++j2) { d.h_exp_toks[ntasks + j2] = srows[j2]; d.h_exp_wts[ntasks + j2] = swts[j2]; }
+                        ntasks += cnt;
+                        max_cnt = std::max(max_cnt, cnt);
+                        cnt = 0;
+                    };
+                    for (int r = 0; r < rows; ++r) {
+                        for (int k = 0; k < dtp_topk; ++k) {
+                            if (tids[(size_t)(r0 + r) * dtp_topk + k] == e) {
+                                srows[cnt] = r;
+                                swts[cnt] = twts[(size_t)(r0 + r) * dtp_topk + k];
+                                if (++cnt == 8) flush_g();
+                            }
+                        }
                     }
+                    flush_g();
+                }
+                if (ngroups == 0) continue;
+                cudaMemcpyAsync(d.d_exp_groups, d.h_exp_groups, (size_t)ngroups * sizeof(GpuExpertGroup), cudaMemcpyHostToDevice, gl.stream);
+                cudaMemcpyAsync(d.d_exp_toks, d.h_exp_toks, (size_t)ntasks * sizeof(int32_t), cudaMemcpyHostToDevice, gl.stream);
+                cudaMemcpyAsync(d.d_exp_wts, d.h_exp_wts, (size_t)ntasks * sizeof(float), cudaMemcpyHostToDevice, gl.stream);
+                nc_mxfp4_experts_gpu_grouped(gl.d_latent_in + (size_t)r0 * L, d.d_exp_groups, ngroups,
+                                             d.d_exp_toks, d.d_exp_wts, d.d_exp_inter, d.d_exp_accum + (size_t)r0 * L,
+                                             L, cfg.expert_hidden_dim, cfg.clamp_scale, gl.stream,
+                                             false, rows, ntasks, max_cnt);
+            }
+            nc_rmsnorm_f32_to_bf16(d.d_exp_accum, d.ones_lat, gl.d_latent_in, N, L, cfg.norm_eps, gl.stream);
+        } else {
+            // Routed experts on the CPU pool: sync, copy topk+latent out, run, copy z back.
+            cudaStreamSynchronize(gl.stream);
+            std::vector<int32_t> tids((size_t)N * dtp_topk);
+            std::vector<float> twts((size_t)N * dtp_topk);
+            cudaMemcpy(tids.data(), gl.d_topk_ids, tids.size() * sizeof(int32_t), cudaMemcpyDeviceToHost);
+            cudaMemcpy(twts.data(), gl.d_topk_wts, twts.size() * sizeof(float), cudaMemcpyDeviceToHost);
+            std::vector<float> latent_f((size_t)N * L), z_f((size_t)N * L, 0.0f);
+            {
+                std::vector<__nv_bfloat16> lb((size_t)N * L);
+                cudaMemcpy(lb.data(), gl.d_latent_in, lb.size() * sizeof(__nv_bfloat16), cudaMemcpyDeviceToHost);
+                for (size_t i2 = 0; i2 < lb.size(); ++i2) {
+                    uint16_t b = 0;
+                    std::memcpy(&b, &lb[i2], 2);
+                    const uint32_t u = (uint32_t)b << 16;
+                    std::memcpy(&latent_f[i2], &u, 4);
                 }
             }
-            flush();
+            std::vector<CpuExpertGroup> groups;
+            groups.reserve((size_t)N * dtp_topk);
+            for (int e = 0; e < 512; ++e) {
+                int rows2[8];
+                float wts_[8];
+                int cnt = 0;
+                auto flush = [&]() {
+                    if (cnt == 0) return;
+                    CpuExpertGroup cg = d.exp_groups[(size_t)e];
+                    cg.count = cnt;
+                    for (int j2 = 0; j2 < cnt; ++j2) { cg.token_idx[j2] = rows2[j2]; cg.weight[j2] = wts_[j2]; }
+                    groups.push_back(cg);
+                    cnt = 0;
+                };
+                for (int r = 0; r < N; ++r) {
+                    for (int k = 0; k < dtp_topk; ++k) {
+                        if (tids[(size_t)r * dtp_topk + k] == e) {
+                            rows2[cnt] = r;
+                            wts_[cnt] = twts[(size_t)r * dtp_topk + k];
+                            if (++cnt == 8) flush();
+                        }
+                    }
+                }
+                flush();
+            }
+            if (!groups.empty())
+                cpu_pool->run_groups(groups.data(), (int)groups.size(), latent_f.data(), z_f.data(),
+                                     N, L, cfg.expert_hidden_dim, cfg.clamp_scale);
+            {
+                std::vector<__nv_bfloat16> zb(z_f.size());
+                for (size_t i2 = 0; i2 < z_f.size(); ++i2) zb[i2] = __float2bfloat16(z_f[i2]);
+                // Synchronous copy: zb is a local pageable buffer; an async copy would race its free.
+                cudaMemcpy(gl.d_latent_normed, zb.data(), zb.size() * sizeof(__nv_bfloat16),
+                           cudaMemcpyHostToDevice);
+            }
+            nc_rmsnorm_bf16(gl.d_latent_normed, d.ones_lat, gl.d_latent_in, N, L, cfg.norm_eps, gl.stream);
         }
-        if (!groups.empty())
-            cpu_pool->run_groups(groups.data(), (int)groups.size(), latent_f.data(), z_f.data(),
-                                 N, L, cfg.expert_hidden_dim, cfg.clamp_scale);
-        {
-            std::vector<__nv_bfloat16> zb(z_f.size());
-            for (size_t i = 0; i < z_f.size(); ++i) zb[i] = __float2bfloat16(z_f[i]);
-            // Synchronous copy: zb is a local pageable buffer; an async copy would race its free.
-            cudaMemcpy(gl.d_latent_normed, zb.data(), zb.size() * sizeof(__nv_bfloat16),
-                       cudaMemcpyHostToDevice);
-        }
-        nc_rmsnorm_bf16(gl.d_latent_normed, d.ones_lat, gl.d_latent_in, N, L, cfg.norm_eps, gl.stream);
         nc_linear(gl.cublas, gl.d_latent_in, d.up, gl.d_routed_out, N, gl.d_fp8_deq, gl.stream,
                   nullptr, gl.d_act_q8, gl.fp8_deq_elems);
         nc_linear(gl.cublas, gl.d_ffn_in, d.sh_w1, gl.d_shared_inter, N, gl.d_fp8_deq, gl.stream,
@@ -4795,8 +4900,10 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                 if (!(gs.q_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_q_dim() * 3, err))) return false;
                 if (!(gs.k_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_k_dim() * 3, err))) return false;
                 if (!(gs.v_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_v_dim() * 3, err))) return false;
-                if (!impl_->carve_gdp_ssm(g, bw.gpu_slot, gs, cfg_, (opts.load_mtp && cfg_.has_mtp) || opts.lookup_min_match > 0, err)) return false;
-                if ((opts.load_mtp && cfg_.has_mtp) || opts.lookup_min_match > 0) {
+                // DMTP-5's batched verify needs the same GDP rollback history as stock MTP.
+                const bool want_hist = (opts.load_mtp && cfg_.has_mtp) || opts.lookup_min_match > 0 || !opts.dmtp5_path.empty();
+                if (!impl_->carve_gdp_ssm(g, bw.gpu_slot, gs, cfg_, want_hist, err)) return false;
+                if (want_hist) {
                     if (!(gs.q_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_q_dim() * 3, err))) return false;
                     if (!(gs.k_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_k_dim() * 3, err))) return false;
                     if (!(gs.v_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_v_dim() * 3, err))) return false;
@@ -4858,8 +4965,9 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                 if (!(gs.q_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_q_dim() * 3, err))) return false;
                 if (!(gs.k_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_k_dim() * 3, err))) return false;
                 if (!(gs.v_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_v_dim() * 3, err))) return false;
-                if (!impl_->carve_gdp_ssm(g, bw.gpu_slot, gs, cfg_, opts.load_mtp || opts.lookup_min_match > 0, err)) return false;
-                if (opts.load_mtp || opts.lookup_min_match > 0) {
+                const bool want_hist = opts.load_mtp || opts.lookup_min_match > 0 || !opts.dmtp5_path.empty();
+                if (!impl_->carve_gdp_ssm(g, bw.gpu_slot, gs, cfg_, want_hist, err)) return false;
+                if (want_hist) {
                     if (!(gs.q_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_q_dim() * 3, err))) return false;
                     if (!(gs.k_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_k_dim() * 3, err))) return false;
                     if (!(gs.v_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_v_dim() * 3, err))) return false;

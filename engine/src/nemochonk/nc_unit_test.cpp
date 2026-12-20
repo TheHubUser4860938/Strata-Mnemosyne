@@ -7,6 +7,7 @@
 #include "nc_engine.hpp"
 #include "nc_elastic.hpp"
 #include "nc_kernels.cuh"
+#include "nc_dmtp5_codecs.hpp"
 #include "nc_mmproj.hpp"
 #include "nc_tekken.hpp"
 #include "nc_http_server.hpp"
@@ -450,6 +451,113 @@ static bool test_grouped_gpu_vs_cpu_mxfp4() {
     cudaFree(dw1p); cudaFree(dw1s); cudaFree(dw2p); cudaFree(dw2s);
     cudaFree(dlat); cudaFree(dinter); cudaFree(dtoks); cudaFree(dwts); cudaFree(daccum); cudaFree(dgrp);
     return cos_v > 0.999999;
+}
+
+
+static bool test_dmtp5_planar_gpu_vs_cpu() {
+    // DMTP-5 slab contract: f32 experts -> dmtp5::detail::encode_mxfp4_planar -> GPU grouped
+    // kernel must match the CPU pool (same planar bytes) and the f32 reference closely.
+    // This is the layout GPU-resident DMTP-5 experts rely on.
+    const int L = 768, I = 4096, T = 3;
+    std::mt19937 rng(4242);
+    std::normal_distribution<float> ndw(0.0f, 0.05f), ndl(0.0f, 2.0f);
+    auto clamp_relu2_ref = [](float x, float cs) {
+        if (x <= 0.0f) return 0.0f;
+        float c = cs * std::tanh(x / cs);
+        auto bf = [](float v) { uint32_t u; std::memcpy(&u, &v, 4); u = (u + 0x7FFFu + ((u >> 16) & 1u)) & 0xFFFF0000u; float r; std::memcpy(&r, &u, 4); return r; };
+        c = bf(c);
+        return c > 0.0f ? bf(c * c) : 0.0f;
+    };
+    struct Exp { std::vector<float> w1, w2; std::vector<uint8_t> slab; };
+    std::vector<Exp> exps(2);
+    for (auto& e : exps) {
+        e.w1.resize((size_t)I * L); e.w2.resize((size_t)L * I);
+        for (auto& v : e.w1) v = ndw(rng);
+        for (auto& v : e.w2) v = ndw(rng);
+        e.slab.assign((size_t)I * L / 2 + (size_t)I * L / 32 + (size_t)L * I / 2 + (size_t)L * I / 32, 0);
+        dmtp5::detail::encode_mxfp4_planar(e.w1.data(), (size_t)I, (size_t)L, e.slab.data());
+        dmtp5::detail::encode_mxfp4_planar(e.w2.data(), (size_t)L, (size_t)I,
+                                           e.slab.data() + (size_t)I * L / 2 + (size_t)I * L / 32);
+    }
+    std::vector<float> lat((size_t)T * L);
+    for (auto& v : lat) v = ndl(rng);
+    // routing: tok0 -> exp0 w0.7, tok1 -> exp0 w0.3 + exp1 w0.9, tok2 -> exp1 w0.5
+    struct Task { int e, tok; float w; };
+    std::vector<Task> tasks = {{0, 0, 0.7f}, {0, 1, 0.3f}, {1, 1, 0.9f}, {1, 2, 0.5f}};
+    // CPU pool reference
+    CpuMxfp4Pool pool(4);
+    std::vector<CpuExpertGroup> cgrps;
+    for (int e = 0; e < 2; ++e) {
+        CpuExpertGroup cg;
+        cg.fmt = ExpertFmt::MXFP4; cg.w1_qtype = NcQuantType::MXFP4_OCP; cg.w2_qtype = NcQuantType::MXFP4_OCP;
+        uint8_t* b = exps[(size_t)e].slab.data();
+        cg.w1_packed = b; cg.w1_scale = b + (size_t)I * L / 2;
+        cg.w2_packed = cg.w1_scale + (size_t)I * L / 32; cg.w2_scale = cg.w2_packed + (size_t)L * I / 2;
+        cg.count = 0;
+        for (auto& t : tasks) if (t.e == e) { cg.token_idx[cg.count] = t.tok; cg.weight[cg.count] = t.w; ++cg.count; }
+        cgrps.push_back(cg);
+    }
+    std::vector<float> cpu_out((size_t)T * L, 0.0f);
+    pool.run_groups(cgrps.data(), (int)cgrps.size(), lat.data(), cpu_out.data(), T, L, I, 16.0f);
+    // f32 reference
+    std::vector<float> ref((size_t)T * L, 0.0f);
+    for (auto& t : tasks) {
+        const auto& e = exps[(size_t)t.e];
+        std::vector<float> inter((size_t)I);
+        for (int r = 0; r < I; ++r) {
+            double s = 0.0;
+            for (int c = 0; c < L; ++c) s += (double)e.w1[(size_t)r * L + c] * lat[(size_t)t.tok * L + c];
+            inter[(size_t)r] = clamp_relu2_ref((float)s, 16.0f);
+        }
+        for (int r = 0; r < L; ++r) {
+            double s = 0.0;
+            for (int c = 0; c < I; ++c) s += (double)e.w2[(size_t)r * I + c] * inter[(size_t)c];
+            ref[(size_t)t.tok * L + r] += (float)((double)t.w * s);
+        }
+    }
+    // GPU grouped
+    std::vector<__nv_bfloat16> lat_b((size_t)T * L);
+    for (size_t i = 0; i < lat.size(); ++i) lat_b[i] = __float2bfloat16(lat[i]);
+    std::vector<float> lat_bf((size_t)T * L);
+    for (size_t i = 0; i < lat_b.size(); ++i) lat_bf[i] = bf16_to_f32(f32_to_bf16(lat[i]));
+    uint8_t *dw1p[2], *dw1s[2], *dw2p[2], *dw2s[2];
+    __nv_bfloat16 *dlat, *dinter;
+    int32_t *dtoks; float *dwts, *daccum; GpuExpertGroup *dgrp;
+    cudaMalloc(&dlat, lat_b.size() * 2); cudaMalloc(&dinter, tasks.size() * (size_t)I * 2);
+    cudaMalloc(&dtoks, tasks.size() * 4); cudaMalloc(&dwts, tasks.size() * 4); cudaMalloc(&daccum, (size_t)T * L * 4);
+    cudaMalloc(&dgrp, 2 * sizeof(GpuExpertGroup));
+    std::vector<GpuExpertGroup> hgrp(2);
+    std::vector<int32_t> htoks; std::vector<float> hwts;
+    for (int e = 0; e < 2; ++e) {
+        auto& sl = exps[(size_t)e].slab;
+        cudaMalloc(&dw1p[e], sl.size());
+        cudaMemcpy(dw1p[e], sl.data(), sl.size(), cudaMemcpyHostToDevice);
+        hgrp[(size_t)e] = {dw1p[e], dw1p[e] + (size_t)I * L / 2, dw1p[e] + (size_t)I * L / 2 + (size_t)I * L / 32,
+                           dw1p[e] + (size_t)I * L / 2 + (size_t)I * L / 32 + (size_t)L * I / 2, (int32_t)htoks.size(), 0};
+        for (auto& t : tasks) if (t.e == e) { htoks.push_back(t.tok); hwts.push_back(t.w); ++hgrp[(size_t)e].count; }
+    }
+    cudaMemcpy(dlat, lat_b.data(), lat_b.size() * 2, cudaMemcpyHostToDevice);
+    cudaMemcpy(dtoks, htoks.data(), htoks.size() * 4, cudaMemcpyHostToDevice);
+    cudaMemcpy(dwts, hwts.data(), hwts.size() * 4, cudaMemcpyHostToDevice);
+    cudaMemcpy(dgrp, hgrp.data(), 2 * sizeof(GpuExpertGroup), cudaMemcpyHostToDevice);
+    cudaMemset(daccum, 0, (size_t)T * L * 4);
+    nc_mxfp4_experts_gpu_grouped(dlat, dgrp, 2, dtoks, dwts, dinter, daccum, L, I, 16.0f, 0, T, (int)tasks.size(), 2);
+    cudaDeviceSynchronize();
+    std::vector<float> gpu_out((size_t)T * L);
+    cudaMemcpy(gpu_out.data(), daccum, (size_t)T * L * 4, cudaMemcpyDeviceToHost);
+    for (int e = 0; e < 2; ++e) { cudaFree(dw1p[e]); }
+    cudaFree(dlat); cudaFree(dinter); cudaFree(dtoks); cudaFree(dwts); cudaFree(daccum); cudaFree(dgrp);
+    auto cosv = [](const std::vector<float>& a, const std::vector<float>& b) {
+        double dot = 0, na = 0, nb = 0;
+        for (size_t i = 0; i < a.size(); ++i) { dot += (double)a[i] * b[i]; na += (double)a[i] * a[i]; nb += (double)b[i] * b[i]; }
+        return dot / (std::sqrt(na * nb) + 1e-30);
+    };
+    const double c_gc = cosv(gpu_out, cpu_out);
+    const double c_gr = cosv(gpu_out, ref);
+    const bool ok = c_gc > 0.999 && c_gr > 0.97;
+    std::printf("[%s] DMTP5 planar GPU vs CPU pool: cos_gpu_cpu=%.7f cos_gpu_f32=%.5f\n",
+                ok ? "PASS/CHECK" : "FAIL", c_gc, c_gr);
+    return ok;
 }
 
 static bool test_sk_gpu_vs_cpu_parity() {
@@ -3242,6 +3350,7 @@ int main() {
     ok &= test_f32_to_bf16_cpu();
     ok &= test_mxfp4_cpu_gpu_parity();
     ok &= test_grouped_gpu_vs_cpu_mxfp4();
+    ok &= test_dmtp5_planar_gpu_vs_cpu();
     ok &= test_gdp_recurrence_parity();
     ok &= test_gdp_warp_fast_paths();
     ok &= test_gdp_wy_prefill_parity();
