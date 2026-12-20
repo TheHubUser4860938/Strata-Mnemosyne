@@ -329,7 +329,7 @@ def origins_of(value, key: str, wildcard: bool) -> list[str]:
     return out
 
 
-SHARED_KEYS = ("reasoning_effort", "reasoning_budget_tokens", "temperature", "top_p", "top_k", "seed", "max_tokens",
+SHARED_KEYS = ("reasoning_effort", "reasoning_budget_tokens", "temperature", "top_p", "min_p", "top_k", "seed", "max_tokens",
                "experimental_speed_projection")
 
 
@@ -394,9 +394,12 @@ def clean_shared_defaults(d, hy4: bool = False, qwen4: bool = False, ling32: boo
         elif key == "top_p":
             if not number or not 0 < value <= 1:
                 raise ValueError("top_p: 0 < top_p <= 1")
+        elif key == "min_p":
+            if not number or not 0 <= value <= 1:
+                raise ValueError("min_p: 0..1")
         elif key == "top_k":
-            if not number or value != int(value) or not 1 <= value <= 64:
-                raise ValueError("top_k: an integer 1..64")
+            if not number or value != int(value) or not 0 <= value <= 64:
+                raise ValueError("top_k: an integer 0..64 (0 = off)")
             value = int(value)
         elif key in ("seed", "max_tokens"):
             if not number or value != int(value) or value <= 0:
@@ -411,7 +414,7 @@ def clean_shared_defaults(d, hy4: bool = False, qwen4: bool = False, ling32: boo
                 raise ValueError("experimental_speed_projection: true or false")
         else:
             raise ValueError(f"unknown setting {key!r}")
-        out[key] = float(value) if key in ("temperature", "top_p") else value
+        out[key] = float(value) if key in ("temperature", "top_p", "min_p") else value
     return out
 
 

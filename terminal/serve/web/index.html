@@ -298,7 +298,13 @@
     </div>
     <div class="st-field">
       <label class="st-label" for="s-topk">Top-k <output id="o-topk"></output></label>
-      <input class="st-slider" type="range" id="s-topk" min="1" max="64" step="1">
+      <input class="st-slider" type="range" id="s-topk" min="0" max="64" step="1">
+      <span class="muted small" data-i18n="drawer.topkNote">0 = off (the model card's own set stands)</span>
+    </div>
+    <div class="st-field">
+      <label class="st-label" for="s-minp">Min-p <output id="o-minp"></output></label>
+      <input class="st-slider" type="range" id="s-minp" min="0" max="0.5" step="0.005">
+      <span class="muted small" data-i18n="drawer.minpNote">0 = off; the card's own Min-p applies until you save a value here</span>
     </div>
     <div class="st-field">
       <label class="st-label" for="s-max"><span data-i18n="drawer.maxTokens">Max tokens</span> <output data-i18n="drawer.maxTokensNote">empty = until done</output></label>
