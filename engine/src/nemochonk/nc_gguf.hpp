@@ -53,6 +53,7 @@ enum class NcQuantType : uint8_t {
     Q4_1      = 25,  // 32 elems, 20 B
     Q5_0      = 26,  // 32 elems, 22 B
     Q5_1      = 27,  // 32 elems, 24 B
+    Q8_0_P    = 28,  // planar Q8_0 (load-time Safetensors only): qs [N*K] int8 in raw, scales [N*(K/32)] fp16 in q8_scales; NOT interleaved, row_bytes() must not be used
     UNKNOWN   = 255
 };
 
@@ -96,6 +97,7 @@ inline const char* nc_qtype_name(NcQuantType qt) noexcept {
         case NcQuantType::Q5_0:      return "Q5_0";
         case NcQuantType::Q5_1:      return "Q5_1";
         case NcQuantType::Q8_0:      return "Q8_0";
+        case NcQuantType::Q8_0_P:    return "Q8_0_P";
         case NcQuantType::Q2_K:      return "Q2_K";
         case NcQuantType::Q3_K:      return "Q3_K";
         case NcQuantType::Q4_K:      return "Q4_K";
@@ -130,6 +132,7 @@ inline int nc_qtype_block_elems(NcQuantType qt) noexcept {
         case NcQuantType::Q5_0:
         case NcQuantType::Q5_1:
         case NcQuantType::Q8_0:
+        case NcQuantType::Q8_0_P:
         case NcQuantType::IQ4_NL:
         case NcQuantType::MXFP4_OCP:
         case NcQuantType::MXFP4_BLK: return 32;
@@ -164,6 +167,7 @@ inline size_t nc_qtype_block_bytes(NcQuantType qt) noexcept {
         case NcQuantType::Q5_0:      return 22;
         case NcQuantType::Q5_1:      return 24;
         case NcQuantType::Q8_0:      return 34;
+        case NcQuantType::Q8_0_P:    return 34;  // logical footprint only; storage is planar (see nc_q8p_*_bytes)
         case NcQuantType::Q2_K:      return 84;
         case NcQuantType::Q3_K:      return 110;
         case NcQuantType::Q4_K:      return 144;
@@ -187,7 +191,13 @@ inline size_t nc_qtype_block_bytes(NcQuantType qt) noexcept {
     }
 }
 
+// Planar Q8_0_P storage sizes (qs plane N*K bytes + scale plane N*(K/32)*2 bytes).
+inline size_t nc_q8p_qs_bytes(int64_t N, int64_t K) noexcept { return (size_t)(N * K); }
+inline size_t nc_q8p_scale_bytes(int64_t N, int64_t K) noexcept { return (size_t)(N * (K / 32) * 2); }
+
 inline size_t nc_qtype_row_bytes(NcQuantType qt, int64_t K) noexcept {
+    // Q8_0_P has no interleaved row stride; callers must use the planar helpers.
+    if (qt == NcQuantType::Q8_0_P) return 0;
     const int be = nc_qtype_block_elems(qt);
     const size_t bb = nc_qtype_block_bytes(qt);
     if (K <= 0 || be <= 0 || bb == 0 || (K % be) != 0) return 0;
@@ -199,7 +209,7 @@ inline size_t nc_qtype_row_bytes(NcQuantType qt, int64_t K) noexcept {
 inline bool nc_qtype_is_kquant(NcQuantType qt) noexcept {
     return qt == NcQuantType::Q4_0 || qt == NcQuantType::Q4_1 ||
            qt == NcQuantType::Q5_0 || qt == NcQuantType::Q5_1 ||
-           qt == NcQuantType::Q8_0 || qt == NcQuantType::Q2_K ||
+           qt == NcQuantType::Q8_0 || qt == NcQuantType::Q8_0_P || qt == NcQuantType::Q2_K ||
            qt == NcQuantType::Q3_K || qt == NcQuantType::Q4_K ||
            qt == NcQuantType::Q5_K || qt == NcQuantType::Q6_K ||
            qt == NcQuantType::IQ2_XXS || qt == NcQuantType::IQ2_XS ||
@@ -279,6 +289,14 @@ inline void get_scale_min_k4(int j, const uint8_t* q, uint8_t& d, uint8_t& m) no
 inline void dequant_q8_0_block(const uint8_t* b, float* out) noexcept {
     const float d = fp16_to_f32(rd_u16(b));
     for (int i = 0; i < 32; ++i) out[i] = (float)(int8_t)b[2 + i] * d;
+}
+
+// Planar Q8_0_P single row: qs_row[K] int8 + scales_row[K/32] fp16 bits.
+inline void dequant_q8_0p_row(const uint8_t* qs_row, const uint16_t* scales_row, float* out, int64_t K) noexcept {
+    for (int64_t b = 0; b < K / 32; ++b) {
+        const float d = fp16_to_f32(scales_row[b]);
+        for (int i = 0; i < 32; ++i) out[b * 32 + i] = (float)(int8_t)qs_row[b * 32 + i] * d;
+    }
 }
 
 inline void dequant_q4_k_block(const uint8_t* b, float* out) noexcept {

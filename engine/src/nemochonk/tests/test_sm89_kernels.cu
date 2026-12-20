@@ -1116,6 +1116,148 @@ static int test_cvt_f16x2()
     return fails;
 }
 
+__global__ void k_mma_f16acc_tile(const uint32_t* A, const uint32_t* B, float* D)
+{
+    const int lane = threadIdx.x & 31;
+    const int gid = lane >> 2, tid = lane & 3;
+    uint32_t a[4], b[2];
+    a[0] = A[gid * 8 + tid];
+    a[1] = A[(gid + 8) * 8 + tid];
+    a[2] = A[gid * 8 + 4 + tid];
+    a[3] = A[(gid + 8) * 8 + 4 + tid];
+    b[0] = B[gid * 4 + tid];
+    b[1] = B[32 + gid * 4 + tid];
+    float d[4] = {0, 0, 0, 0};
+    mma_fp8_m16n8k32_f16acc(d, a, b);
+    D[gid * 8 + tid * 2] = d[0];
+    D[gid * 8 + tid * 2 + 1] = d[1];
+    D[(gid + 8) * 8 + tid * 2] = d[2];
+    D[(gid + 8) * 8 + tid * 2 + 1] = d[3];
+}
+
+__global__ void k_mma_int8_tile(const uint32_t* A, const uint32_t* B, int32_t* D)
+{
+    const int lane = threadIdx.x & 31;
+    const int gid = lane >> 2, tid = lane & 3;
+    uint32_t a[4], b[2];
+    a[0] = A[gid * 8 + tid];
+    a[1] = A[(gid + 8) * 8 + tid];
+    a[2] = A[gid * 8 + 4 + tid];
+    a[3] = A[(gid + 8) * 8 + 4 + tid];
+    b[0] = B[gid * 4 + tid];
+    b[1] = B[32 + gid * 4 + tid];
+    const int32_t c[4] = {0, 0, 0, 0};
+    int32_t d[4];
+    mma_int8_m16n8k32_s32(d, a, b, c);
+    D[gid * 8 + tid * 2] = d[0];
+    D[gid * 8 + tid * 2 + 1] = d[1];
+    D[(gid + 8) * 8 + tid * 2] = d[2];
+    D[(gid + 8) * 8 + tid * 2 + 1] = d[3];
+}
+
+static int test_f16acc_int8()
+{
+    int fails = 0;
+    // Bounded FP8: |a| <= 224 (byte magnitude <= 0x76), |w| <= 6 (<= 0x4C).
+    uint8_t Aval[16][32], Bval[32][8];
+    for (int r = 0; r < 16; ++r)
+        for (int k = 0; k < 32; ++k) {
+            uint32_t b = lcg_u32() % 0x77u;
+            if (r == 0 && k < 32) b = 0x76u;  // worst-case row: all |a|=224
+            if (lcg_u32() & 1) b |= 0x80u;
+            Aval[r][k] = (uint8_t)b;
+        }
+    for (int k = 0; k < 32; ++k)
+        for (int c = 0; c < 8; ++c) {
+            uint32_t b = lcg_u32() % 0x4Du;
+            if (k < 32 && c == 0) b = 0x4Cu;  // worst-case col: all |w|=6
+            if (lcg_u32() & 1) b |= 0x80u;
+            Bval[k][c] = (uint8_t)b;
+        }
+    uint32_t hA[16 * 8], hB[2 * 32];
+    for (int r = 0; r < 16; ++r)
+        for (int w = 0; w < 8; ++w) {
+            uint32_t v = 0;
+            for (int j = 0; j < 4; ++j) v |= (uint32_t)Aval[r][w * 4 + j] << (8 * j);
+            hA[r * 8 + w] = v;
+        }
+    for (int half = 0; half < 2; ++half)
+        for (int c = 0; c < 8; ++c)
+            for (int t = 0; t < 4; ++t) {
+                uint32_t v = 0;
+                for (int j = 0; j < 4; ++j) v |= (uint32_t)Bval[half * 16 + t * 4 + j][c] << (8 * j);
+                hB[half * 32 + c * 4 + t] = v;
+            }
+    uint32_t *dA = nullptr, *dB = nullptr;
+    float* dD = nullptr;
+    CUDA_CHECK(cudaMalloc(&dA, sizeof(hA)));
+    CUDA_CHECK(cudaMalloc(&dB, sizeof(hB)));
+    CUDA_CHECK(cudaMalloc(&dD, 16 * 8 * 4));
+    CUDA_CHECK(cudaMemcpy(dA, hA, sizeof(hA), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(dB, hB, sizeof(hB), cudaMemcpyHostToDevice));
+    // Helper internally falls back to f32-acc where f16-acc FP8 MMA is unavailable.
+    k_mma_f16acc_tile<<<1, 32>>>(dA, dB, dD);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    std::vector<float> hD(16 * 8);
+    CUDA_CHECK(cudaMemcpy(hD.data(), dD, hD.size() * 4, cudaMemcpyDeviceToHost));
+    double max_rel = 0.0;
+    bool finite = true;
+    for (int r = 0; r < 16; ++r)
+        for (int c = 0; c < 8; ++c) {
+            double ref = 0;
+            for (int k = 0; k < 32; ++k) ref += e4m3_to_f64(Aval[r][k]) * e4m3_to_f64(Bval[k][c]);
+            const double got = hD[r * 8 + c];
+            finite &= std::isfinite(got);
+            max_rel = std::fmax(max_rel, std::fabs(got - ref) / (1.0 + std::fabs(ref)));
+        }
+    std::printf("[f16acc] max_rel=%.2e finite=%d (bounded |a|<=224, |w|<=6, k32<=43008)\n", max_rel, (int)finite);
+    if (max_rel >= 2e-2 || !finite) ++fails;  // fp16 k32 accumulation bound; overflow-to-inf is the failure mode gated
+    CUDA_CHECK(cudaFree(dA)); CUDA_CHECK(cudaFree(dB)); CUDA_CHECK(cudaFree(dD));
+
+    // INT8 tensor-core MMA vs exact integer reference.
+    int8_t Ai[16][32], Bi[32][8];
+    for (int r = 0; r < 16; ++r)
+        for (int k = 0; k < 32; ++k) Ai[r][k] = (int8_t)((int)(lcg_u32() % 255) - 127);
+    for (int k = 0; k < 32; ++k)
+        for (int c = 0; c < 8; ++c) Bi[k][c] = (int8_t)((int)(lcg_u32() % 255) - 127);
+    uint32_t hAi[16 * 8], hBi[2 * 32];
+    for (int r = 0; r < 16; ++r)
+        for (int w = 0; w < 8; ++w) {
+            uint32_t v = 0;
+            for (int j = 0; j < 4; ++j) v |= (uint32_t)(uint8_t)Ai[r][w * 4 + j] << (8 * j);
+            hAi[r * 8 + w] = v;
+        }
+    for (int half = 0; half < 2; ++half)
+        for (int c = 0; c < 8; ++c)
+            for (int t = 0; t < 4; ++t) {
+                uint32_t v = 0;
+                for (int j = 0; j < 4; ++j) v |= (uint32_t)(uint8_t)Bi[half * 16 + t * 4 + j][c] << (8 * j);
+                hBi[half * 32 + c * 4 + t] = v;
+            }
+    int32_t* dDi = nullptr;
+    CUDA_CHECK(cudaMalloc(&dA, sizeof(hAi)));
+    CUDA_CHECK(cudaMalloc(&dB, sizeof(hBi)));
+    CUDA_CHECK(cudaMalloc(&dDi, 16 * 8 * 4));
+    CUDA_CHECK(cudaMemcpy(dA, hAi, sizeof(hAi), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(dB, hBi, sizeof(hBi), cudaMemcpyHostToDevice));
+    k_mma_int8_tile<<<1, 32>>>(dA, dB, dDi);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    std::vector<int32_t> hDi(16 * 8);
+    CUDA_CHECK(cudaMemcpy(hDi.data(), dDi, hDi.size() * 4, cudaMemcpyDeviceToHost));
+    int bad = 0;
+    for (int r = 0; r < 16; ++r)
+        for (int c = 0; c < 8; ++c) {
+            int32_t ref = 0;
+            for (int k = 0; k < 32; ++k) ref += (int32_t)Ai[r][k] * (int32_t)Bi[k][c];
+            if (hDi[r * 8 + c] != ref) ++bad;
+        }
+    std::printf("[int8mma] mismatches=%d\n", bad);
+    if (bad) ++fails;
+    CUDA_CHECK(cudaFree(dA)); CUDA_CHECK(cudaFree(dB)); CUDA_CHECK(cudaFree(dDi));
+    std::printf("[f16acc/int8] %s\n", fails ? "FAIL" : "PASS");
+    return fails;
+}
+
 int main(int argc, char** argv)
 {
     const char* what = (argc > 1) ? argv[1] : "all";
@@ -1133,6 +1275,7 @@ int main(int argc, char** argv)
     if (std::strcmp(what, "pair") == 0 || std::strcmp(what, "all") == 0 || std::strcmp(what, "correct") == 0) fails += test_pair_loader();
     if (std::strcmp(what, "cpasync") == 0 || std::strcmp(what, "all") == 0 || std::strcmp(what, "correct") == 0) fails += test_cp_async_sb();
     if (std::strcmp(what, "cvt") == 0 || std::strcmp(what, "all") == 0 || std::strcmp(what, "correct") == 0) fails += test_cvt_f16x2();
+    if (std::strcmp(what, "f16acc") == 0 || std::strcmp(what, "all") == 0 || std::strcmp(what, "correct") == 0) fails += test_f16acc_int8();
     // "correct" = clock-independent numerics gates; "all" also
     // runs DVFS-sensitive 2a/probe performance gates.
     std::printf("RESULT: %s (fails=%d)\n", fails ? "FAIL" : "PASS", fails);

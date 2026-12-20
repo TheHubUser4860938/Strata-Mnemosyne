@@ -85,6 +85,17 @@ struct NcStats {
     double t_bucket_ms = 0.0;          // bucket + group formation (host wall)
     double t_cold_ms = 0.0;            // cold staging loop (host wall, = pcie_wall)
     double t_h2d_groups_ms = 0.0;      // ev_h2d_groups syncs (host wall)
+    double t_router_lat_ms = 0.0;      // deferred latent fetch ev_router_lat sync (host wall)
+    double t_cpu_wait_ms = 0.0;        // host wait for async CPU pool completion (host wall)
+    double t_pre_dispatch_ms = 0.0;    // host launch time in pre_dispatch_sub (router+mixer+shared enqueue)
+    double t_final_sync_ms = 0.0;      // final-chunk stream syncs (host wall)
+    // STRATA_NC_PROFILE=1 GPU event brackets (summed per forward call):
+    double t_gpu_gdp_ms = 0.0;
+    double t_gpu_dsa_ms = 0.0;
+    double t_gpu_dense_shared_ms = 0.0;
+    double t_gpu_hotmoe_ms = 0.0;
+    double t_gpu_cold_h2d_ms = 0.0;
+    double t_gpu_cold_kernel_ms = 0.0;
 
     void reset() {
         total_expert_lookups = vram_expert_hits = peer_expert_hits = cpu_expert_misses = lru_promotions = 0;
@@ -93,6 +104,9 @@ struct NcStats {
         elastic_borrows = elastic_returns = 0;
         pcie_expert_lookups = pcie_cold_bytes = cold_experts = cold_tokens = 0;
         pcie_wall_ms = t_router_wait_ms = t_bucket_ms = t_cold_ms = t_h2d_groups_ms = 0.0;
+        t_router_lat_ms = t_cpu_wait_ms = t_pre_dispatch_ms = t_final_sync_ms = 0.0;
+        t_gpu_gdp_ms = t_gpu_dsa_ms = t_gpu_dense_shared_ms = 0.0;
+        t_gpu_hotmoe_ms = t_gpu_cold_h2d_ms = t_gpu_cold_kernel_ms = 0.0;
         for (auto& h : cold_hist) h = 0;
     }
 };

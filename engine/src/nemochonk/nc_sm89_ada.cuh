@@ -1,7 +1,7 @@
 // engine/src/nemochonk/nc_sm89_ada.cuh - Isolated sm_89 (Ada Lovelace) primitives for NemoChonk.
 //
 // Phase 2 sandbox header: bit-exact MXFP4(E2M1)->FP8(E4M3) register unpack,
-// mma.sync.aligned.m16n8k32 (f32 accumulate ONLY), and cp.async.cg staging.
+// mma.sync.aligned.m16n8k32 (f32 accumulate by default), and cp.async.cg staging.
 // Everything is arch-guarded: Ada paths compile only for __CUDA_ARCH__ == 890
 // (__CUDA_ARCH__ >= 800 for cp.async); other archs get scalar fallbacks so
 // multi-arch builds keep compiling. Nothing here is wired into the engine
@@ -93,8 +93,8 @@ __device__ __forceinline__ float mxfp4_nib_to_f32(uint32_t nib)
 }
 
 // ---------------------------------------------------------------------------
-// sm_89 FP8 mma.sync m16n8k32, f32 accumulate (snippet 2). STRICTLY f32 acc:
-// no f16-accumulate FP8 MMA anywhere in this header.
+// sm_89 FP8 mma.sync m16n8k32. Strictly f32 acc by default; bounded k32
+// f16-acc opt-in via STRATA_SM89_FP8_F16ACC=1 (mma_fp8_m16n8k32_f16acc below).
 // Fragment mapping (laneid: groupID = laneid >> 2, tid = laneid & 3):
 //   A[0]: row=groupID,     col=tid*4 + {0..3}
 //   A[1]: row=groupID + 8, col=tid*4 + {0..3}
@@ -151,7 +151,7 @@ __device__ __forceinline__ void mma_fp8_m16n8k32_f32(
     float (&d)[4], const uint32_t (&a)[4], const uint32_t (&b)[2], const float (&c)[4])
 {
 #if NC_SM89_ADA_DEVICE
-    asm volatile(
+    asm(
         "mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 "
         "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%11,%12,%13};\n"
         : "=f"(d[0]), "=f"(d[1]), "=f"(d[2]), "=f"(d[3])
@@ -161,6 +161,62 @@ __device__ __forceinline__ void mma_fp8_m16n8k32_f32(
 #else
     mma_fp8_m16n8k32_f32_scalar(d, a, b, c);
 #endif
+}
+
+// Bounded FP16-acc FP8 MMA (opt-in, STRATA_SM89_FP8_F16ACC=1). Requires the
+// packed A values to satisfy |a| <= 224 and |w| <= 6 (E2M1 max), so a single
+// k32 dot is <= 32*224*6 = 43,008 < 65,504 (FP16 max) and a k32 block never
+// overflows. Accumulate across k32 blocks in FP32 at the call site.
+// D layout (f16x2 pairs): d0=(row gid, cols ltid*2/2+1 packed), d1=(row gid+8, ...).
+// Caller scales both a and residual a2 by amax/224 (UE8M0 ceil) before packing.
+#if defined(__CUDA_ARCH__) && NC_SM89_ADA_DEVICE && ((__CUDACC_VER_MAJOR__ > 12) || (__CUDACC_VER_MAJOR__ == 12 && __CUDACC_VER_MINOR__ >= 8))
+#define NC_SM89_FP8_F16ACC_OK 1
+#else
+#define NC_SM89_FP8_F16ACC_OK 0
+#endif
+
+__device__ __forceinline__ void mma_fp8_m16n8k32_f16acc(
+    float (&d)[4], const uint32_t (&a)[4], const uint32_t (&b)[2])
+{
+#if NC_SM89_FP8_F16ACC_OK
+    uint32_t h0 = 0, h1 = 0;
+    asm(
+        "mma.sync.aligned.m16n8k32.row.col.f16.e4m3.e4m3.f16 "
+        "{%0,%1}, {%2,%3,%4,%5}, {%6,%7}, {%0,%1};\n"
+        : "+r"(h0), "+r"(h1)
+        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]),
+          "r"(b[0]), "r"(b[1]));
+    const float2 p0 = __half22float2(reinterpret_cast<__half2&>(h0));
+    const float2 p1 = __half22float2(reinterpret_cast<__half2&>(h1));
+    d[0] = p0.x; d[1] = p0.y; d[2] = p1.x; d[3] = p1.y;
+#else
+    const float z4[4] = {0, 0, 0, 0};
+    mma_fp8_m16n8k32_f32(d, a, b, z4);
+#endif
+}
+
+// INT8 tensor-core MMA (Phase 3 scaffold, STRATA_SM89_Q8P_IMMA=1):
+// m16n8k32.s32.s8.s8.s32. A-fragment: 4x.b32 (four s8/thread), B: 2x.b32, D: 4x.s32.
+__device__ __forceinline__ void mma_int8_m16n8k32_s32(
+    int32_t (&d)[4], const uint32_t (&a)[4], const uint32_t (&b)[2], const int32_t (&c)[4])
+{
+#if NC_SM89_ADA_DEVICE
+    asm(
+        "mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
+        "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%11,%12,%13};\n"
+        : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
+        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]),
+          "r"(b[0]), "r"(b[1]),
+          "r"(c[0]), "r"(c[1]), "r"(c[2]), "r"(c[3]));
+#else
+    (void)a; (void)b;
+    d[0] = c[0]; d[1] = c[1]; d[2] = c[2]; d[3] = c[3];
+#endif
+}
+
+// Branchless UE8M0 decode (weights never contain e=255 in this engine).
+__device__ __forceinline__ float d_e8m0_to_f32_nb(uint8_t e) {
+    return __uint_as_float(static_cast<uint32_t>(e) << 23);
 }
 
 // ---------------------------------------------------------------------------

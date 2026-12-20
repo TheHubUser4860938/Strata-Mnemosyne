@@ -138,6 +138,7 @@ struct NcLinearWeight {
         uint8_t*   fp8;                   // alias for FP8_B32 callers
     };
     uint8_t*       e8m0   = nullptr;      // [N, K/32] UE8M0 block scales when qtype == FP8_B32
+    uint16_t*      q8_scales = nullptr;   // Q8_0_P only: [N, K/32] FP16 scales (raw holds qs plane [N,K])
     int            N      = 0;
     int            K      = 0;
     bool           is_fp8 = false;        // kept in sync with qtype == FP8_B32 for unit tests
@@ -173,6 +174,11 @@ void nc_dequant_to_f16(NcQuantType qt, const uint8_t* src, __half* dst,
 
 void nc_dequant_to_f32(NcQuantType qt, const uint8_t* src, float* dst,
                        int64_t total_elems, cudaStream_t stream);
+
+// Planar Q8_0_P dequant (qs [N*K] + scales [N*(K/32)] fp16). Used for M>6 prefill.
+void nc_dequant_q8p_to_bf16(const uint8_t* qs, const uint16_t* scales, __nv_bfloat16* dst, int N, int K, cudaStream_t stream);
+void nc_dequant_q8p_to_f16(const uint8_t* qs, const uint16_t* scales, __half* dst, int N, int K, cudaStream_t stream);
+void nc_dequant_q8p_to_f32(const uint8_t* qs, const uint16_t* scales, float* dst, int N, int K, cudaStream_t stream);
 
 void nc_kquant_linear(cublasHandle_t handle,
                       const __nv_bfloat16* A, const uint8_t* A_act_img,
@@ -318,7 +324,20 @@ void nc_mxfp4_w1_act_grouped(
     const int32_t* d_group_tok_ids,
     __nv_bfloat16* inter_out,
     int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream,
-    int max_cnt = 8);  // Part B5: caller-guaranteed max group count (<=8)
+    int max_cnt = 8, int32_t inter_tok_base = 0);  // Part B5 max group count; Phase 2.1 slice base
+
+void nc_mxfp4_fp8_pre_scratch_release();
+
+// Compact CPU-miss helpers (Phase 2.2): gather BF16 rows by device tok ids; scatter-add F32 rows.
+void nc_gather_bf16_rows(__nv_bfloat16* dst, const __nv_bfloat16* src, const int32_t* toks, int n_rows, int L, cudaStream_t stream);
+void nc_scatter_add_f32_rows(float* dst, const float* src, const int32_t* toks, int n_rows, int L, cudaStream_t stream);
+
+// DMTP-5 GPU expert grouping (Phase 1.7): 512 blocks (1/expert) over ids/wts [N*Ktopk].
+// counters_dev[3] = {ngroups, ntasks, max_cnt}, zeroed by caller before launch.
+void nc_dmtp5_group_topk(const int32_t* ids, const float* wts, int N, int Ktopk,
+                         const GpuExpertGroup* tmpl_dev,
+                         GpuExpertGroup* groups_out, int32_t* toks_out, float* wts_out,
+                         int32_t* counters_dev, cudaStream_t stream, int max_groups = 2048);
 
 void nc_mxfp4_experts_gpu_grouped(
     const __nv_bfloat16* latent_in,
@@ -329,7 +348,8 @@ void nc_mxfp4_experts_gpu_grouped(
     float* latent_accum,
     int latent_dim, int inter_dim, float clamp_scale,
     cudaStream_t stream, bool use_tc = false,
-    int n_tokens = 0, int n_task_rows = 0, int max_cnt = 8);  // Part B1 PREQUANT_A; Part B5 max group count
+    int n_tokens = 0, int n_task_rows = 0, int max_cnt = 8,
+    int32_t inter_tok_base = 0, bool pre_w1_done = false);  // Part B1 PREQUANT_A; Part B5; Phase 2.1/2.4
 
 void nc_kquant_experts_gpu_batched(
     NcQuantType w1_qt, NcQuantType w2_qt,
@@ -358,7 +378,7 @@ void nc_kquant_experts_gpu_grouped(
     uint8_t* inter_act_scratch,
     float* latent_accum,
     int latent_dim, int inter_dim, float clamp_scale,
-    cudaStream_t stream);
+    cudaStream_t stream, int32_t inter_tok_base = 0);
 
 // ---- Native CUDA Strata S_K (S4_K / S3_K / S2_K) fwht64 + Q8_1_G64 + DP4A GEMV ----
 struct NcBlockQ8_1_G64 {

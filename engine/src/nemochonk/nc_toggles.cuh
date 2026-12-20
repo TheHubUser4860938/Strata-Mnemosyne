@@ -23,7 +23,16 @@ struct Sm89Toggles {
     bool dense_q8 = true;        // effective: !(DENSE_Q8=0) && fast (default matches FAST=1)
     bool dense_head = true;      // DENSE_Q8_HEAD=0 off (raw; gated by dense_q8)
     bool idx_fp8 = false;        // IDX_FP8=1 on
-    bool prequant_a = false;     // PREQUANT_A=1 on (Part B1: FP8 grouped pre-quantized A)
+    bool prequant_a = false;     // PREQUANT_A: legacy alias; see prequant_a_mode below
+    // PREQUANT_A=0|w1|1|both. W1 pre-quant (48 MiB @T=32768, ~32x reuse) is
+    // independent of W2 (256 MiB @32768 tasks, ~6x reuse).
+    enum PrequantAMode { PREQUANT_A_OFF, PREQUANT_A_W1, PREQUANT_A_BOTH } prequant_a_mode = PREQUANT_A_OFF;
+    bool q8_planar = true;       // Q8_PLANAR (default 1 under FAST; FAST=0 -> 0)
+    // Phase 3 opt-in experiments (default OFF).
+    bool fp8_f16acc = false;     // FP8_F16ACC=1 bounded FP16-acc FP8 MMA
+    bool wy_tf32 = false;        // WY_TF32=1 TF32 in GDP WY prefill
+    bool mqa_skip_lo = false;    // MQA_SKIP_LO=1 skip residual-lo PV MMA
+    bool q8p_imma = false;       // Q8P_IMMA=1 INT8 tensor-core Q8_0_P scaffold/path (off by default)
     // Part B2: GDP-only Q8_0 scope. Default FULL (measured: tg +18%, +20
     // expert slots, KL 0.0025@50k / 0.0052@128k vs FAST=0, gate 0.008).
     enum GdpQ8Scope { GDP_Q8_OFF, GDP_Q8_WO, GDP_Q8_FULL } gdp_q8_scope = GDP_Q8_FULL;  // GDP_Q8=0|wo|1|full
@@ -43,6 +52,8 @@ struct Sm89Toggles {
     int fp8gemm_raw = 3;         // FP8GEMM 0|1(w1)|2(w2)|3(both/w1w2) (device gate in kernels)
     int fp8_bn = 128;            // FP8_BN 64 else 128
     int fp8_stages = 3;          // FP8_STAGES 2|4 else 3
+    int fp8_bm = 32;             // FP8_BM 32|64 (64 = BM64/BN64/STAGES3 tile)
+    bool fp8_k64 = false;        // FP8_K64=1 opt-in K=64 staging (see Phase 2 notes)
     long vram_allowance_mib = 768; // VRAM_ALLOWANCE_MIB >=0 override
 };
 
@@ -85,7 +96,24 @@ inline const Sm89Toggles& nc_sm89_toggles()
         v.dense_q8 = parse_bool("STRATA_SM89_DENSE_Q8", true) && v.fast;
         v.dense_head = parse_bool("STRATA_SM89_DENSE_Q8_HEAD", true);
         v.idx_fp8 = parse_bool("STRATA_SM89_IDX_FP8", false);
-        v.prequant_a = parse_bool("STRATA_SM89_PREQUANT_A", false);
+        v.q8_planar = parse_bool("STRATA_SM89_Q8_PLANAR", v.fast);
+        v.fp8_f16acc = parse_bool("STRATA_SM89_FP8_F16ACC", false);
+        v.wy_tf32 = parse_bool("STRATA_SM89_WY_TF32", false);
+        v.mqa_skip_lo = parse_bool("STRATA_SM89_MQA_SKIP_LO", false);
+        v.q8p_imma = parse_bool("STRATA_SM89_Q8P_IMMA", false);
+        // PREQUANT_A: 0/off=false, 1/true/both=both, w1=W1 only. Legacy bool
+        // helper `prequant_a` is kept true for w1/both so old call sites that
+        // meant "any prequant" stay correct; new sites use prequant_a_mode.
+        v.prequant_a_mode = Sm89Toggles::PREQUANT_A_OFF;
+        if (const char* pe = env_nonempty("STRATA_SM89_PREQUANT_A")) {
+            if (std::strcmp(pe, "1") == 0 || std::strcmp(pe, "true") == 0 ||
+                std::strcmp(pe, "both") == 0) v.prequant_a_mode = Sm89Toggles::PREQUANT_A_BOTH;
+            else if (std::strcmp(pe, "w1") == 0) v.prequant_a_mode = Sm89Toggles::PREQUANT_A_W1;
+            else if (std::strcmp(pe, "0") == 0 || std::strcmp(pe, "false") == 0 ||
+                     std::strcmp(pe, "off") == 0) v.prequant_a_mode = Sm89Toggles::PREQUANT_A_OFF;
+            else warn("STRATA_SM89_PREQUANT_A", pe, "expected 0/w1/1/both, using off");
+        }
+        v.prequant_a = v.prequant_a_mode != Sm89Toggles::PREQUANT_A_OFF;
         v.gdp_q8_scope = Sm89Toggles::GDP_Q8_FULL;  // unset -> FULL (measured default-on, Part B2)
         if (const char* ge = env_nonempty("STRATA_SM89_GDP_Q8")) {
             if (std::strcmp(ge, "1") == 0 || std::strcmp(ge, "true") == 0 ||
@@ -118,7 +146,9 @@ inline const Sm89Toggles& nc_sm89_toggles()
         { const long n = parse_long("STRATA_SM89_BF16_SPLITK", 1);
           v.bf16_splitk = (n == 2 || n == 4) ? (int)n : 1; }
         { const long n = parse_long("STRATA_SM89_GRP_CAP_TC", 64);
-          v.grp_cap_tc = n > 0 ? (int)n : 64; }
+          // Phase 0.3: TC grouped kernels use s_toks/s_wts[64]; clamp here so
+          // no caller can overflow them. (Validated value is the clamped one.)
+          v.grp_cap_tc = n > 0 ? (int)(n < 64 ? n : 64) : 64; }
         { const long n = parse_long("STRATA_SM89_GRP_CAP_BASE", 0);
           v.grp_cap_base = n > 0 ? (int)n : 0; }
         // FP8GEMM: an explicit value (0|1|2|3, w1, w2, w1w2, both) always wins,
@@ -136,6 +166,9 @@ inline const Sm89Toggles& nc_sm89_toggles()
           v.fp8_bn = (n == 64) ? 64 : 128; }
         { const long n = parse_long("STRATA_SM89_FP8_STAGES", 3);
           v.fp8_stages = (n == 2 || n == 4) ? (int)n : 3; }
+        { const long n = parse_long("STRATA_SM89_FP8_BM", 32);
+          v.fp8_bm = (n == 64) ? 64 : 32; }
+        v.fp8_k64 = parse_bool("STRATA_SM89_FP8_K64", false);
         { const long n = parse_long("STRATA_SM89_VRAM_ALLOWANCE_MIB", 768);
           v.vram_allowance_mib = (n >= 0) ? n : 768; }
         return v;
@@ -149,7 +182,8 @@ inline void nc_sm89_toggles_print()
     std::fprintf(stderr,
         "[nc] sm89 toggles: fast=%d hugepage=%d l2=%d ldcs=%d maxl1=%d pin=%s det=%d "
         "dense_q8=%d head=%d idx_fp8=%d preq=%d gdpq8=%s tpin=%d kcopy=%d zerocopy=%d l2scr=%d pcie_min=%d coldbufs=%d coldfirst=%d spare=%d splitk=%d bf16sk=%d grp_tc=%d grp_base=%d fp8gemm=%d "
-        "fp8_bn=%d fp8_stages=%d vrallow_mib=%ld\n",
+        "fp8_bn=%d fp8_stages=%d vrallow_mib=%ld q8planar=%d preq_a=%s fp8bm=%d fp8k64=%d "
+        "fp8f16acc=%d wytf32=%d mqasklo=%d q8pimma=%d\n",
         (int)t.fast, (int)t.hugepage, (int)t.l2, (int)t.ldcs,
         (int)t.maxl1, t.pin_mode == Sm89Toggles::PIN_SYNC ? "sync"
                       : t.pin_mode == Sm89Toggles::PIN_OFF ? "off" : "bg",
@@ -159,5 +193,8 @@ inline void nc_sm89_toggles_print()
         (int)t.kcopy, (int)t.cpu_zerocopy, (int)t.l2_scratch,
         t.pcie_min_exp_toks, t.cold_bufs, (int)t.cold_first, t.spare_promo,
         t.splitk, t.bf16_splitk, t.grp_cap_tc, t.grp_cap_base, t.fp8gemm_raw, t.fp8_bn,
-        t.fp8_stages, t.vram_allowance_mib);
+        t.fp8_stages, t.vram_allowance_mib, (int)t.q8_planar,
+        t.prequant_a_mode == Sm89Toggles::PREQUANT_A_BOTH ? "both"
+            : t.prequant_a_mode == Sm89Toggles::PREQUANT_A_W1 ? "w1" : "off",
+        t.fp8_bm, (int)t.fp8_k64, (int)t.fp8_f16acc, (int)t.wy_tf32, (int)t.mqa_skip_lo, (int)t.q8p_imma);
 }
