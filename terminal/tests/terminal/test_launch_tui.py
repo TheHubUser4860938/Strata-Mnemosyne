@@ -688,10 +688,10 @@ class AdvancedStep(Base):
 
         async def case(app, pilot, ctx):
             await press(pilot, *self.reach(app))
-            self.assertIn("Step 8 of 10: Advanced", text_of(app))
+            self.assertIn("Step 7 of 9: Advanced", text_of(app))
             self.assertIn("Enter next", text_of(app))
             await press(pilot, "enter")
-            self.assertIn("Step 9 of 10: Access", text_of(app))
+            self.assertIn("Step 8 of 9: Access", text_of(app))
             self.assertEqual(ctx.settings.extra, {})                  # nothing was opened for editing
         self.run_app(case, ctx=ctx)
 
@@ -984,7 +984,7 @@ class CardsStep(Base):
             await press(pilot, "enter", "enter")
             t = text_of(app)
             self.assertIn("Which graphics cards should it use?", t)
-            self.assertIn("Step 2 of 11", t)
+            self.assertIn("Step 2 of 10", t)
             flat = " ".join(t.split())
             self.assertIn("[ Main ]", flat)                          # equal cards: the highest number is Main (the engine order stays [0, 1])
             self.assertIn("[ Helper ]", flat)
@@ -1035,7 +1035,7 @@ class CardsStep(Base):
     def test_an_integrated_chip_beside_one_card_gives_no_cards_step(self):
         async def case(app, pilot, ctx):
             await press(pilot, "enter")
-            self.assertIn("Step 1 of 10", text_of(app))
+            self.assertIn("Step 1 of 9", text_of(app))
         hw = dict(HW_2X16)
         hw["gpus"] = [dict(HW_2X16["gpus"][0]), {"index": 1, "name": "AMD Radeon Graphics", "vram_gb": 16.0, "usable": True, "integrated": True}]
         self.run_app(case, ctx=make_ctx(hw))
@@ -1043,7 +1043,7 @@ class CardsStep(Base):
     def test_one_card_has_ten_steps(self):
         async def case(app, pilot, ctx):
             await press(pilot, "enter")
-            self.assertIn("Step 1 of 10", text_of(app))
+            self.assertIn("Step 1 of 9", text_of(app))
         self.run_app(case)
 
 
@@ -1058,7 +1058,7 @@ class NarrowTerminal(Base):
                 await press(pilot, "enter")
                 t = text_of(app)
                 self.assertIn("Which model?", t)
-                self.assertIn("Step 1 of 10", t)
+                self.assertIn("Step 1 of 9", t)
                 self.assertIn("Enter next", t)
                 await press(pilot, "enter", "enter")
                 self.assertIn("How much text", text_of(app))

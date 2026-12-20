@@ -71,13 +71,14 @@ int main()
     std::printf("[2D] avx512 dispatch ok=%d\n", (int)have512);
 
     // env toggle must force off
-    setenv("STRATA_CPU_AVX512", "0", 1);
+    setenv("STRATA_NC_CPU_AVX512", "0", 1);
     if (nc_cpu_mxfp4q8_avx512_ok()) {
-        std::printf("[2D] FAIL: STRATA_CPU_AVX512=0 not honored\n");
+        std::printf("[2D] FAIL: STRATA_NC_CPU_AVX512=0 not honored\n");
         ++fails;
     } else {
         std::printf("[2D] STRATA_CPU_AVX512=0 honored\n");
     }
+    unsetenv("STRATA_NC_CPU_AVX512");
     unsetenv("STRATA_CPU_AVX512");
 
     setenv("STRATA_CPU_AVX512", "0", 1);

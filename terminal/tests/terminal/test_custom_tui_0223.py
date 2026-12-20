@@ -357,6 +357,8 @@ class CustomModelScreenTests(Base):
 
                 async def case(app, pilot, ctx, spec=spec):
                     await press(pilot, "enter")
+                    app.screen.menu().select((spec["key"], spec["base"], lay.tag))   # scroll to the custom row (past the first window for the later families)
+                    await pilot.pause(0.2)
                     t = flat(app)
                     self.assertIn("Which model?", t)
                     self.assertIn(LABEL, t)

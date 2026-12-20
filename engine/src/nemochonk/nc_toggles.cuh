@@ -1,6 +1,6 @@
 #pragma once
-// Phase 8 (#2): frozen SM89 toggle table. Every STRATA_SM89_* env is parsed
-// exactly once here (previously 19 ad-hoc getenv sites with inconsistent
+// Phase 8 (#2): frozen SM89 toggle table. Every STRATA_NC_SM89_* env is parsed
+// exactly once here (the legacy STRATA_SM89_* spelling is still accepted as an alias) (previously 19 ad-hoc getenv sites with inconsistent
 // polarity). Helpers read the struct; nc_sm89_toggles_print() dumps the
 // resolved values at load so A/B runs are unambiguous.
 //
@@ -63,6 +63,13 @@ inline const Sm89Toggles& nc_sm89_toggles()
         Sm89Toggles v;
         auto env_nonempty = [](const char* n) -> const char* {
             const char* e = std::getenv(n);
+            // Legacy alias: the canonical STRATA_NC_SM89_* prefix supersedes the fork's original STRATA_SM89_*;
+            // the old spelling still works when the canonical one is unset or empty.
+            if ((!e || e[0] == '\0') && std::strncmp(n, "STRATA_NC_SM89_", 15) == 0) {
+                static thread_local char legacy[64];
+                std::snprintf(legacy, sizeof(legacy), "STRATA_SM89_%s", n + 15);
+                e = std::getenv(legacy);
+            }
             return (e && e[0] != '\0') ? e : nullptr;
         };
         auto warn = [](const char* n, const char* e, const char* what) {
@@ -87,89 +94,89 @@ inline const Sm89Toggles& nc_sm89_toggles()
             }
             return val;
         };
-        v.fast = parse_bool("STRATA_SM89_FAST", true);
-        v.hugepage = parse_bool("STRATA_SM89_HUGEPAGE", true) && v.fast;
-        v.l2 = parse_bool("STRATA_SM89_L2", true) && v.fast;
-        v.ldcs = parse_bool("STRATA_SM89_LDCS", v.fast);
-        v.maxl1 = parse_bool("STRATA_SM89_MAXL1", true);
-        v.deterministic = parse_bool("STRATA_SM89_DETERMINISTIC", false);
-        v.dense_q8 = parse_bool("STRATA_SM89_DENSE_Q8", true) && v.fast;
-        v.dense_head = parse_bool("STRATA_SM89_DENSE_Q8_HEAD", true);
-        v.idx_fp8 = parse_bool("STRATA_SM89_IDX_FP8", false);
-        v.q8_planar = parse_bool("STRATA_SM89_Q8_PLANAR", v.fast);
-        v.fp8_f16acc = parse_bool("STRATA_SM89_FP8_F16ACC", false);
-        v.wy_tf32 = parse_bool("STRATA_SM89_WY_TF32", false);
-        v.mqa_skip_lo = parse_bool("STRATA_SM89_MQA_SKIP_LO", false);
-        v.q8p_imma = parse_bool("STRATA_SM89_Q8P_IMMA", false);
+        v.fast = parse_bool("STRATA_NC_SM89_FAST", true);
+        v.hugepage = parse_bool("STRATA_NC_SM89_HUGEPAGE", true) && v.fast;
+        v.l2 = parse_bool("STRATA_NC_SM89_L2", true) && v.fast;
+        v.ldcs = parse_bool("STRATA_NC_SM89_LDCS", v.fast);
+        v.maxl1 = parse_bool("STRATA_NC_SM89_MAXL1", true);
+        v.deterministic = parse_bool("STRATA_NC_SM89_DETERMINISTIC", false);
+        v.dense_q8 = parse_bool("STRATA_NC_SM89_DENSE_Q8", true) && v.fast;
+        v.dense_head = parse_bool("STRATA_NC_SM89_DENSE_Q8_HEAD", true);
+        v.idx_fp8 = parse_bool("STRATA_NC_SM89_IDX_FP8", false);
+        v.q8_planar = parse_bool("STRATA_NC_SM89_Q8_PLANAR", v.fast);
+        v.fp8_f16acc = parse_bool("STRATA_NC_SM89_FP8_F16ACC", false);
+        v.wy_tf32 = parse_bool("STRATA_NC_SM89_WY_TF32", false);
+        v.mqa_skip_lo = parse_bool("STRATA_NC_SM89_MQA_SKIP_LO", false);
+        v.q8p_imma = parse_bool("STRATA_NC_SM89_Q8P_IMMA", false);
         // PREQUANT_A: 0/off=false, 1/true/both=both, w1=W1 only. Legacy bool
         // helper `prequant_a` is kept true for w1/both so old call sites that
         // meant "any prequant" stay correct; new sites use prequant_a_mode.
         v.prequant_a_mode = Sm89Toggles::PREQUANT_A_OFF;
-        if (const char* pe = env_nonempty("STRATA_SM89_PREQUANT_A")) {
+        if (const char* pe = env_nonempty("STRATA_NC_SM89_PREQUANT_A")) {
             if (std::strcmp(pe, "1") == 0 || std::strcmp(pe, "true") == 0 ||
                 std::strcmp(pe, "both") == 0) v.prequant_a_mode = Sm89Toggles::PREQUANT_A_BOTH;
             else if (std::strcmp(pe, "w1") == 0) v.prequant_a_mode = Sm89Toggles::PREQUANT_A_W1;
             else if (std::strcmp(pe, "0") == 0 || std::strcmp(pe, "false") == 0 ||
                      std::strcmp(pe, "off") == 0) v.prequant_a_mode = Sm89Toggles::PREQUANT_A_OFF;
-            else warn("STRATA_SM89_PREQUANT_A", pe, "expected 0/w1/1/both, using off");
+            else warn("STRATA_NC_SM89_PREQUANT_A", pe, "expected 0/w1/1/both, using off");
         }
         v.prequant_a = v.prequant_a_mode != Sm89Toggles::PREQUANT_A_OFF;
         v.gdp_q8_scope = Sm89Toggles::GDP_Q8_FULL;  // unset -> FULL (measured default-on, Part B2)
-        if (const char* ge = env_nonempty("STRATA_SM89_GDP_Q8")) {
+        if (const char* ge = env_nonempty("STRATA_NC_SM89_GDP_Q8")) {
             if (std::strcmp(ge, "1") == 0 || std::strcmp(ge, "true") == 0 ||
                 std::strcmp(ge, "full") == 0) v.gdp_q8_scope = Sm89Toggles::GDP_Q8_FULL;
             else if (std::strcmp(ge, "wo") == 0) v.gdp_q8_scope = Sm89Toggles::GDP_Q8_WO;
             else if (std::strcmp(ge, "0") == 0 || std::strcmp(ge, "false") == 0 ||
                      std::strcmp(ge, "off") == 0) v.gdp_q8_scope = Sm89Toggles::GDP_Q8_OFF;
-            else warn("STRATA_SM89_GDP_Q8", ge, "expected 0/wo/1/full, using full");
+            else warn("STRATA_NC_SM89_GDP_Q8", ge, "expected 0/wo/1/full, using full");
         }
-        v.thread_pin = parse_bool("STRATA_SM89_THREAD_PIN", false);
-        v.kcopy = parse_bool("STRATA_SM89_KCOPY", false);
-        v.cpu_zerocopy = parse_bool("STRATA_SM89_CPU_ZEROCOPY", false);
-        v.l2_scratch = parse_bool("STRATA_SM89_L2_SCRATCH", false);
-        { const long n = parse_long("STRATA_SM89_PCIE_MIN_EXP_TOKS", 8);
+        v.thread_pin = parse_bool("STRATA_NC_SM89_THREAD_PIN", false);
+        v.kcopy = parse_bool("STRATA_NC_SM89_KCOPY", false);
+        v.cpu_zerocopy = parse_bool("STRATA_NC_SM89_CPU_ZEROCOPY", false);
+        v.l2_scratch = parse_bool("STRATA_NC_SM89_L2_SCRATCH", false);
+        { const long n = parse_long("STRATA_NC_SM89_PCIE_MIN_EXP_TOKS", 8);
           v.pcie_min_exp_toks = n > 0 ? (int)n : 0; }
-        { const long n = parse_long("STRATA_SM89_COLD_BUFS", 2);
+        { const long n = parse_long("STRATA_NC_SM89_COLD_BUFS", 2);
           v.cold_bufs = (n == 3 || n == 4) ? (int)n : 2; }
-        v.cold_first = parse_bool("STRATA_SM89_COLD_FIRST", false);
-        { const long n = parse_long("STRATA_SM89_SPARE_PROMO", 0);
+        v.cold_first = parse_bool("STRATA_NC_SM89_COLD_FIRST", false);
+        { const long n = parse_long("STRATA_NC_SM89_SPARE_PROMO", 0);
           v.spare_promo = (n == 1 || n == 2) ? (int)n : 0; }
-        if (const char* pe = env_nonempty("STRATA_SM89_PIN")) {
+        if (const char* pe = env_nonempty("STRATA_NC_SM89_PIN")) {
             if (std::strcmp(pe, "sync") == 0) v.pin_mode = Sm89Toggles::PIN_SYNC;
             else if (std::strcmp(pe, "0") == 0 || std::strcmp(pe, "off") == 0) v.pin_mode = Sm89Toggles::PIN_OFF;
             else if (std::strcmp(pe, "bg") == 0 || std::strcmp(pe, "1") == 0 ||
                      std::strcmp(pe, "true") == 0) v.pin_mode = Sm89Toggles::PIN_BG;
-            else warn("STRATA_SM89_PIN", pe, "expected bg/sync/off, using bg");
+            else warn("STRATA_NC_SM89_PIN", pe, "expected bg/sync/off, using bg");
         }
-        { const long n = parse_long("STRATA_SM89_SPLITK", 1);
+        { const long n = parse_long("STRATA_NC_SM89_SPLITK", 1);
           v.splitk = (n == 2 || n == 4) ? (int)n : 1; }
-        { const long n = parse_long("STRATA_SM89_BF16_SPLITK", 1);
+        { const long n = parse_long("STRATA_NC_SM89_BF16_SPLITK", 1);
           v.bf16_splitk = (n == 2 || n == 4) ? (int)n : 1; }
-        { const long n = parse_long("STRATA_SM89_GRP_CAP_TC", 64);
+        { const long n = parse_long("STRATA_NC_SM89_GRP_CAP_TC", 64);
           // Phase 0.3: TC grouped kernels use s_toks/s_wts[64]; clamp here so
           // no caller can overflow them. (Validated value is the clamped one.)
           v.grp_cap_tc = n > 0 ? (int)(n < 64 ? n : 64) : 64; }
-        { const long n = parse_long("STRATA_SM89_GRP_CAP_BASE", 0);
+        { const long n = parse_long("STRATA_NC_SM89_GRP_CAP_BASE", 0);
           v.grp_cap_base = n > 0 ? (int)n : 0; }
         // FP8GEMM: an explicit value (0|1|2|3, w1, w2, w1w2, both) always wins,
         // even under FAST=0; unset/empty/unrecognized falls back to fast?3:0.
         v.fp8gemm_raw = v.fast ? 3 : 0;
-        if (const char* e = env_nonempty("STRATA_SM89_FP8GEMM")) {
+        if (const char* e = env_nonempty("STRATA_NC_SM89_FP8GEMM")) {
             if (std::strcmp(e, "0") == 0) v.fp8gemm_raw = 0;
             else if (std::strcmp(e, "1") == 0 || std::strcmp(e, "w1") == 0) v.fp8gemm_raw = 1;
             else if (std::strcmp(e, "2") == 0 || std::strcmp(e, "w2") == 0) v.fp8gemm_raw = 2;
             else if (std::strcmp(e, "3") == 0 || std::strcmp(e, "w1w2") == 0 ||
                      std::strcmp(e, "both") == 0) v.fp8gemm_raw = 3;
-            else warn("STRATA_SM89_FP8GEMM", e, "expected 0/1/2/3/w1/w2/w1w2/both, using default");
+            else warn("STRATA_NC_SM89_FP8GEMM", e, "expected 0/1/2/3/w1/w2/w1w2/both, using default");
         }
-        { const long n = parse_long("STRATA_SM89_FP8_BN", 128);
+        { const long n = parse_long("STRATA_NC_SM89_FP8_BN", 128);
           v.fp8_bn = (n == 64) ? 64 : 128; }
-        { const long n = parse_long("STRATA_SM89_FP8_STAGES", 3);
+        { const long n = parse_long("STRATA_NC_SM89_FP8_STAGES", 3);
           v.fp8_stages = (n == 2 || n == 4) ? (int)n : 3; }
-        { const long n = parse_long("STRATA_SM89_FP8_BM", 32);
+        { const long n = parse_long("STRATA_NC_SM89_FP8_BM", 32);
           v.fp8_bm = (n == 64) ? 64 : 32; }
-        v.fp8_k64 = parse_bool("STRATA_SM89_FP8_K64", false);
-        { const long n = parse_long("STRATA_SM89_VRAM_ALLOWANCE_MIB", 768);
+        v.fp8_k64 = parse_bool("STRATA_NC_SM89_FP8_K64", false);
+        { const long n = parse_long("STRATA_NC_SM89_VRAM_ALLOWANCE_MIB", 768);
           v.vram_allowance_mib = (n >= 0) ? n : 768; }
         return v;
     }();

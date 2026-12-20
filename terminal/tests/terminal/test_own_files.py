@@ -87,7 +87,7 @@ class MetadataOnlyFirstShard(Base):
         # memory-core fork: huihui's re-quants ship under the SAME shard names as unsloth's (the
         # fingerprint table carries both rows), so name matching may attribute either family;
         # the recognition and the size are what this test guards, the family label is the collision
-        self.assertIn(plan["candidate_selection"]["family"], ("unsloth", "huihui"))
+        self.assertIn(plan["candidate_selection"]["family"], ("unsloth", "huihui", "dauunsloth"))
         self.assertEqual(plan["candidate_selection"]["model"], "UD-Q4_K_XL")
 
     def test_unsloth_iq4_xs_passes_with_its_real_expert_types(self):

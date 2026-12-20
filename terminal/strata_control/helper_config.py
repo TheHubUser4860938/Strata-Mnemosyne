@@ -6,7 +6,7 @@ old config and a fresh setup config stop disagreeing. No heavy imports here.
 from __future__ import annotations
 
 import copy
-import platform
+from strata_control import sysinfo
 
 DECISION_MODEL_ID = "Arc53/arc-decide-0.4b-v0.3"
 DECISION_REVISION = "c804955b550f67aee3384da243342ec2f9972683"
@@ -114,8 +114,8 @@ def decision_auto(weights_ok: bool, ram_bytes: int | None = None,
     and enough RAM; off on Apple Silicon CPU or low RAM."""
     if not weights_ok:
         return False
-    mach = (machine or platform.machine()).lower()
-    syst = (system or platform.system()).lower()
+    mach = (machine or sysinfo.machine()).lower()
+    syst = (system or sysinfo.system()).lower()
     if syst == "darwin" and mach in ("arm64", "aarch64"):
         return False
     if ram_bytes is not None and ram_bytes < 2 * 1024 ** 3:

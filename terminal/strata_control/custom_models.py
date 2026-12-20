@@ -26,7 +26,7 @@ FAMILY_TAGS = {"qwen": "", "swift": "swift-", "coder": "coder-", "unsloth": "uns
 #: the family a person sees (the app's and the Terminal's display groups)
 DISPLAY_FAMILY = {"qwen": "Qwen3.8-Flash-Next", "swift": "Qwen3.8-Flash-Next", "coder": "Qwen3.8-Flash-Next", "unsloth": "Qwen3.8-Flash-Next",
                   "gyro": "Qwen3.8-Flash-Next", "qwen36": "Qwen3.6-35B-A3B", "ornith": "Ornith-1.5-35B-A3B", "hy4-flash": "HY-4 Flash",
-                   "inkling-2-mini": "Inkling-2-Mini", "ling-3.2-air": "Ling-3.2-Air", "qwen4-35b-a3b": "Qwen4-35B-A3B", "nemochonk": "Mistral 5 NemoChonk",
+                   "inkling-2-mini": "Inkling-2-Mini", "ling-3.2-air": "Ling-3.2-Air", "qwen4-35b-a3b": "Qwen4-35B-A3B", "nemochonk": "NemoChonk-Nano-95B-A7B",
                    "swift-qwen4-35b-a3b": "Swift-Qwen4-35B-A3B"}
 #: what a custom build may be written for: the model families the native engines run (HY-4 Flash only as .strata: its engine has no GGUF loader)
 SUPPORTED_FAMILIES = frozenset(FAMILY_TAGS)

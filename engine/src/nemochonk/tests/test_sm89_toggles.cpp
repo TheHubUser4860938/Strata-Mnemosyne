@@ -2,7 +2,7 @@
 // for the SM89 toggle parser (nc_toggles.cuh).
 //
 // The toggle singleton parses the environment exactly once, so each case runs
-// in its own process: the binary first unsets every STRATA_SM89_* key, applies
+// in its own process: the binary first unsets every STRATA_NC_SM89_* key, applies
 // the case's env, then reads nc_sm89_toggles() and asserts the resolved struct.
 // Run: test_sm89_toggles <case>   (exit != 0 on failure)
 #include "../nc_toggles.cuh"
@@ -14,16 +14,16 @@
 namespace {
 
 const char* kKeys[] = {
-    "STRATA_SM89_FAST", "STRATA_SM89_HUGEPAGE", "STRATA_SM89_L2",
-    "STRATA_SM89_LDCS", "STRATA_SM89_MAXL1", "STRATA_SM89_DETERMINISTIC",
-    "STRATA_SM89_DENSE_Q8", "STRATA_SM89_DENSE_Q8_HEAD", "STRATA_SM89_IDX_FP8",
-    "STRATA_SM89_THREAD_PIN", "STRATA_SM89_PIN", "STRATA_SM89_SPLITK",
-    "STRATA_SM89_GRP_CAP_TC", "STRATA_SM89_GRP_CAP_BASE", "STRATA_SM89_FP8GEMM",
-    "STRATA_SM89_FP8_BN", "STRATA_SM89_FP8_STAGES", "STRATA_SM89_VRAM_ALLOWANCE_MIB",
-    "STRATA_SM89_GDP_Q8", "STRATA_SM89_PREQUANT_A",
-    "STRATA_SM89_KCOPY", "STRATA_SM89_CPU_ZEROCOPY", "STRATA_SM89_BF16_SPLITK",
-    "STRATA_SM89_L2_SCRATCH", "STRATA_SM89_PCIE_MIN_EXP_TOKS",
-    "STRATA_SM89_COLD_BUFS", "STRATA_SM89_COLD_FIRST", "STRATA_SM89_SPARE_PROMO",
+    "STRATA_NC_SM89_FAST", "STRATA_NC_SM89_HUGEPAGE", "STRATA_NC_SM89_L2",
+    "STRATA_NC_SM89_LDCS", "STRATA_NC_SM89_MAXL1", "STRATA_NC_SM89_DETERMINISTIC",
+    "STRATA_NC_SM89_DENSE_Q8", "STRATA_NC_SM89_DENSE_Q8_HEAD", "STRATA_NC_SM89_IDX_FP8",
+    "STRATA_NC_SM89_THREAD_PIN", "STRATA_NC_SM89_PIN", "STRATA_NC_SM89_SPLITK",
+    "STRATA_NC_SM89_GRP_CAP_TC", "STRATA_NC_SM89_GRP_CAP_BASE", "STRATA_NC_SM89_FP8GEMM",
+    "STRATA_NC_SM89_FP8_BN", "STRATA_NC_SM89_FP8_STAGES", "STRATA_NC_SM89_VRAM_ALLOWANCE_MIB",
+    "STRATA_NC_SM89_GDP_Q8", "STRATA_NC_SM89_PREQUANT_A",
+    "STRATA_NC_SM89_KCOPY", "STRATA_NC_SM89_CPU_ZEROCOPY", "STRATA_NC_SM89_BF16_SPLITK",
+    "STRATA_NC_SM89_L2_SCRATCH", "STRATA_NC_SM89_PCIE_MIN_EXP_TOKS",
+    "STRATA_NC_SM89_COLD_BUFS", "STRATA_NC_SM89_COLD_FIRST", "STRATA_NC_SM89_SPARE_PROMO",
 };
 
 int g_fails = 0;
@@ -48,71 +48,79 @@ void setenv_kv(const char* kv) {
 
 int main(int argc, char** argv) {
     const char* kase = (argc > 1) ? argv[1] : "defaults";
-    for (const char* k : kKeys) ::unsetenv(k);
+    for (const char* k : kKeys) {
+        ::unsetenv(k);
+        char legacy[64];
+        std::snprintf(legacy, sizeof(legacy), "STRATA_SM89_%s", k + 15);
+        ::unsetenv(legacy);
+    }
 
     auto S = [](const char* kv) { setenv_kv(kv); };
 
     if (std::strcmp(kase, "fast0") == 0) {
-        S("STRATA_SM89_FAST=0");
+        S("STRATA_NC_SM89_FAST=0");
     } else if (std::strcmp(kase, "fast_false") == 0) {
-        S("STRATA_SM89_FAST=false");
+        S("STRATA_NC_SM89_FAST=false");
     } else if (std::strcmp(kase, "fast_prefix") == 0) {
-        S("STRATA_SM89_FAST=0x");  // unrecognized -> warn + default (fast=1)
+        S("STRATA_NC_SM89_FAST=0x");  // unrecognized -> warn + default (fast=1)
     } else if (std::strcmp(kase, "vram_empty") == 0) {
-        S("STRATA_SM89_VRAM_ALLOWANCE_MIB=");
+        S("STRATA_NC_SM89_VRAM_ALLOWANCE_MIB=");
     } else if (std::strcmp(kase, "vram_garbage") == 0) {
-        S("STRATA_SM89_VRAM_ALLOWANCE_MIB=abc");
+        S("STRATA_NC_SM89_VRAM_ALLOWANCE_MIB=abc");
     } else if (std::strcmp(kase, "vram_partial") == 0) {
-        S("STRATA_SM89_VRAM_ALLOWANCE_MIB=1024x");
+        S("STRATA_NC_SM89_VRAM_ALLOWANCE_MIB=1024x");
     } else if (std::strcmp(kase, "vram_valid") == 0) {
-        S("STRATA_SM89_VRAM_ALLOWANCE_MIB=1024");
+        S("STRATA_NC_SM89_VRAM_ALLOWANCE_MIB=1024");
     } else if (std::strcmp(kase, "vram_zero") == 0) {
-        S("STRATA_SM89_VRAM_ALLOWANCE_MIB=0");
+        S("STRATA_NC_SM89_VRAM_ALLOWANCE_MIB=0");
     } else if (std::strcmp(kase, "fp8gemm_1") == 0) {
-        S("STRATA_SM89_FP8GEMM=1");
+        S("STRATA_NC_SM89_FP8GEMM=1");
     } else if (std::strcmp(kase, "fp8gemm_2") == 0) {
-        S("STRATA_SM89_FP8GEMM=2");
+        S("STRATA_NC_SM89_FP8GEMM=2");
     } else if (std::strcmp(kase, "fp8gemm_3") == 0) {
-        S("STRATA_SM89_FP8GEMM=3");
+        S("STRATA_NC_SM89_FP8GEMM=3");
     } else if (std::strcmp(kase, "fp8gemm_w1w2") == 0) {
-        S("STRATA_SM89_FP8GEMM=w1w2");
+        S("STRATA_NC_SM89_FP8GEMM=w1w2");
     } else if (std::strcmp(kase, "fp8gemm_fast0_explicit") == 0) {
-        S("STRATA_SM89_FAST=0");
-        S("STRATA_SM89_FP8GEMM=1");  // explicit value wins over FAST=0
+        S("STRATA_NC_SM89_FAST=0");
+        S("STRATA_NC_SM89_FP8GEMM=1");  // explicit value wins over FAST=0
     } else if (std::strcmp(kase, "fp8gemm_garbage") == 0) {
-        S("STRATA_SM89_FP8GEMM=bogus");  // unrecognized -> like unset (fast?3:0)
+        S("STRATA_NC_SM89_FP8GEMM=bogus");  // unrecognized -> like unset (fast?3:0)
     } else if (std::strcmp(kase, "prefix_det") == 0) {
-        S("STRATA_SM89_DETERMINISTIC=10");  // must NOT read as true
-        S("STRATA_SM89_IDX_FP8=10");
+        S("STRATA_NC_SM89_DETERMINISTIC=10");  // must NOT read as true
+        S("STRATA_NC_SM89_IDX_FP8=10");
     } else if (std::strcmp(kase, "splitk_garbage") == 0) {
-        S("STRATA_SM89_SPLITK=2x");  // trailing garbage -> warn + default 1
+        S("STRATA_NC_SM89_SPLITK=2x");  // trailing garbage -> warn + default 1
     } else if (std::strcmp(kase, "splitk_2") == 0) {
-        S("STRATA_SM89_SPLITK=2");
+        S("STRATA_NC_SM89_SPLITK=2");
     } else if (std::strcmp(kase, "pin_prefix") == 0) {
-        S("STRATA_SM89_PIN=00");  // unrecognized -> warn + default bg
+        S("STRATA_NC_SM89_PIN=00");  // unrecognized -> warn + default bg
     } else if (std::strcmp(kase, "pin_sync") == 0) {
-        S("STRATA_SM89_PIN=sync");
+        S("STRATA_NC_SM89_PIN=sync");
     } else if (std::strcmp(kase, "gdpq8_full") == 0) {
-        S("STRATA_SM89_GDP_Q8=1");
+        S("STRATA_NC_SM89_GDP_Q8=1");
     } else if (std::strcmp(kase, "gdpq8_wo") == 0) {
-        S("STRATA_SM89_GDP_Q8=wo");
+        S("STRATA_NC_SM89_GDP_Q8=wo");
     } else if (std::strcmp(kase, "gdpq8_garbage") == 0) {
-        S("STRATA_SM89_GDP_Q8=bogus");  // unrecognized -> warn + OFF (defaults)
+        S("STRATA_NC_SM89_GDP_Q8=bogus");  // unrecognized -> warn + OFF (defaults)
     } else if (std::strcmp(kase, "kcopy_on") == 0) {
-        S("STRATA_SM89_KCOPY=1");
-        S("STRATA_SM89_CPU_ZEROCOPY=1");
+        S("STRATA_NC_SM89_KCOPY=1");
+        S("STRATA_NC_SM89_CPU_ZEROCOPY=1");
     } else if (std::strcmp(kase, "bf16splitk_2") == 0) {
-        S("STRATA_SM89_BF16_SPLITK=2");
+        S("STRATA_NC_SM89_BF16_SPLITK=2");
     } else if (std::strcmp(kase, "bf16splitk_garbage") == 0) {
-        S("STRATA_SM89_BF16_SPLITK=3x");  // unrecognized -> warn + default 1
+        S("STRATA_NC_SM89_BF16_SPLITK=3x");  // unrecognized -> warn + default 1
     } else if (std::strcmp(kase, "l2scratch_on") == 0) {
-        S("STRATA_SM89_L2_SCRATCH=1");
+        S("STRATA_NC_SM89_L2_SCRATCH=1");
     } else if (std::strcmp(kase, "spare2_on") == 0) {
-        S("STRATA_SM89_SPARE_PROMO=2");
+        S("STRATA_NC_SM89_SPARE_PROMO=2");
     } else if (std::strcmp(kase, "cmeasure_on") == 0) {
-        S("STRATA_SM89_PCIE_MIN_EXP_TOKS=32");
-        S("STRATA_SM89_COLD_BUFS=3");
-        S("STRATA_SM89_COLD_FIRST=1");
+        S("STRATA_NC_SM89_PCIE_MIN_EXP_TOKS=32");
+        S("STRATA_NC_SM89_COLD_BUFS=3");
+        S("STRATA_NC_SM89_COLD_FIRST=1");
+    } else if (std::strcmp(kase, "legacy_alias") == 0) {
+        S("STRATA_SM89_KCOPY=1");            // legacy spelling (no STRATA_NC_ prefix)
+        S("STRATA_NC_SM89_L2_SCRATCH=1");    // canonical spelling
     } else if (std::strcmp(kase, "defaults") != 0) {
         std::printf("unknown case %s\n", kase);
         return 2;
@@ -164,6 +172,7 @@ int main(int argc, char** argv) {
     if (std::strcmp(kase, "gdpq8_wo") == 0) chk("gdp_q8_scope", t.gdp_q8_scope, Sm89Toggles::GDP_Q8_WO);
     if (std::strcmp(kase, "gdpq8_garbage") == 0) chk("gdp_q8_scope", t.gdp_q8_scope, Sm89Toggles::GDP_Q8_FULL);
     if (std::strcmp(kase, "defaults") == 0) chk("gdp_q8_scope", t.gdp_q8_scope, Sm89Toggles::GDP_Q8_FULL);
+    if (std::strcmp(kase, "legacy_alias") == 0) { chk("kcopy", t.kcopy, 1); chk("l2_scratch", t.l2_scratch, 1); }
     if (std::strcmp(kase, "kcopy_on") == 0) {
         chk("kcopy", t.kcopy, 1);
         chk("cpu_zerocopy", t.cpu_zerocopy, 1);

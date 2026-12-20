@@ -1,5 +1,5 @@
 # engine/src/nemochonk/CMakeLists.txt - Native Strata engine for Mistral 5 NemoChonk (Nano-95B & Flash-422B).
-# Zero llama.cpp / zero GGML dependencies. Reuses Strata native sk_codecs.cpp + safetensors_lite.hpp + dp4a.hpp.
+# No third-party tensor-library dependency. Reuses Strata native sk_codecs.cpp + safetensors_lite.hpp + dp4a.hpp.
 # Supports CUDA 11.8 / 12.x / 13.x across Turing (sm_75), Ampere (sm_80/86), Ada (sm_89), Hopper (sm_90), Blackwell (sm_100/120), plus Pascal (sm_61) on CUDA 11.8/12.x.
 cmake_minimum_required(VERSION 3.24)
 
@@ -230,7 +230,7 @@ if(_nc_standalone OR STRATA_BUILD_TESTS)
 endif()
 
 # Phase 2 standalone sm_89 sandbox tests (not linked into the engine; the
-# winning kernels are integrated in Phase 3 behind STRATA_SM89_FAST).
+# winning kernels are integrated in Phase 3 behind STRATA_NC_SM89_FAST).
 if(_nc_standalone AND NOT NEMOCHONK_HIP)
   add_executable(test_sm89_kernels tests/test_sm89_kernels.cu)
   target_link_libraries(test_sm89_kernels PRIVATE CUDA::cudart)
@@ -249,13 +249,95 @@ if(_nc_standalone AND NOT NEMOCHONK_HIP)
   add_test(NAME test_sm89_kernels COMMAND test_sm89_kernels correct)
   add_test(NAME test_cpu_avx512 COMMAND test_cpu_avx512)
   # Part A1: toggle-parser regression cases (one process per case; the binary
-  # unsets all STRATA_SM89_* keys itself before applying the case env).
+  # unsets all STRATA_NC_SM89_* keys itself before applying the case env).
   add_executable(test_sm89_toggles tests/test_sm89_toggles.cpp)
   foreach(_tc defaults fast0 fast_false fast_prefix vram_empty vram_garbage
                vram_partial vram_valid vram_zero fp8gemm_1 fp8gemm_2 fp8gemm_3
                fp8gemm_w1w2 fp8gemm_fast0_explicit fp8gemm_garbage prefix_det
                splitk_garbage splitk_2 pin_prefix pin_sync
-               gdpq8_full gdpq8_wo gdpq8_garbage kcopy_on bf16splitk_2 bf16splitk_garbage l2scratch_on cmeasure_on spare2_on)
+               gdpq8_full gdpq8_wo gdpq8_garbage kcopy_on bf16splitk_2 bf16splitk_garbage l2scratch_on cmeasure_on spare2_on legacy_alias)
     add_test(NAME test_sm89_toggles_${_tc} COMMAND test_sm89_toggles ${_tc})
   endforeach()
+# ---- ncx: .strata v3.1 pack runtime (nc-cuda lane): PR kernels + codec-aware routed experts ----
+enable_language(C)
+set(_ncx_zd "${_engine_root}/third_party/zstd-dec")
+add_library(ncx_zstd STATIC
+  ${_ncx_zd}/common/debug.c ${_ncx_zd}/common/entropy_common.c ${_ncx_zd}/common/error_private.c
+  ${_ncx_zd}/common/fse_decompress.c ${_ncx_zd}/common/xxhash.c ${_ncx_zd}/common/zstd_common.c
+  ${_ncx_zd}/decompress/huf_decompress.c ${_ncx_zd}/decompress/zstd_ddict.c
+  ${_ncx_zd}/decompress/zstd_decompress.c ${_ncx_zd}/decompress/zstd_decompress_block.c)
+target_include_directories(ncx_zstd PUBLIC ${_ncx_zd} ${_ncx_zd}/common ${_ncx_zd}/decompress)
+target_compile_definitions(ncx_zstd PRIVATE ZSTD_DISABLE_ASM=1)
+add_executable(ncx ncx/ncx_main.cu ncx/ncx_peer.cu ncx/ncx_kernels.cu ncx/ncx_pack.cpp ncx/ncx_vision.cu ncx/ncx_vision_cpu.cpp ncx/ncx_vision_img.cpp)
+target_include_directories(ncx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ncx ${_engine_root}/third_party/stb)
+target_link_libraries(ncx PRIVATE nemochonk_core ncx_zstd)
+target_compile_options(ncx PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr -lineinfo>)
+# `--version` prints the shared engine version (engine/CMakeLists.txt), as build.py and verify_pkg.py check
+target_compile_definitions(ncx PRIVATE NCX_VERSION="${NEMOCHONK_VERSION}")
+# NCX_FLEET_RPATH: the fleet tarball layout (CUDA libs in lib/ next to the binary, DT_RPATH $ORIGIN:$ORIGIN/lib).  Off for release packages:
+# tools/packaging/nemochonk/build.py sets CMAKE_INSTALL_RPATH / CMAKE_BUILD_WITH_INSTALL_RPATH, so the program gets RUNPATH $ORIGIN only.
+option(NCX_FLEET_RPATH "ncx: DT_RPATH $ORIGIN:$ORIGIN/lib for the fleet tarball layout (release packages leave it off)" ON)
+if(UNIX AND NOT APPLE AND NCX_FLEET_RPATH)
+  target_link_options(ncx PRIVATE "LINKER:--disable-new-dtags" "LINKER:-rpath,$ORIGIN:$ORIGIN/lib")
+endif()
+if(_nc_target_cuda_archs)
+  set_target_properties(ncx PROPERTIES CUDA_ARCHITECTURES "${_nc_target_cuda_archs}")
+endif()
+
+# ---- ncx_vision: Pixtral vision encoder of the NemoChonk Vision pack (GPU via cuBLAS, CPU via AVX2 threads) ----
+add_library(ncx_vision STATIC ncx/ncx_vision.cu ncx/ncx_vision_cpu.cpp ncx/ncx_vision_img.cpp ncx/ncx_kernels.cu ncx/ncx_pack.cpp)
+target_include_directories(ncx_vision PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ncx ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${_engine_root}/third_party/stb)
+target_link_libraries(ncx_vision PUBLIC CUDA::cudart CUDA::cublas Threads::Threads ncx_zstd)
+target_compile_options(ncx_vision PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr -lineinfo>
+  $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-O3>)
+add_executable(ncx_vision_test ncx/ncx_vision_test.cpp)
+target_link_libraries(ncx_vision_test PRIVATE ncx_vision)
+if(_nc_standalone OR STRATA_BUILD_TESTS)
+  add_test(NAME ncx_image_cap COMMAND ncx_vision_test --cap-test)
+endif()
+if(UNIX AND NOT APPLE)
+  target_link_options(ncx_vision_test PRIVATE "LINKER:--disable-new-dtags" "LINKER:-rpath,$ORIGIN:$ORIGIN/lib")
+endif()
+if(_nc_target_cuda_archs)
+  set_target_properties(ncx_vision PROPERTIES CUDA_ARCHITECTURES "${_nc_target_cuda_archs}")
+  set_target_properties(ncx_vision_test PROPERTIES CUDA_ARCHITECTURES "${_nc_target_cuda_archs}")
+endif()
+
+# ---- ncx CPU routed experts (nc-cuda lane): compute VRAM-pool misses in place on the CPU from RAM slabs ----
+# Baseline TU (pool, scalar kernels, dispatch) + AVX2 / AVX-512 TUs with per-file flags, chosen at runtime.
+set(_ncx_cpuexp_srcs ncx/ncx_cpu_expert.cpp)
+if(_nc_is_x86)
+  list(APPEND _ncx_cpuexp_srcs ncx/ncx_cpu_expert_avx2.cpp ncx/ncx_cpu_expert_avx2q.cpp ncx/ncx_cpu_expert_avx512.cpp
+       ncx/ncx_cpu_expert_avx512vnni.cpp)
+endif()
+add_library(ncx_cpuexp STATIC ${_ncx_cpuexp_srcs})
+target_include_directories(ncx_cpuexp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ncx)
+target_compile_features(ncx_cpuexp PUBLIC cxx_std_20)
+target_link_libraries(ncx_cpuexp PUBLIC Threads::Threads)
+if(_nc_is_x86)
+  target_compile_definitions(ncx_cpuexp PRIVATE NCX_CPUX_HAVE_X86=1)
+  if(MSVC)
+    set_source_files_properties(ncx/ncx_cpu_expert_avx2.cpp ncx/ncx_cpu_expert_avx2q.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+    set_source_files_properties(ncx/ncx_cpu_expert_avx512.cpp ncx/ncx_cpu_expert_avx512vnni.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+  else()
+    set_source_files_properties(ncx/ncx_cpu_expert_avx512vnni.cpp PROPERTIES
+                                COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mavx2;-mfma;-mf16c;-mbmi2")
+    target_compile_options(ncx_cpuexp PRIVATE -O3)
+    set_source_files_properties(ncx/ncx_cpu_expert_avx2.cpp ncx/ncx_cpu_expert_avx2q.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
+    set_source_files_properties(ncx/ncx_cpu_expert_avx512.cpp PROPERTIES
+                                COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx2;-mfma;-mf16c;-mbmi2")
+  endif()
+elseif(NOT MSVC)
+  target_compile_options(ncx_cpuexp PRIVATE -O3)
+endif()
+target_link_libraries(ncx PRIVATE ncx_cpuexp)
+
+add_executable(ncx_cpu_expert_test ncx/ncx_cpu_expert_test.cpp ncx/ncx_kernels.cu ncx/ncx_pack.cpp)
+target_include_directories(ncx_cpu_expert_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ncx ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(ncx_cpu_expert_test PRIVATE ncx_cpuexp ncx_zstd CUDA::cudart)
+target_compile_options(ncx_cpu_expert_test PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr>
+                       $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-O2>)
+if(_nc_target_cuda_archs)
+  set_target_properties(ncx_cpu_expert_test PROPERTIES CUDA_ARCHITECTURES "${_nc_target_cuda_archs}")
+endif()
 endif()

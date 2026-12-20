@@ -28,6 +28,17 @@
 
 namespace strata::nemochonk {
 
+// Tensor-core (nvcuda::wmma) kernels exist only for NVIDIA sm_80+. HIP reports gfx906 as "sm_90" (major 9), so a plain
+// sm_version >= 80 check would select kernels that are compiled out (empty bodies) on HIP: always false there.
+static inline bool nc_tc_ok(int sm) {
+#if defined(STRATA_USE_HIP)
+    (void)sm; return false;
+#else
+    return sm >= 80;
+#endif
+}
+
+
 #define NC_CUDA_CHECK(call)                                                     \
     do {                                                                        \
         cudaError_t _e = (call);                                                \
@@ -128,9 +139,9 @@ struct HostExpertSlice {
     size_t nbytes = 0;
 };
 
-// --- Phase 3.1a: huge-page + pinned host expert arenas (STRATA_SM89_FAST) ---
-// Master toggle STRATA_SM89_FAST=0 disables every Phase 3 sm_89 fast path
-// (A/B testing). STRATA_SM89_HUGEPAGE=0 disables just this arena treatment.
+// --- Phase 3.1a: huge-page + pinned host expert arenas (STRATA_NC_SM89_FAST) ---
+// Master toggle STRATA_NC_SM89_FAST=0 disables every Phase 3 sm_89 fast path
+// (A/B testing). STRATA_NC_SM89_HUGEPAGE=0 disables just this arena treatment.
 inline bool nc_sm89_fast_enabled() { return nc_sm89_toggles().fast; }
 inline bool nc_sm89_hugepage_enabled()
 {
@@ -141,8 +152,8 @@ inline bool nc_sm89_l2_enabled()
     return nc_sm89_toggles().fast && nc_sm89_toggles().l2;
 }
 // Phase 3.7+: dense/shared FFN BF16->Q8_0 load-time conversion (see upload_linear).
-// Default ON under STRATA_SM89_FAST (measured: KL 2.5e-06 short / 0.0030 @8K
-// paired, tg +3..9%, pp neutral); STRATA_SM89_DENSE_Q8=0 disables.
+// Default ON under STRATA_NC_SM89_FAST (measured: KL 2.5e-06 short / 0.0030 @8K
+// paired, tg +3..9%, pp neutral); STRATA_NC_SM89_DENSE_Q8=0 disables.
 inline bool nc_moe_deterministic_enabled()
 {
     // Opt-in only for now: batched-W2 determinism alone does not make greedy
@@ -164,7 +175,7 @@ struct NcHostArenaDeleter {
         std::free(p);
     }
 };
-// 2 MiB-aligned arena allocation. With STRATA_SM89_FAST: MADV_HUGEPAGE
+// 2 MiB-aligned arena allocation. With STRATA_NC_SM89_FAST: MADV_HUGEPAGE
 // (advisory) + cudaHostRegister, so LRU promotions H2D directly from the
 // arena (no staging-ring memcpy) and CPU-resident expert reads run on
 // transparent huge pages. Any failure falls back to a plain pageable
@@ -179,7 +190,7 @@ inline uint8_t* nc_host_arena_alloc(size_t bytes, int dev_id, bool& pinned_out)
             // (after the fill faults pages in). Advising virgin mmaps here
             // cost ~7 s of load time in Phase 3.1 measurements for no gain.
 #if !defined(STRATA_USE_HIP)
-            // Registration timing via STRATA_SM89_PIN: "sync" = here (blocks
+            // Registration timing via STRATA_NC_SM89_PIN: "sync" = here (blocks
             // load ~55 s for 45 GiB, measured Phase 3.1), "0" = never, unset/
             // "bg" = deferred to the background pinning thread (default;
             // promotions use the pinned fast path per-arena as it lands).
@@ -402,7 +413,7 @@ struct DsaCache {
     void* k_cache = nullptr;
     void* v_cache = nullptr;
     __nv_bfloat16* idx_k_cache = nullptr;
-    uint8_t*       idx_k_fp8 = nullptr;   // Phase 6 (c2): E4M3 idx-K cache (STRATA_SM89_IDX_FP8=1)
+    uint8_t*       idx_k_fp8 = nullptr;   // Phase 6 (c2): E4M3 idx-K cache (STRATA_NC_SM89_IDX_FP8=1)
     float*         idx_k_scale = nullptr; // per-row E4M3 scale
     NcVmmRange k_vmm;
     NcVmmRange v_vmm;
@@ -1473,7 +1484,7 @@ struct NcEngine::Impl {
     // Registers host arenas on a background thread after load: synchronous
     // cudaHostRegister over ~45 GiB costs ~55 s of startup (measured), while
     // direct-H2D promotion (the payoff) works per-arena as soon as that
-    // arena lands. STRATA_SM89_PIN=0 disables; ="sync" pins during load.
+    // arena lands. STRATA_NC_SM89_PIN=0 disables; ="sync" pins during load.
     void start_background_pinning()
     {
 #if defined(__linux__) && !defined(STRATA_USE_HIP)
@@ -1629,14 +1640,14 @@ struct NcEngine::Impl {
             // Phase 3.7+: optional dense-FFN BF16->Q8_0 load-time conversion.
             // Frees ~47% of dense/shared FFN weight VRAM for expert slots
             // (slot sizing re-measures free VRAM after uploads). Gated by
-            // STRATA_SM89_DENSE_Q8=1; KL-gated in Phase 4 measurements.
+            // STRATA_NC_SM89_DENSE_Q8=1; KL-gated in Phase 4 measurements.
             {
                 const bool dense_q8 = nc_dense_q8_enabled();
                 // Scope: dense/shared FFN + lm_head (output.weight) only.
                 // Phase 7: head-only Q8 measured on RTX 4090 — KL vs FAST=0
                 // 5.2e-04@32k / 5.8e-08@128k / <=4.2e-06 adversarial short,
                 // tg +5-7% @32k, dense -0.71 GiB (+6 slots). Default ON with
-                // the FFN scope; STRATA_SM89_DENSE_Q8_HEAD=0 opts out.
+                // the FFN scope; STRATA_NC_SM89_DENSE_Q8_HEAD=0 opts out.
                 const bool q8_head = nc_sm89_toggles().dense_head;
                 // Phase 7 fix (spec axis): HEAD scope is lm_head ONLY
                 // ("output.weight"); previously q8_head short-circuited the
@@ -2149,7 +2160,7 @@ struct NcEngine::Impl {
     }
 
 
-    // ---- Native Zero-GGML GGUF Loaders (Weights Kept Quantized in VRAM!) ----
+    // ---- Native GGUF loaders (weights kept quantized in VRAM) ----
     bool gguf_upload_bf16(const NcGgufDir& src, GpuCtx& g, const std::string& name, size_t elems, __nv_bfloat16*& dst, std::string& err) {
         std::vector<float> tmp;
         if (!src.read_tensor_f32(name, tmp, err)) return false;
@@ -2751,7 +2762,7 @@ struct NcEngine::Impl {
                                     g.d_idx_scores,
                                     g.d_idx_topk + (size_t)t0 * cfg.dsa_topk,
                                     pos_start + t0, tc, cfg.dsa_n_heads, cfg.dsa_head_dim, cfg.dsa_topk,
-                                    g.stream, g.d_idx_topk_scratch, g.sm_version >= 80,
+                                    g.stream, g.d_idx_topk_scratch, nc_tc_ok(g.sm_version),
                                     c.idx_k_fp8, c.idx_k_scale);
             }
             sparse_ptr = g.d_idx_topk;
@@ -2763,7 +2774,7 @@ struct NcEngine::Impl {
         nc_mqa_attention(p_q, c.k_cache, c.v_cache, sparse_ptr, cfg.dsa_topk,
                          g.d_dsa_o, g.d_attn_split_o, g.d_attn_split_ml,
                          pos_start, T, cfg.n_heads, cfg.head_dim, g.stream, wo_q8, c.kv_type,
-                         g.sm_version >= 80);
+                         nc_tc_ok(g.sm_version));
         nc_linear(g.cublas, g.d_dsa_o, d.wo, x_out, T, g.d_fp8_deq, g.stream, wo_q8, g.d_act_q8, g.fp8_deq_elems);
     }
 
@@ -3332,8 +3343,9 @@ struct NcEngine::Impl {
             const int grp_cap_tc = std::min(64, nc_sm89_toggles().grp_cap_tc);  // Phase 0.3: TC s_toks/s_wts[64] bound
             const int grp_cap_base = nc_sm89_toggles().grp_cap_base; // 0 = latent-dim-derived default
             const size_t eff_base_g = grp_cap_base > 0 ? (size_t)grp_cap_base : base_gpu_g;
-            const size_t max_gpu_g  = (T >= 32 && g.sm_version >= 80 && mxfp4_tc_shape) ? (size_t)grp_cap_tc : eff_base_g;
-            const size_t max_peer_g = (T >= 32 && peer.active() && peer.sm_version >= 80 && mxfp4_tc_shape) ? (size_t)grp_cap_tc : eff_base_g;
+            const size_t max_gpu_g  = (T >= 32 && nc_tc_ok(g.sm_version) && mxfp4_tc_shape) ? (size_t)grp_cap_tc : eff_base_g;
+            const size_t max_peer_g = (T >= 32 && peer.active() && nc_tc_ok(peer.sm_version) && mxfp4_tc_shape) ? (size_t)grp_cap_tc : eff_base_g;
+
 
             GpuGroupPacket* hgp = nullptr;
             GpuGroupPacket* php = nullptr;
@@ -3361,7 +3373,7 @@ struct NcEngine::Impl {
             int tok_off = 0, grp_cnt = 0;
             int p_tok_off = 0, p_grp_cnt = 0;
             const bool use_pcie_cold =
-                (T >= g.cold_stage_min_t) && g.cold_stage_slots > 0 && g.sm_version >= 80 &&
+                (T >= g.cold_stage_min_t) && g.cold_stage_slots > 0 && nc_tc_ok(g.sm_version) &&
                 !m.pinned_mxfp4_no_host && !m.slices.empty() &&
                 (m.slices[0].fmt == ExpertFmt::MXFP4 || m.slices[0].fmt == ExpertFmt::KQUANT);
             // Phase 4 (research (d)): launch largest expert groups first to
@@ -3655,8 +3667,7 @@ struct NcEngine::Impl {
                         peer.d_latent_in, p_grps, plan.n_peer_groups,
                         p_toks, p_wts, peer.d_moe_inter, peer.d_latent_accum,
                         L, cfg.expert_hidden_dim, cfg.clamp_scale, peer.stream,
-                        (T >= 32 && peer.sm_version >= 80 && !m.slices.empty() && m.slices[0].fmt == ExpertFmt::MXFP4),
-                        T, plan.n_peer_tasks, plan.max_peer_grp_cnt);
+                        (T >= 32 && nc_tc_ok(peer.sm_version) && !m.slices.empty() && m.slices[0].fmt == ExpertFmt::MXFP4));
                 }
             }
             if (peer_direct_signal) {
@@ -3719,7 +3730,7 @@ struct NcEngine::Impl {
         const int L = cfg.expert_latent_dim;
         const int I = cfg.expert_hidden_dim;
 
-        // Part C experiment (STRATA_SM89_COLD_FIRST=1): queue cold batch 0's
+        // Part C experiment (STRATA_NC_SM89_COLD_FIRST=1): queue cold batch 0's
         // PCIe staging BEFORE the hot grouped kernels so the copy overlaps
         // them instead of starting after. prepare_batch is shared with the
         // cold loop below; batch 0's compute still runs there in order.
@@ -3896,7 +3907,7 @@ struct NcEngine::Impl {
                     (nc_moe_deterministic_enabled() && plan.n_gpu_tasks <= g.moe_partials_cap)
                         ? g.d_moe_partials : nullptr, T);
             } else {
-                const bool use_tc_g = (T >= 32 && g.sm_version >= 80 && !m.slices.empty() && m.slices[0].fmt == ExpertFmt::MXFP4);
+                const bool use_tc_g = (T >= 32 && nc_tc_ok(g.sm_version) && !m.slices.empty() && m.slices[0].fmt == ExpertFmt::MXFP4);
                 if (plan.n_gpu_tasks <= kMaxMoeInterTasks) {
                     nc_mxfp4_experts_gpu_grouped(
                         latent_off, dg_grps, plan.n_gpu_groups,
@@ -5419,7 +5430,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         const int pcie_cold_mode = pcie_cold_env ? std::atoi(pcie_cold_env) : -1; // -1=auto, 0=off, 1=force
         bool enable_cold_stage = false;
         int cold_min_t = 32;
-        if (Tmax >= 32 && g.sm_version >= 80 && impl_->max_eb_total > 0 && !impl_->blocks.empty()) {
+        if (Tmax >= 32 && nc_tc_ok(g.sm_version) && impl_->max_eb_total > 0 && !impl_->blocks.empty()) {
             if (pcie_cold_mode > 0) {
                 enable_cold_stage = true;
                 cold_min_t = 32;
@@ -5441,6 +5452,18 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                     cudaEventSynchronize(pe1);
                     float ms = 0.0f;
                     cudaEventElapsedTime(&ms, pe0, pe1);
+#if defined(STRATA_USE_HIP)
+                    {
+                        // HIP events around async copies give 0 or absurd times on some Windows drivers: time the copies on the host clock instead
+                        // (warm copy first, then three timed 16 MiB copies, all synchronized).
+                        (void)cudaStreamSynchronize(g.copy_stream);
+                        const auto t0 = std::chrono::steady_clock::now();
+                        for (int r = 0; r < 3; ++r) cudaMemcpyAsync(d_pr, h_pr, PROBE_B, cudaMemcpyHostToDevice, g.copy_stream);
+                        (void)cudaStreamSynchronize(g.copy_stream);
+                        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                        ms = (float)(s * 1e3 * (2.0 / 3.0));   // the formula below counts 2 copies
+                    }
+#endif
                     const double gbps = (ms > 1e-3f) ? ((2.0 * (double)PROBE_B) / ((double)ms * 1e6)) : 0.0;
                     cudaEventDestroy(pe0);
                     cudaEventDestroy(pe1);
@@ -6561,6 +6584,13 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
         const int Tsub = std::min(chunk, impl_->peer.active() ? opts_.max_chunk : 2048);
         auto& g0 = impl_->gpus[0];
         NC_CUDA_CHECK(cudaSetDevice(g0.dev_id));
+        {
+            // An earlier unchecked runtime call (HIP: e.g. a probe the platform does not support) can leave a sticky last error; report and clear it
+            // here so the launch check below only sees this launch.
+            const cudaError_t stale = cudaGetLastError();
+            if (stale != cudaSuccess && std::getenv("NC_STALE_ERR_TRACE") != nullptr)
+                std::fprintf(stderr, "[nc] stale runtime error before first launch: %s\n", cudaGetErrorString(stale));
+        }
         for (int s0 = 0; s0 < chunk; s0 += Tsub) {
             const int tn = std::min(Tsub, chunk - s0);
             // h_emb_stage is refilled per slice: the previous slice's async

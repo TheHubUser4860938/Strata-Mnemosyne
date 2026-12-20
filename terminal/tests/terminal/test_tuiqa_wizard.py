@@ -297,7 +297,7 @@ class InstalledModelFolder(Base):
             self.assertIn("Already downloaded", shown)
             self.assertIn("The model needs nothing more", shown)
             # and the final screen lists no model download (the engine is still to come in this test home)
-            await press(pilot, *("enter",) * 6, "n", "enter")
+            await press(pilot, *("enter",) * 5, "n", "enter")
             self.assertNotIn("the model, ", flat(app))
             self.assertIn("Download the engine for your graphics card", flat(app))
         self.run_app(case, ctx)

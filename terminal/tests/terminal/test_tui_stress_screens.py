@@ -118,8 +118,8 @@ class FolderScreen(Base):
             f = app.screen.query_one("#folderpath")
             f.value = ""
             await typed(pilot, str(self.home.base / "mine"))
-            await press(pilot, *("enter",) * 6, "n", "enter")
-            self.assertIn("Step 10 of 10", flat(app))
+            await press(pilot, *("enter",) * 5, "n", "enter")
+            self.assertIn("Step 9 of 9", flat(app))
             self.assertIn("mine", flat(app))
         self.run_app(case)
 

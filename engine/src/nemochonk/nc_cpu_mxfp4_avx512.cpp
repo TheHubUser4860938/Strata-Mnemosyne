@@ -2,7 +2,7 @@
 //
 // Compiled ONLY with AVX-512 flags (see CMakeLists per-TU properties); every
 // entry point is reached through runtime CPUID dispatch (nc_cpu_mxfp4q8_avx512_ok),
-// never called unconditionally. Env STRATA_CPU_AVX512=0 forces the AVX2/scalar
+// never called unconditionally. Env STRATA_NC_CPU_AVX512=0 forces the AVX2/scalar
 // path for A/B testing. E2M1 magnitudes decode via a register LUT
 // (_mm512_permutexvar_epi32 over FP32 bit patterns), sign via xor.
 #include "nc_cpu_mxfp4.hpp"
@@ -26,7 +26,8 @@ bool os_has_zmm_state()
 
 bool env_allows_avx512()
 {
-    const char* e = std::getenv("STRATA_CPU_AVX512");
+    const char* e = std::getenv("STRATA_NC_CPU_AVX512");
+    if (!e) e = std::getenv("STRATA_CPU_AVX512");  // legacy alias
     return !(e && e[0] == '0');
 }
 

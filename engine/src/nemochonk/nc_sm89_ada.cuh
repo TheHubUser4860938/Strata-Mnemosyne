@@ -5,7 +5,7 @@
 // Everything is arch-guarded: Ada paths compile only for __CUDA_ARCH__ == 890
 // (__CUDA_ARCH__ >= 800 for cp.async); other archs get scalar fallbacks so
 // multi-arch builds keep compiling. Nothing here is wired into the engine
-// forward pass yet (Phase 3 integrates behind STRATA_SM89_FAST).
+// forward pass yet (Phase 3 integrates behind STRATA_NC_SM89_FAST).
 #pragma once
 
 #include <cstdint>
@@ -94,7 +94,7 @@ __device__ __forceinline__ float mxfp4_nib_to_f32(uint32_t nib)
 
 // ---------------------------------------------------------------------------
 // sm_89 FP8 mma.sync m16n8k32. Strictly f32 acc by default; bounded k32
-// f16-acc opt-in via STRATA_SM89_FP8_F16ACC=1 (mma_fp8_m16n8k32_f16acc below).
+// f16-acc opt-in via STRATA_NC_SM89_FP8_F16ACC=1 (mma_fp8_m16n8k32_f16acc below).
 // Fragment mapping (laneid: groupID = laneid >> 2, tid = laneid & 3):
 //   A[0]: row=groupID,     col=tid*4 + {0..3}
 //   A[1]: row=groupID + 8, col=tid*4 + {0..3}
@@ -163,7 +163,7 @@ __device__ __forceinline__ void mma_fp8_m16n8k32_f32(
 #endif
 }
 
-// Bounded FP16-acc FP8 MMA (opt-in, STRATA_SM89_FP8_F16ACC=1). Requires the
+// Bounded FP16-acc FP8 MMA (opt-in, STRATA_NC_SM89_FP8_F16ACC=1). Requires the
 // packed A values to satisfy |a| <= 224 and |w| <= 6 (E2M1 max), so a single
 // k32 dot is <= 32*224*6 = 43,008 < 65,504 (FP16 max) and a k32 block never
 // overflows. Accumulate across k32 blocks in FP32 at the call site.
@@ -195,7 +195,7 @@ __device__ __forceinline__ void mma_fp8_m16n8k32_f16acc(
 #endif
 }
 
-// INT8 tensor-core MMA (Phase 3 scaffold, STRATA_SM89_Q8P_IMMA=1):
+// INT8 tensor-core MMA (Phase 3 scaffold, STRATA_NC_SM89_Q8P_IMMA=1):
 // m16n8k32.s32.s8.s8.s32. A-fragment: 4x.b32 (four s8/thread), B: 2x.b32, D: 4x.s32.
 __device__ __forceinline__ void mma_int8_m16n8k32_s32(
     int32_t (&d)[4], const uint32_t (&a)[4], const uint32_t (&b)[2], const int32_t (&c)[4])

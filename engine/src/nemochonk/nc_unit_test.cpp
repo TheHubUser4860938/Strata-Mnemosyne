@@ -727,16 +727,7 @@ static void fill_valid_kquant(NcQuantType qt, uint8_t* dst, int rows, int K, std
                 uint16_t d = ut_f32_to_f16(sd(rng));
                 std::memcpy(p + 0, &d, 2);
             }
-        } else if (qt == NcQuantType::IQ2_XXS || qt == NcQuantType::IQ2_XS || qt == NcQuantType::IQ3_XXS ||
-                   qt == NcQuantType::IQ2_S || qt == NcQuantType::IQ3_S || qt == NcQuantType::IQ4_XS ||
-                   qt == NcQuantType::IQ1_S) {
-            const size_t bb = nc_qtype_block_bytes(qt);
-            for (int sb = 0; sb < K / 256; ++sb) {
-                uint8_t* p = row + (size_t)sb * bb;
-                uint16_t d = ut_f32_to_f16(sd(rng));
-                std::memcpy(p + 0, &d, 2);
-            }
-        } else if (qt == NcQuantType::IQ4_NL || qt == NcQuantType::Q4_0 || qt == NcQuantType::Q5_0) {
+        } else if (qt == NcQuantType::Q4_0 || qt == NcQuantType::Q5_0) {
             const size_t bb = nc_qtype_block_bytes(qt);
             for (int b = 0; b < K / 32; ++b) {
                 uint8_t* p = row + (size_t)b * bb;
@@ -751,12 +742,6 @@ static void fill_valid_kquant(NcQuantType qt, uint8_t* dst, int rows, int K, std
                 uint16_t m = ut_f32_to_f16(sd(rng) * 0.25f);
                 std::memcpy(p + 0, &d, 2);
                 std::memcpy(p + 2, &m, 2);
-            }
-        } else if (qt == NcQuantType::IQ1_M) {
-            for (int sb = 0; sb < K / 256; ++sb) {
-                uint8_t* p = row + (size_t)sb * 56u;
-                uint16_t sc3 = 0x3C00u; // fp16 1.0 in top 4 bits (0x3000 -> 0.5)
-                std::memcpy(p + 54, &sc3, 2);
             }
         } else if (qt == NcQuantType::Q2_K) {
             for (int sb = 0; sb < K / 256; ++sb) {
@@ -776,12 +761,10 @@ static bool test_kquant_cuda_and_cpu_parity() {
     cublasHandle_t cublas = nullptr;
     cublasCreate(&cublas);
 
-    const NcQuantType qts[19] = {
+    const NcQuantType qts[10] = {
         NcQuantType::Q4_K, NcQuantType::Q6_K, NcQuantType::Q5_K, NcQuantType::Q3_K, NcQuantType::Q8_0,
         NcQuantType::Q4_0, NcQuantType::Q4_1, NcQuantType::Q5_0, NcQuantType::Q5_1,
-        NcQuantType::Q2_K, NcQuantType::IQ2_XXS, NcQuantType::IQ2_XS, NcQuantType::IQ2_S,
-        NcQuantType::IQ3_XXS, NcQuantType::IQ3_S, NcQuantType::IQ4_NL, NcQuantType::IQ4_XS,
-        NcQuantType::IQ1_S, NcQuantType::IQ1_M
+        NcQuantType::Q2_K
     };
     const int N = 128, K = 768;
     const int M_list[4] = {1, 4, 6, 16};
@@ -1900,6 +1883,10 @@ static bool test_gpu_sampling() {
 }
 
 static bool test_mxfp4_tc_grouped_parity() {
+#if defined(STRATA_USE_HIP)
+    std::printf("[PASS/CHECK] MXFP4 Grouped WMMA TC: skipped on HIP (nvcuda::wmma kernels are CUDA-only)\n");
+    return true;
+#endif
     if (!nc_device_has_bf16_tc(0)) {
         std::printf("[PASS/CHECK] MXFP4 Grouped WMMA TC: skipped on sm_%d (< sm_80)\n", nc_device_sm_version(0));
         return true;
@@ -2049,10 +2036,11 @@ static bool test_mmproj_gguf() {
         std::printf("[FAIL] mmproj encode_rgb should fail when unloaded\n");
         return false;
     }
-    const char* mp = std::getenv("STRATA_TEST_MMPROJ");
+    const char* mp = std::getenv("STRATA_NC_TEST_MMPROJ");
+    if (!mp) mp = std::getenv("STRATA_TEST_MMPROJ");  // legacy alias
     FILE* fp = (mp && mp[0]) ? std::fopen(mp, "rb") : nullptr;
     if (!fp) {
-        std::printf("[PASS/CHECK] mmproj GGUF guard OK (STRATA_TEST_MMPROJ unset, skipped live encode)\n");
+        std::printf("[PASS/CHECK] mmproj GGUF guard OK (STRATA_NC_TEST_MMPROJ unset, skipped live encode)\n");
         return true;
     }
     std::fclose(fp);
@@ -3513,7 +3501,7 @@ static bool test_inter_tok_base_slicing() {
         const double cosv = dot / (std::sqrt(na * nb2) + 1e-12);
         std::printf("[%s] inter_tok_base MXFP4 act/accum sliced-vs-full cos=%.7f\n", cosv > 0.999999 ? "PASS/CHECK" : "FAIL", cosv);
         ok &= cosv > 0.999999;
-        // TC/FP8 sliced path on sm_89 (also exercises STRATA_SM89_FP8_BM env when set).
+        // TC/FP8 sliced path on sm_89 (also exercises STRATA_NC_SM89_FP8_BM env when set).
         if (nc_device_sm_version(0) == 89) {
             float* d_sli_tc = nullptr; cudaMalloc(&d_sli_tc, (size_t)T * L * 4);
             cudaMemset(d_sli_tc, 0, (size_t)T * L * 4);

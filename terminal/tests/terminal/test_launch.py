@@ -155,7 +155,13 @@ class CatalogRules(unittest.TestCase):
                                 # names, and the rest collide with Qwen3.8's Unsloth sizes. 0.2.26 also adds Inkling-2-Mini's three abliterated builds. 2026-12-14 adds DavidAU's five Turbo-Brilliance
                                 # NEO quants (the same engine reads them; their names are new, the GSQ-RCO files stay off a Mac as ISTA's and SC117's are).
                                 "Compact", "Balanced", "Ultra", "UD-IQ4_XS", "UD-Q4_K_M", "UD-Q8_K_XL", "SQ-20-abliterated", "SQ-15-abliterated", "SQ-10-abliterated",
-                                "TBrill-IQ4_XS", "TBrill-Q4_K_M", "TBrill-Q5_K_M", "TBrill-Q6_K", "TBrill-Q8_0"})   # Unsloth's sets + Hy4-Flash + Inkling-2-Mini's offered builds on Mac (UD-Q4_K_XL is both Qwen's Unsloth size and Inkling's); the other Inkling quants are not offered
+                                "TBrill-IQ4_XS", "TBrill-Q4_K_M", "TBrill-Q5_K_M", "TBrill-Q6_K", "TBrill-Q8_0",
+                                # memory-core fork families on a Mac: DavidAU's Deckard quants and the Heretic UD re-quants (same engine, own folders)
+                                "Deckard-IQ1_M", "Deckard-IQ1_S", "Deckard-IQ2_M", "Deckard-IQ2_S", "Deckard-IQ2_XS", "Deckard-IQ2_XXS",
+                                "Deckard-IQ3_M", "Deckard-IQ3_S", "Deckard-IQ3_XS", "Deckard-IQ3_XXS", "Deckard-IQ4_XS",
+                                "Deckard-Q2_K", "Deckard-Q2_K_S", "Deckard-Q3_K_L", "Deckard-Q3_K_M", "Deckard-Q3_K_S",
+                                "Deckard-Q4_0", "Deckard-Q4_1", "Deckard-Q4_K_M", "Deckard-Q4_K_S", "Deckard-Q5_K_M", "Deckard-Q5_K_S", "Deckard-Q6_K",
+                                "HereticUD-IQ4_XS", "HereticUD-Q4_K_XL", "HereticUD-Q5_K_XL", "HereticUD-Q8_K_XL"})   # Unsloth's sets + Hy4-Flash + Inkling-2-Mini's offered builds on Mac (UD-Q4_K_XL is both Qwen's Unsloth size and Inkling's); the other Inkling quants are not offered
             self.assertLessEqual(kq, set(rows))
             self.assertEqual([r.model for r in rows.values() if r.recommended], ["Q2_0"])
             self.assertEqual((rows["Q2_0"].verdict, rows["Q2_0"].words), ("slower", "may run slower"))

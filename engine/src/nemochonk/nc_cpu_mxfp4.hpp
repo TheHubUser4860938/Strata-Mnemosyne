@@ -181,7 +181,7 @@ float mxfp4_dot_f32_avx2(const uint8_t* packed_row, const uint8_t* scale_row,
 #if defined(NC_HAVE_AVX2_TU)
 float nc_mxfp4_dot_f32_avx2_impl(const uint8_t* packed_row, const uint8_t* scale_row,
                                  const float* x, int K) noexcept;
-// Phase 3.7 AVX-512 TU (nc_cpu_mxfp4_avx512.cpp): opt-in via STRATA_CPU_AVX512=1
+// Phase 3.7 AVX-512 TU (nc_cpu_mxfp4_avx512.cpp): opt-in via STRATA_NC_CPU_AVX512=1
 // only (measured 0.50x AVX2 on Zen 5, parity ~1e-6; see tests/test_cpu_avx512.cpp).
 bool nc_cpu_mxfp4q8_avx512_ok();
 float nc_mxfp4_dot_f32_avx512_impl(const uint8_t* packed_row, const uint8_t* scale_row,
