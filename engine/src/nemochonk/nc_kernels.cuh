@@ -276,6 +276,17 @@ void nc_dsa_indexer_topk(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
                          const uint8_t* idx_k_fp8 = nullptr, const float* idx_k_scale = nullptr,
                          bool scores_only = false);  // nc-fastmtp: scores_only leaves the selection to the caller
 
+// DSA prefill fast paths (ported from upstream ncx 2.36 ncx_dsa_prefill.cuh): tiled BF16-mma
+// indexer scoring + deterministic radix top-k + whole-row TC MQA. Each returns false when its
+// guards do not pass (sm<80 / HIP / tile too small / non-bf16 KV), leaving the library paths in place.
+bool nc_dsa_indexer_scores_fast(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
+                                const __nv_bfloat16* idx_k_cache, float* scores,
+                                int pos_start, int T, int idx_heads, int idx_dim, int sm_ver, cudaStream_t stream);
+void nc_topk_det_fast(const float* scores, int stride, int32_t* topk_out, int pos_start, int T, int topk, cudaStream_t stream);
+bool nc_mqa_prefill_whole_row(const __nv_bfloat16* q, const __nv_bfloat16* k_cache, const __nv_bfloat16* v_cache,
+                              const int32_t* sparse_idx, int topk, __nv_bfloat16* out,
+                              int pos_start, int T, int n_heads, int head_dim, int sm_ver, cudaStream_t stream);
+
 // Phase 6 (c2): quantize BF16 idx-K rows to E4M3 + per-row scale (append-time
 // dual-write and session-restore rebuild share this). D must be 128.
 void nc_idx_k_cache_quantize_rows(const __nv_bfloat16* src, int src_stride, int src_row0,

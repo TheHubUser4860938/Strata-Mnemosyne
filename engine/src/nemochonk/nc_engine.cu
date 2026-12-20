@@ -608,6 +608,7 @@ struct GpuCtx {
     __nv_bfloat16* d_idx_kn = nullptr;
     __nv_bfloat16* d_idx_w = nullptr;
     float*         d_idx_scores = nullptr;
+    size_t         d_idx_scores_elems = 0;   // rows the buffer holds (fast-indexer tile fit)
     uint32_t*      d_idx_topk_scratch = nullptr;
     int32_t*       d_idx_topk = nullptr;
     float*         d_attn_split_o = nullptr;
@@ -2754,16 +2755,37 @@ struct NcEngine::Impl {
             nc_layernorm_bf16(x_in, d.idx_q_norm_w, d.idx_q_norm_b, g.d_idx_qin, T, cfg.dim, cfg.dsa_norm_eps, g.stream, idxq_q8);
             nc_linear(g.cublas, g.d_idx_qin, d.idx_wq_b, g.d_idx_q, T, g.d_fp8_deq, g.stream, idxq_q8, g.d_act_q8, g.fp8_deq_elems);
             const int idx_q_stride = cfg.dsa_n_heads * cfg.dsa_head_dim;
-            for (int t0 = 0; t0 < T; t0 += GpuCtx::IDX_TILE) {
-                const int tc = std::min(GpuCtx::IDX_TILE, T - t0);
-                nc_dsa_indexer_topk(g.d_idx_q + (size_t)t0 * idx_q_stride,
-                                    p_iw + (size_t)t0 * idx_w_dim,
-                                    c.idx_k_cache,
-                                    g.d_idx_scores,
-                                    g.d_idx_topk + (size_t)t0 * cfg.dsa_topk,
-                                    pos_start + t0, tc, cfg.dsa_n_heads, cfg.dsa_head_dim, cfg.dsa_topk,
-                                    g.stream, g.d_idx_topk_scratch, nc_tc_ok(g.sm_version),
-                                    c.idx_k_fp8, c.idx_k_scale);
+            // 2.36 fast path (upstream ncx): tiled BF16-mma scoring + deterministic radix top-k over
+            // dyn_tile-row tiles that fit the scores buffer; any tile the fast kernel declines keeps
+            // the library indexer (internal selection). STRATA_NC_IDX_FAST=0 disables the fast path.
+            static const bool idx_fast = []() { const char* e = std::getenv("STRATA_NC_IDX_FAST"); return !e || std::atoi(e) != 0; }();
+            const int max_kv_all = pos_start + T;
+            int dyn_tile = 64;
+            if (idx_fast && g.d_idx_scores_elems > 0 && max_kv_all > 0) {
+                const size_t fit = g.d_idx_scores_elems / (size_t)max_kv_all;
+                dyn_tile = std::max(64, (int)std::min<size_t>((size_t)T, fit));
+                if (dyn_tile > 64) dyn_tile &= ~31;
+            }
+            for (int t0 = 0; t0 < T; t0 += dyn_tile) {
+                const int tc = std::min(dyn_tile, T - t0);
+                const bool did_fast = idx_fast &&
+                    nc_dsa_indexer_scores_fast(g.d_idx_q + (size_t)t0 * idx_q_stride,
+                                               p_iw + (size_t)t0 * idx_w_dim,
+                                               c.idx_k_cache, g.d_idx_scores,
+                                               pos_start + t0, tc, cfg.dsa_n_heads, cfg.dsa_head_dim, g.sm_version, g.stream);
+                if (did_fast) {
+                    nc_topk_det_fast(g.d_idx_scores, pos_start + t0 + tc,
+                                     g.d_idx_topk + (size_t)t0 * cfg.dsa_topk, pos_start + t0, tc, cfg.dsa_topk, g.stream);
+                } else {
+                    nc_dsa_indexer_topk(g.d_idx_q + (size_t)t0 * idx_q_stride,
+                                        p_iw + (size_t)t0 * idx_w_dim,
+                                        c.idx_k_cache,
+                                        g.d_idx_scores,
+                                        g.d_idx_topk + (size_t)t0 * cfg.dsa_topk,
+                                        pos_start + t0, tc, cfg.dsa_n_heads, cfg.dsa_head_dim, cfg.dsa_topk,
+                                        g.stream, g.d_idx_topk_scratch, nc_tc_ok(g.sm_version),
+                                        c.idx_k_fp8, c.idx_k_scale);
+                }
             }
             sparse_ptr = g.d_idx_topk;
         }
@@ -2771,10 +2793,17 @@ struct NcEngine::Impl {
         const int mqa_max_kv = sparse_ptr ? cfg.dsa_topk : (pos_start + T);
         const bool mqa_uses_merge = (cfg.head_dim != 256 || (cfg.n_heads & 15) != 0) || (T == 1 && mqa_max_kv >= 32);
         uint8_t* wo_q8 = (T == 1 && mqa_uses_merge && nc_qtype_is_kquant(d.wo.qtype)) ? g.d_act_q8 : nullptr;
-        nc_mqa_attention(p_q, c.k_cache, c.v_cache, sparse_ptr, cfg.dsa_topk,
-                         g.d_dsa_o, g.d_attn_split_o, g.d_attn_split_ml,
-                         pos_start, T, cfg.n_heads, cfg.head_dim, g.stream, wo_q8, c.kv_type,
-                         nc_tc_ok(g.sm_version));
+        // 2.36 whole-row TC MQA (upstream ncx): one CTA per token over BF16 KV, no split-KV merge
+        // launch. Falls back to the tiled library MQA for q8 KV / small T / other shapes.
+        static const bool mqa_wr = []() { const char* e = std::getenv("STRATA_NC_MQA_WR"); return !e || std::atoi(e) != 0; }();
+        const bool mqa_whole = mqa_wr && c.kv_type == NcKvType::BF16 && T > 8 &&
+            nc_mqa_prefill_whole_row(p_q, (const __nv_bfloat16*)c.k_cache, (const __nv_bfloat16*)c.v_cache, sparse_ptr, cfg.dsa_topk,
+                                     g.d_dsa_o, pos_start, T, cfg.n_heads, cfg.head_dim, g.sm_version, g.stream);
+        if (!mqa_whole)
+            nc_mqa_attention(p_q, c.k_cache, c.v_cache, sparse_ptr, cfg.dsa_topk,
+                             g.d_dsa_o, g.d_attn_split_o, g.d_attn_split_ml,
+                             pos_start, T, cfg.n_heads, cfg.head_dim, g.stream, wo_q8, c.kv_type,
+                             nc_tc_ok(g.sm_version));
         nc_linear(g.cublas, g.d_dsa_o, d.wo, x_out, T, g.d_fp8_deq, g.stream, wo_q8, g.d_act_q8, g.fp8_deq_elems);
     }
 
@@ -5038,8 +5067,9 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!(g.d_idx_k         = g.dev_alloc<__nv_bfloat16>((size_t)Tsub * cfg_.dsa_head_dim, err))) return false;
         if (!(g.d_idx_kn        = g.dev_alloc<__nv_bfloat16>((size_t)Tsub * cfg_.dsa_head_dim, err))) return false;
         if (!(g.d_idx_w         = g.dev_alloc<__nv_bfloat16>((size_t)Tsub * cfg_.dsa_n_heads, err))) return false;
-        const size_t idx_tile_rows = (size_t)std::min(Tmax, GpuCtx::IDX_TILE);
-        if (!(g.d_idx_scores       = g.dev_alloc<float>(idx_tile_rows * (size_t)opts.max_ctx, err))) return false;
+        const size_t idx_tile_rows = (size_t)std::min(Tmax, 64);
+        g.d_idx_scores_elems = idx_tile_rows * (size_t)opts.max_ctx;
+        if (!(g.d_idx_scores       = g.dev_alloc<float>(g.d_idx_scores_elems, err))) return false;
         // Phase 0.2: +4096 shortlist words for the FP8 emit11 overflow region
         // (dsa_topk_layout(...,4096) puts cand_overflow at base+2052+4096);
         // unconditional 16 KiB removes the overflow hazard entirely.
@@ -5392,7 +5422,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (cfg_.num_gdp_layers > 0 && cfg_.gdp_qk_head_dim == 128 && cfg_.gdp_v_head_dim == 64 && cfg_.gdp_num_householder == 3) {
             const size_t wy_min = nc_gdp_wy_workspace_bytes(32, cfg_.gdp_n_v_heads);
             const size_t wy_compact = nc_gdp_wy_workspace_bytes(64, cfg_.gdp_n_v_heads);
-            const size_t idx_bytes = (size_t)std::min(Tmax, GpuCtx::IDX_TILE) * (size_t)opts.max_ctx * sizeof(float);
+            const size_t idx_bytes = g.d_idx_scores_elems * sizeof(float);
             if (g.d_fp8_deq != nullptr && g.fp8_deq_elems * sizeof(__nv_bfloat16) >= wy_min) {
                 g.d_gdp_wy = g.d_fp8_deq;
                 g.gdp_wy_bytes = g.fp8_deq_elems * sizeof(__nv_bfloat16);
