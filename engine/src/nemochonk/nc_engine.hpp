@@ -45,7 +45,8 @@ struct NcEngineOpts {
     int lookup_min_match = 0;           // --lookup N: suffix-lookup min match (0 = off, 3 = recommended)
     int lookup_max_t = 5;               // --lookup-max-t N: max suffix-lookup draft tokens (1..5)
     bool elastic = false;               // --elastic: CUDA VMM dynamic KV <-> experts borrowing
-    int kv_init_tokens = 4096;          // --kv-init: initial mapped KV tokens when elastic=true
+    int kv_init_tokens = 4096;          // --kv-init: initial mapped KV tokens with VMM
+    int kv_resident_tokens = 0;         // --kv-resident: device prefix before pinned host K/V; 0 = all device
     NcKvType kv_type = NcKvType::BF16;  // --kv: DSA K/V cache format (bf16 | q8_0 | q4_0)
     std::string mmproj_path;            // --mmproj PATH: optional GGUF Pixtral vision projector
     std::string dump_taps_dir;          // optional directory to dump FP32 layer taps for parity checks

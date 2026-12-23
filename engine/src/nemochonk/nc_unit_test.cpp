@@ -1560,6 +1560,37 @@ static bool test_elastic_vmm() {
     }
     std::printf("[%s] Elastic CUDA VMM (dev=%d, gran=%llu MiB): borrow, return & reserve-floor borrow OK\n",
                 pass ? "PASS/CHECK" : "FAIL", dev, (unsigned long long)(gran >> 20));
+#ifndef STRATA_USE_HIP
+    if (!pass) return false;
+    const uint64_t probe = nc_vmm_chunk_new_host(dev, gran);
+    if (!probe) {
+        std::printf("[SKIP] Host-backed CUDA VMM unavailable on device %d\n", dev);
+        return true;
+    }
+    nc_vmm_chunk_free(probe);
+    // Preserve the backing type across moves, then shrink and reuse the
+    // same VA for a device allocation. Never lend a host page to experts.
+    NcVmmRange mixed;
+    auto allocate = [&]() { return nc_vmm_chunk_new(dev, gran); };
+    if (!mixed.reserve(dev, 2 * gran) || !mixed.map_range(0, 1, allocate) ||
+        !mixed.map_range_host(1, 2)) return false;
+    NcVmmRange moved(std::move(mixed));
+    mixed = std::move(moved);
+    const uint32_t value = 0x0badf00d;
+    uint32_t readback = 0;
+    if (mixed.is_host_chunk(0) || !mixed.is_host_chunk(1) || mixed.mapped_prefix() != 2 ||
+        mixed.map_range_host(0, 1) || mixed.map_range(1, 2, allocate) ||
+        cudaMemcpy(mixed.base() + gran, &value, sizeof value, cudaMemcpyHostToDevice) != cudaSuccess ||
+        cudaMemcpy(&readback, mixed.base() + gran, sizeof value, cudaMemcpyDeviceToHost) != cudaSuccess ||
+        readback != value) return false;
+    const uint64_t host = mixed.unmap(1);
+    if (!host) return false;
+    nc_vmm_chunk_free(host);
+    pass = !mixed.is_host_chunk(1) && !mixed.mapped(1) && mixed.map_range(1, 2, allocate) &&
+           !mixed.is_host_chunk(1) && mixed.mapped_prefix() == 2;
+    std::printf("[%s] Host-backed VMM: mixed mapping, move, readback, device remap\n",
+                pass ? "PASS" : "FAIL");
+#endif
     return pass;
 }
 

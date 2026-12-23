@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <climits>
 #include <cmath>
@@ -123,7 +124,9 @@ void print_usage() {
         "  --vram-experts-gb F    Cap VRAM expert cache per GPU in GiB (-1 = auto fill)\n"
         "  --vram-reserve-gb F    VRAM headroom per GPU in GiB (default: 0.375)\n"
         "  --elastic 0|1          Enable CUDA VMM elastic KV <-> experts VRAM borrowing (default: 0)\n"
-        "  --kv-init N            Initial mapped KV tokens when --elastic 1 (default: 4096)\n"
+        "  --kv-init N            Initial mapped KV tokens with --elastic or --kv-resident (default: 4096)\n"
+        "  --kv-resident N        Nano Q8_0 on one CUDA GPU: keep N tokens of K/V in VRAM, rounded up to pages;\n"
+        "                         use pinned RAM beyond that. Index stays in VRAM (default: 0 = all VRAM).\n"
         "  --kv bf16|q8_0|q4_0    DSA K/V cache quantization format (default: bf16)\n"
         "  --promote N            Dynamic LRU expert promotion threshold in decode (default: 3, 0 = off)\n"
         "  --expert-profile P     Hot-expert preload profile: auto | off | PATH (default: auto)\n"
@@ -786,6 +789,15 @@ int main(int argc, char** argv) {
             opts.elastic = (v == "1" || v == "on" || v == "true");
         }
         else if (a == "--kv-init") opts.kv_init_tokens = std::max(256, std::atoi(nx().c_str()));
+        else if (a == "--kv-resident") {
+            const auto text = nx();
+            const auto end = text.data() + text.size();
+            const auto parsed = std::from_chars(text.data(), end, opts.kv_resident_tokens);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || opts.kv_resident_tokens < 0) {
+                std::fprintf(stderr, "--kv-resident needs a non-negative token count\n");
+                return 2;
+            }
+        }
         else if (a == "--kv") {
             std::string v = nx();
             for (char& ch : v) ch = (char)std::tolower((unsigned char)ch);
