@@ -3975,7 +3975,9 @@ struct NcEngine::Impl {
         if (!plan.cold_pcie.empty()) {
             const bool mxfp4_tc_shape = cold_tc_shape;
             const int n_total = (int)plan.cold_pcie.size();
-            int cold_exp = cold_next_exp, cold_tok_in_exp = cold_next_tok;
+            // The cursor tracks completed work, not queued copies. Even when
+            // the prefetched batch covers every expert, it still needs W1/W2.
+            int cold_exp = 0, cold_tok_in_exp = 0;
             bool first_batch = true;
             while (cold_exp < n_total) {
                 int buf, c_grps, c_toks, batch_start, batch_n_exp, next_exp, next_tok;
