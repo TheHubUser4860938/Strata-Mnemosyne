@@ -1,6 +1,7 @@
 // engine/src/nemochonk/nc_main.cpp - `strata-nemochonk` native Strata CLI, benchmark runner, and --serve protocol.
 #include "nc_config.hpp"
 #include "nc_engine.hpp"
+#include "nc_ram_cache.hpp"
 #ifdef NC_HAVE_ZSTD
 #include "ncx_pack.hpp"
 #include "nc_dmtp5_codecs.hpp"
@@ -302,6 +303,10 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
     size_t spill_bytes = 0;
     const size_t conv_budget = (size_t)std::max<int64_t>(0, opts.conv_cache_mib) * 1024 * 1024;
     const size_t spill_budget = (size_t)std::max<int64_t>(0, opts.conv_cache_spill_mib) * 1024 * 1024;
+    const bool ram_only = ram_cache::enabled(std::getenv("STRATA_NC_RAM_CACHE"), conv_budget,
+        opts.conv_cache_slots, opts.conv_cache_spill_mib,
+        cfg.is_gguf || pl.mtp_loaded || eng.dmtp5_loaded() || eng.has_mmproj());
+    ram_cache::Ring ram(conv_budget, opts.conv_cache_slots);
     std::filesystem::path spill_dir;
     if (spill_budget > 0) {
         std::error_code ec;
@@ -340,6 +345,33 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
     // Park/restore are reported on stderr in the format terminal/serve's
     // ConversationCacheView parses ("strata serve: conversation cache: ...");
     // previously this was silent, so the Monitor always showed 0 parked.
+    auto switch_ram = [&](const std::vector<int>& ids) {
+        std::string why;
+        ram_cache::Snapshot outgoing;
+        const int pos = eng.cur_pos();
+        bool captured = false;
+        if (pos > 0 && pos >= opts.conv_cache_min_tokens) {
+            captured = eng.serialize_state(outgoing.bytes, why);
+            if (captured) outgoing.tokens = eng.active_tokens();
+            else std::fprintf(stderr, "strata serve: conversation cache: skip parking (%s)\n", why.c_str());
+        }
+        const size_t hit = ram.restore(ids, [&](const ram_cache::Snapshot& s) {
+            if (!eng.deserialize_state(s.bytes.data(), s.bytes.size(), why)) return false;
+            if (eng.active_tokens() == s.tokens) return true;
+            eng.reset_state();
+            return false;
+        });
+        auto report = [&](const char* operation, size_t tokens) {
+            std::fprintf(stderr, "strata serve: conversation cache: %s %zu tokens parked=%zu bytes=%zu evictions=%zu\n",
+                         operation, tokens, ram.size(), ram.used(), ram.evictions());
+        };
+        if (hit) report("restored", hit);
+        if (captured) {
+            if (ram.park(std::move(outgoing))) report("parked", pos);
+            else std::fprintf(stderr, "strata serve: conversation cache: skip parking (snapshot larger than cache budget)\n");
+        }
+        std::fflush(stderr);
+    };
     auto park_current = [&]() {
         auto skip = [&](const char* why) {
             std::fprintf(stderr, "strata serve: conversation cache: skip parking (%s)\n", why);
@@ -737,8 +769,11 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                     const bool live_matches = eng.cur_pos() > 0 && at.size() == (size_t)eng.cur_pos() &&
                                               ids.size() >= at.size() && std::equal(at.begin(), at.end(), ids.begin());
                     if (!live_matches && !ids.empty()) {
-                        park_current();
-                        restore_for(ids);
+                        if (ram_only) switch_ram(ids);
+                        else {
+                            park_current();
+                            restore_for(ids);
+                        }
                     }
                 }
                 reused = eng.reuse_prefix(ids.data(), (int)ids.size(), err);
