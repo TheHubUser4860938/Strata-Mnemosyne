@@ -7617,8 +7617,9 @@ void nc_filter_logits_f32(const float* logits, int V, float temp, float min_p,
                           cudaStream_t stream) {
     nc_argmax_f32(logits, V, d_cand_id + max_cands, d_max_val, stream);
     cudaMemsetAsync(d_cand_cnt, 0, sizeof(int32_t), stream);
-    const float eff_min_p = (min_p > 0.0f && min_p < 1.0f) ? min_p : 1e-6f;
-    const float min_off = temp * logf(eff_min_p);
+    // Match the Gumbel path. Even very small weights contribute to top-p
+    // when min-p is disabled. Let the caller handle a large candidate set.
+    const float min_off = (min_p > 0.0f && min_p < 1.0f) ? (temp * logf(min_p)) : -1e30f;
     k_filter_logits_f32<<<32, 256, 0, stream>>>(
         logits, V, d_max_val, min_off, d_cand_cnt, d_cand_val, d_cand_id, max_cands);
 }
