@@ -4967,19 +4967,20 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
     return true;
 }
 
-bool NcEngine::step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err) {
-    return step_mtp_impl(last_token, depth, nullptr, nullptr, out_tokens, err);
+bool NcEngine::step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err,
+                               const NcDraftConsumer& consume) {
+    return step_mtp_impl(last_token, depth, nullptr, nullptr, out_tokens, err, consume);
 }
 
 bool NcEngine::step_mtp_sample(int last_token, int depth, const NcSamplingParams& sp, std::mt19937_64& rng,
-                               std::vector<int>& out_tokens, std::string& err) {
-    return step_mtp_impl(last_token, depth, &sp, &rng, out_tokens, err);
+                               std::vector<int>& out_tokens, std::string& err, const NcDraftConsumer& consume) {
+    return step_mtp_impl(last_token, depth, &sp, &rng, out_tokens, err, consume);
 }
 
 // sp == nullptr: greedy verification (accept drafts while they equal the target argmax).
 // sp != nullptr: speculative sampling against the target distribution sp (nc_spec_verify_drafts).
 bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* sp, std::mt19937_64* rng,
-                             std::vector<int>& out_tokens, std::string& err) {
+                             std::vector<int>& out_tokens, std::string& err, const NcDraftConsumer& consume) {
     out_tokens.clear();
     depth = std::min(depth, std::min(5, std::max(0, opts_.max_ctx - cur_pos_ - 1))); // history holds up to 1 + 5 = 6 positions
     const bool have_lookup = (impl_->suffix_drafter && opts_.lookup_min_match > 0 &&
@@ -5101,18 +5102,7 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* 
         NC_CUDA_CHECK(cudaMemcpyAsync(target_ids.data(), gl.d_argmax_id, (size_t)Vlen * sizeof(int32_t), cudaMemcpyDeviceToHost, gl.stream));
         NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
 
-        for (int d = 0; d < (int)draft_ids.size(); ++d) {
-            if (target_ids[(size_t)d] == draft_ids[(size_t)d]) {
-                out_tokens.push_back(draft_ids[(size_t)d]);
-                accepted++;
-            } else {
-                out_tokens.push_back(target_ids[(size_t)d]);
-                break;
-            }
-        }
-        if (accepted == (int)draft_ids.size()) {
-            out_tokens.push_back(target_ids[(size_t)draft_ids.size()]);
-        }
+        accepted = nc_spec_verify_greedy(draft_ids, target_ids, out_tokens, consume);
     } else {
         // Speculative sampling instead of greedy verification (nc_sampling.hpp). Logit rows are copied one at a time,
         // so a rejected draft skips the rows behind it.
@@ -5127,7 +5117,7 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* 
             if (ce != cudaSuccess) { copy_err = cudaGetErrorString(ce); return nullptr; }
             return row.data();
         };
-        accepted = nc_spec_verify_drafts(draft_ids, V, *sp, target_logits, *rng, out_tokens);
+        accepted = nc_spec_verify_drafts(draft_ids, V, *sp, target_logits, *rng, out_tokens, consume);
         if (accepted < 0) {
             err = "MTP speculative sampling: logits copy failed: " + copy_err;
             return false;

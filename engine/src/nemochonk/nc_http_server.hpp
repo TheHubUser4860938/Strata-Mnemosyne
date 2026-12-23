@@ -1183,21 +1183,22 @@ inline int run_openai_http_server(NcEngine& eng,
             return gen_cnt < max_tokens;
         };
 
+        bool keep_going = true;
+        const NcDraftConsumer consume_draft = [&](int tid) {
+            keep_going = consume_token(tid);
+            return keep_going;
+        };
         while (client_alive && gen_cnt < max_tokens) {
             if (!consume_token(next_id)) break;
             if ((pl.mtp_loaded || opts.lookup_min_match > 0) && (temp <= 0.0f || opts.mtp_sample)) {
                 std::vector<int> step_toks;
                 const bool step_ok = temp <= 0.0f
-                    ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)
+                    ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err, consume_draft)
                     : eng.step_mtp_sample(next_id, opts.mtp_depth, NcSamplingParams{temp, top_p, min_p, top_k}, rng,
-                                          step_toks, err);
+                                          step_toks, err, consume_draft);
                 if (!step_ok) {
                     std::fprintf(stderr, "[nc-http] MTP step error: %s\n", err.c_str());
                     break;
-                }
-                bool keep_going = true;
-                for (size_t si = 0; si + 1 < step_toks.size() && client_alive; ++si) {
-                    if (!consume_token(step_toks[si])) { keep_going = false; break; }
                 }
                 if (!keep_going || !client_alive || gen_cnt >= max_tokens) break;
                 next_id = step_toks.back();
