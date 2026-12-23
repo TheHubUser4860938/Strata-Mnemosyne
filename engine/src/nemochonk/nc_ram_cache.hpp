@@ -1,10 +1,13 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -15,6 +18,40 @@ namespace strata::nemochonk::ram_cache {
 
 inline bool enabled(const char* flag, size_t budget, int slots, int64_t spill_mib, bool unsupported) {
     return flag && flag[0] == '1' && !flag[1] && budget && slots > 0 && !spill_mib && !unsupported;
+}
+
+struct CheckpointState {
+    struct Layer { std::vector<uint8_t> q_conv, k_conv, v_conv, ssm; };
+    std::vector<Layer> gdp;
+    std::vector<uint16_t> saved_last_h;
+
+    bool valid(size_t layers, size_t dim, size_t q, size_t k, size_t v, size_t s) const {
+        if (gdp.size() != layers || saved_last_h.size() != dim) return false;
+        for (const auto& layer : gdp)
+            if (layer.q_conv.size() != q || layer.k_conv.size() != k ||
+                layer.v_conv.size() != v || layer.ssm.size() != s) return false;
+        return true;
+    }
+};
+
+// Bound the rebound allocation, including the shared_ptr control block.
+// This charges allocation requests, not allocator overhead or process RSS.
+inline constexpr size_t kStateAllocation = 128;
+template<class T> struct StateAllocator {
+    using value_type = T;
+    StateAllocator() = default;
+    template<class U> StateAllocator(const StateAllocator<U>&) noexcept {}
+    T* allocate(size_t n) {
+        if (n > kStateAllocation / sizeof(T)) throw std::bad_alloc();
+        return std::allocator<T>{}.allocate(n);
+    }
+    void deallocate(T* p, size_t n) noexcept { std::allocator<T>{}.deallocate(p, n); }
+    template<class U> bool operator==(const StateAllocator<U>&) const noexcept { return true; }
+    template<class U> bool operator!=(const StateAllocator<U>&) const noexcept { return false; }
+};
+
+inline std::shared_ptr<CheckpointState> make_state() {
+    return std::allocate_shared<CheckpointState>(StateAllocator<CheckpointState>{});
 }
 
 // The last checkpoint is redundant only if its entire recurrent and hidden
@@ -52,32 +89,72 @@ bool measure(size_t header, size_t active, size_t kv, size_t mtp,
     for (const auto& cp : checkpoints) {
         if (!add(2, sizeof(int32_t)) || !add(2, sizeof(uint32_t)) ||
             !add(cp.tokens.size(), sizeof(int)) || !add(cp.mtp_tokens.size(), sizeof(int))) return false;
-        if (compact && &cp == &checkpoints.back()) continue;
-        for (const auto& layer : cp.gdp) {
+        if (!cp.state) return false;
+        if (compact) {
+            if (&cp != &checkpoints.back() && !add(sizeof(uint64_t))) return false;
+            continue;
+        }
+        for (const auto& layer : cp.state->gdp) {
             if (!add(layer.q_conv.size()) || !add(layer.k_conv.size()) ||
                 !add(layer.v_conv.size()) || !add(layer.ssm.size())) return false;
         }
-        if (!add(cp.saved_last_h.size(), sizeof(uint16_t))) return false;
+        if (!add(cp.state->saved_last_h.size(), sizeof(uint16_t))) return false;
     }
     bytes = total;
     return true;
 }
 
 struct Snapshot {
+    using Ref = std::shared_ptr<const CheckpointState>;
     std::vector<int> tokens;
     std::vector<uint8_t> bytes;
 
+    // Never put addresses into the image. A ticket binds each older
+    // checkpoint to this specific park, even with identical token IDs.
+    bool retain(const Ref& state) {
+        if (!state || count_ == refs_.size()) return false;
+        static std::atomic<uint64_t> next{1};
+        if (!count_) first_ = next.fetch_add(refs_.size(), std::memory_order_relaxed);
+        refs_[count_++] = state;
+        return true;
+    }
+    size_t ref_count() const { return count_; }
+    uint64_t ticket(size_t i) const { return first_ + i; }
+    Ref reference(size_t i, uint64_t t) const {
+        return i < count_ && t == ticket(i) ? refs_[i] : nullptr;
+    }
+    void clear_refs() {
+        while (count_) refs_[--count_].reset();
+    }
+
     // Charge retained storage, including the prefix used to look up this entry.
     size_t charge() const {
-        const size_t n = bytes.capacity();
-        if (n > SIZE_MAX - sizeof(*this) ||
-            tokens.capacity() > (SIZE_MAX - n - sizeof(*this)) / sizeof(int)) return SIZE_MAX;
-        return sizeof(*this) + n + tokens.capacity() * sizeof(int);
+        size_t total = sizeof(*this);
+        auto add = [&](size_t count, size_t width = 1) {
+            total = count > (SIZE_MAX - total) / width ? SIZE_MAX : total + count * width;
+        };
+        add(bytes.capacity());
+        add(tokens.capacity(), sizeof(int));
+        for (size_t i = 0; i < count_; ++i) {
+            if (!refs_[i]) return SIZE_MAX;
+            const auto& s = *refs_[i];
+            add(kStateAllocation);
+            add(s.gdp.capacity(), sizeof(CheckpointState::Layer));
+            add(s.saved_last_h.capacity(), sizeof(uint16_t));
+            for (const auto& layer : s.gdp) {
+                add(layer.q_conv.capacity());
+                add(layer.k_conv.capacity());
+                add(layer.v_conv.capacity());
+                add(layer.ssm.capacity());
+            }
+        }
+        return total;
     }
 
     bool prepare(size_t n, size_t budget, std::string& err) {
-        const size_t meta = charge() - bytes.capacity();
-        if (n > bytes.max_size() || n < bytes.size() || meta > budget || n > budget - meta) {
+        const size_t current = charge();
+        const size_t meta = current - bytes.capacity();
+        if (current == SIZE_MAX || n > bytes.max_size() || n < bytes.size() || meta > budget || n > budget - meta) {
             err = "snapshot larger than cache budget";
             return false;
         }
@@ -93,6 +170,11 @@ struct Snapshot {
         if (charge() > budget) { err = "snapshot capacity exceeds cache budget"; return false; }
         return true;
     }
+
+private:
+    std::array<Ref, 7> refs_{};
+    size_t count_ = 0;
+    uint64_t first_ = 0;
 };
 
 // The caller captures the outgoing state before restore, but only inserts it

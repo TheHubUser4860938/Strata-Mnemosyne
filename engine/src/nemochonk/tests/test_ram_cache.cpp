@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -23,19 +24,20 @@ static Snapshot snap(std::vector<int> tokens, uint8_t id, size_t n = 10) {
 
 static void check_preflight() {
     struct Span { size_t bytes; };
-    struct Layer { std::vector<uint8_t> q_conv, k_conv, v_conv, ssm; };
     struct Checkpoint {
         std::vector<int> tokens, mtp_tokens;
-        std::vector<Layer> gdp;
-        std::vector<uint16_t> saved_last_h;
+        std::shared_ptr<const CheckpointState> state;
     };
     std::vector<Span> spans{{9}, {0}, {15}};
     std::vector<Checkpoint> cps;
     size_t bytes = 0;
     check(measure(64, 0, 0, 0, spans, cps, bytes) && bytes == 64 + 24 + 4,
           "empty tracker still writes header, spans and count");
-    cps.push_back({{1, 2}, {3}, {{{1}, {2, 3}, {4, 5, 6}, {7, 8, 9, 10}}}, {1, 2, 3}});
-    cps.push_back({});
+    auto data = make_state();
+    data->gdp = {{{1}, {2, 3}, {4, 5, 6}, {7, 8, 9, 10}}};
+    data->saved_last_h = {1, 2, 3};
+    cps.push_back({{1, 2}, {3}, data});
+    cps.push_back({{}, {}, make_state()});
     // Positions and the physical KV and MTP extents may all differ.
     const size_t expected = 64 + 10 * sizeof(int) + 24 + 4 + 32 + 3 * sizeof(int) + 10 + 6;
     check(measure(64, 2, 5, 3, spans, cps, bytes) && bytes == expected, "literal checkpoint size");
@@ -43,13 +45,15 @@ static void check_preflight() {
     check(measure(64, 2, 5, 3, spans, last, bytes, true) && bytes == expected - 16 - 16,
           "compact omits only the final state, not its tokens or header");
     const std::vector<uint8_t> live{1,2,3,4,5,6,7,8,9,10,1,0,2,0,3,0};
-    check(matches_live(last.front(), live.data(), live.size()), "every state byte equal");
-    check(!matches_live(last.front(), live.data(), live.size() - 1) &&
-          !matches_live(last.front(), live.data(), live.size() + 1), "no prefix-only match");
+    check(measure(64, 2, 5, 3, spans, cps, bytes, true) && bytes == expected - 16 + 8,
+          "one 64-bit ticket in place of older state");
+    check(matches_live(*data, live.data(), live.size()), "every state byte equal");
+    check(!matches_live(*data, live.data(), live.size() - 1) &&
+          !matches_live(*data, live.data(), live.size() + 1), "no prefix-only match");
     for (size_t i = 0; i < live.size(); ++i) {
         auto changed = live;
         changed[i] ^= 1;
-        check(!matches_live(last.front(), changed.data(), changed.size()), "single-byte mismatch");
+        check(!matches_live(*data, changed.data(), changed.size()), "single-byte mismatch");
     }
     check(measure(64, 2, 5, 3, spans, cps, bytes), "reset literal estimate");
     Snapshot s;
@@ -68,8 +72,40 @@ static void check_preflight() {
     check(!measure(64, 1, 1, 0, spans, cps, bytes), "span overflow");
 }
 
+static void check_refs() {
+    auto data = make_state();
+    data->gdp = {{{1}, {2}, {3}, {4}}};
+    data->gdp.front().ssm.reserve(512);
+    data->saved_last_h = {5};
+    check(data->valid(1, 1, 1, 1, 1, 1) && !data->valid(2, 1, 1, 1, 1, 1) &&
+          !data->valid(1, 2, 1, 1, 1, 1) && !data->valid(1, 1, 1, 1, 1, 2), "geometry checked");
+    auto a = snap({1}, 1), b = snap({1}, 1);
+    const size_t old = a.charge();
+    check(!a.retain(nullptr) && !a.ref_count(), "no null states");
+    check(a.retain(data) && b.retain(data), "retain older state in each park");
+    check(a.charge() >= old + 512 + sizeof(CheckpointState) && b.charge() == a.charge(),
+          "charge reserved capacity even for shared buffers");
+    check(!a.reference(0, b.ticket(0)) && !b.reference(0, a.ticket(0)) &&
+          !a.reference(1, a.ticket(0)), "same tokens do not allow stale or missing references");
+    for (int i = 1; i < 7; ++i) check(a.retain(data), "up to seven older checkpoints");
+    check(!a.retain(data) && a.ref_count() == 7 && !a.reference(0, a.ticket(1)), "bound and order");
+    auto ref = a.reference(0, a.ticket(0));
+    check(ref.get() == data.get(), "restore shares the immutable state");
+    std::weak_ptr<const CheckpointState> weak = ref;
+    data.reset();
+    a.clear_refs();
+    check(!a.ref_count() && a.charge() == old, "literal fallback releases references");
+    Ring ring(b.charge() - 1, 1);
+    check(!ring.park(std::move(b)), "cannot bypass the RAM budget with references");
+    b.clear_refs();
+    check(!weak.expired() && ref->saved_last_h[0] == 5, "reference survives failed insertion");
+    ref.reset();
+    check(weak.expired(), "no retained state after last owner");
+}
+
 int main() {
     check_preflight();
+    check_refs();
     check(enabled("1", 10, 1, 0, false), "enabled only with RAM");
     for (auto env : {"", "0", "true", "1 ", "01", "2"})
         check(!enabled(env, 10, 1, 0, false), "exact opt-in");
