@@ -204,6 +204,21 @@ public:
     // True when chunk i is host-backed (pinned RAM mapped into this VA range): its handle must be
     // freed with nc_vmm_chunk_free, never recycled as a device chunk (expert pool / borrow).
     bool is_host_chunk(int64_t i) const { return mapped(i) && host_[(size_t)i] != 0; }
+    // A contiguous reservation can cover many distinct physical allocations.
+    // Keep each restore upload inside one mapping, including a device/host
+    // transition in the middle of a packed KV row. Never cross an unmapped gap.
+    cudaError_t upload_prefix(const uint8_t* src, size_t bytes, cudaStream_t stream) const {
+        if (!bytes) return cudaSuccess;
+        if (!src || !base_ || !gran_ || bytes > mapped_bytes()) return cudaErrorInvalidValue;
+        for (size_t off = 0; off < bytes;) {
+            const size_t n = bytes - off < gran_ ? bytes - off : (size_t)gran_;
+            const auto rc = cudaMemcpyAsync(base() + off, src + off, n, cudaMemcpyHostToDevice, stream);
+            if (rc != cudaSuccess) return rc;
+            off += n;
+        }
+        return cudaSuccess;
+    }
+
 
     uint8_t* base() const { return reinterpret_cast<uint8_t*>((uintptr_t)base_); }
     uint64_t granularity() const { return gran_; }

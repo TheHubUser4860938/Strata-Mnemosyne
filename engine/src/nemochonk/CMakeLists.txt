@@ -229,6 +229,8 @@ if(_nc_standalone OR STRATA_BUILD_TESTS)
   add_test(NAME nc_spec_commit COMMAND nc_spec_commit_test)
   add_executable(nc_sampling_filtered_test tests/test_sampling_filtered.cpp)
   add_test(NAME nc_sampling_filtered COMMAND nc_sampling_filtered_test)
+  add_executable(nc_ram_cache_test tests/test_ram_cache.cpp)
+  add_test(NAME nc_ram_cache COMMAND nc_ram_cache_test)
   add_test(NAME nc_unit_test COMMAND nc_unit_test)
   if(NOT NEMOCHONK_HIP AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.6)
     # Requires a device and driver with host VMM support. Run explicitly.

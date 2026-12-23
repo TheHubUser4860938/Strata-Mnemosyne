@@ -21,6 +21,8 @@
 
 namespace strata::nemochonk {
 
+namespace ram_cache { struct Snapshot; }
+
 struct NcEngineOpts {
     std::string model_dir;
     std::vector<int> gpu_ids = {0};     // e.g. {0} for 1x3090, {0, 1} for 2x3090
@@ -45,6 +47,10 @@ struct NcEngineOpts {
     int lookup_min_match = 0;           // --lookup N: suffix-lookup min match (0 = off, 3 = recommended)
     int lookup_max_t = 5;               // --lookup-max-t N: max suffix-lookup draft tokens (1..5)
     bool elastic = false;               // --elastic: CUDA VMM dynamic KV <-> experts borrowing
+    int64_t conv_cache_mib = 0;         // --conversation-cache-mib: RAM budget for parked conversation snapshots (0 = off)
+    int conv_cache_slots = 4;           // --conversation-cache-slots: parked snapshots kept
+    int conv_cache_min_tokens = 1024;   // --conversation-cache-min-tokens: shortest conversation worth parking
+    int64_t conv_cache_spill_mib = 0;   // --conversation-cache-spill-mib: disk budget for evicted snapshots (0 = none)
     int kv_init_tokens = 4096;          // --kv-init: initial mapped KV tokens with VMM
     int kv_resident_tokens = 0;         // --kv-resident: device prefix before pinned host K/V; 0 = all device
     NcKvType kv_type = NcKvType::BF16;  // --kv: DSA K/V cache format (bf16 | q8_0 | q4_0)
@@ -284,13 +290,18 @@ public:
     // Reset sequence state (KV caches, indexer K caches, GDP conv+ssm states, pos=0)
     void reset_state();
 
-    // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (up to 4).
+    // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (4, or 8 with RAM parking).
     bool save_prefix_checkpoint();
 
     // Reuse the longest matching KV+GDP prefix for `token_ids[0..prompt_len)` (always leaving >= 1
     // token to evaluate for logits). Restores GDP state from a checkpoint if needed, or resets to 0.
     // Returns the number of reused prefix tokens P in [0, max(0, prompt_len - 1)].
     int reuse_prefix(const int* token_ids, int prompt_len, std::string& err);
+
+    // RAM-only snapshots are not session files and must never be spilled.
+    bool capture_ram(ram_cache::Snapshot& out, size_t budget, std::string& err);
+    bool restore_ram(const ram_cache::Snapshot& snapshot, std::string& err);
+    const std::vector<int>& active_tokens() const { return active_tokens_; }
 
     // Process a batch of tokens (prefill chunk or single decode token).
     // Returns host pointer to FP32 logits for the LAST token in the batch (size vocab_size) if need_logits=true,
@@ -350,6 +361,10 @@ public:
     int max_chunk() const { return opts_.max_chunk; }
 
 private:
+    bool serialize_snapshot(std::vector<uint8_t>& out, ram_cache::Snapshot* ram,
+                            size_t budget, std::string& err);
+    bool deserialize_snapshot(const uint8_t* data, size_t size, const ram_cache::Snapshot* ram,
+                              std::string& err);
     bool step_mtp_impl(int last_token, int depth, const NcSamplingParams* sp, std::mt19937_64* rng,
                        std::vector<int>& out_tokens, std::string& err, const NcDraftConsumer& consume);
     bool forward_input_impl(const int* token_ids, const uint16_t* emb_bf16, int T,

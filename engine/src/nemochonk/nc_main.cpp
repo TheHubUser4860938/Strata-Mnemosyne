@@ -1,5 +1,6 @@
 // engine/src/nemochonk/nc_main.cpp - `strata-nemochonk` native Strata CLI, benchmark runner, and --serve protocol.
 #include "nc_config.hpp"
+#include "nc_ram_cache.hpp"
 #include "nc_engine.hpp"
 #include "nc_tekken.hpp"
 #include "nc_http_server.hpp"
@@ -125,6 +126,9 @@ void print_usage() {
         "  --vram-reserve-gb F    VRAM headroom per GPU in GiB (default: 0.375)\n"
         "  --elastic 0|1          Enable CUDA VMM elastic KV <-> experts VRAM borrowing (default: 0)\n"
         "  --kv-init N            Initial mapped KV tokens with --elastic or --kv-resident (default: 4096)\n"
+        "  --conversation-cache-mib N   RAM parking budget with STRATA_NC_RAM_CACHE=1 (default: 0, off)\n"
+        "  --conversation-cache-slots N  Maximum parked snapshots (default: 4)\n"
+        "  --conversation-cache-min-tokens N  Minimum length to park (default: 1024)\n"
         "  --kv-resident N        Nano Q8_0 on one CUDA GPU: keep N tokens of K/V in VRAM, rounded up to pages;\n"
         "                         use pinned RAM beyond that. Index stays in VRAM (default: 0 = all VRAM).\n"
         "  --kv bf16|q8_0|q4_0    DSA K/V cache quantization format (default: bf16)\n"
@@ -280,6 +284,35 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
         sq.cv.notify_all();
     });
 
+    const size_t conv_budget = (size_t)std::max<int64_t>(0, opts.conv_cache_mib) * 1024 * 1024;
+    const size_t spill_budget = (size_t)std::max<int64_t>(0, opts.conv_cache_spill_mib) * 1024 * 1024;
+    const bool ram_only = ram_cache::enabled(std::getenv("STRATA_NC_RAM_CACHE"), conv_budget,
+        opts.conv_cache_slots, opts.conv_cache_spill_mib,
+        cfg.is_gguf || pl.mtp_loaded || eng.has_mmproj());
+    ram_cache::Ring ram(conv_budget, opts.conv_cache_slots);
+    auto switch_ram = [&](const std::vector<int>& ids) {
+        std::string why;
+        ram_cache::Snapshot outgoing;
+        const int pos = eng.cur_pos();
+        bool captured = false;
+        if (pos > 0 && pos >= opts.conv_cache_min_tokens) {
+            captured = eng.capture_ram(outgoing, conv_budget, why);
+            if (!captured) std::fprintf(stderr, "strata serve: conversation cache: skip parking (%s)\n", why.c_str());
+        }
+        const size_t hit = ram.restore(ids, [&](const ram_cache::Snapshot& s) {
+            return eng.restore_ram(s, why);
+        });
+        auto report = [&](const char* operation, size_t tokens) {
+            std::fprintf(stderr, "strata serve: conversation cache: %s %zu tokens parked=%zu bytes=%zu evictions=%zu\n",
+                         operation, tokens, ram.size(), ram.used(), ram.evictions());
+        };
+        if (hit) report("restored", hit);
+        if (captured) {
+            if (ram.park(std::move(outgoing))) report("parked", pos);
+            else std::fprintf(stderr, "strata serve: conversation cache: skip parking (snapshot larger than cache budget)\n");
+        }
+        std::fflush(stderr);
+    };
     for (;;) {
         ServeCmd cmd;
         {
@@ -549,6 +582,11 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                 pp_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0).count();
             } else {
+                if (ram_only && !ids.empty()) {
+                    const auto& live = eng.active_tokens();
+                    if (live.empty() || ids.size() < live.size() ||
+                        !std::equal(live.begin(), live.end(), ids.begin())) switch_ram(ids);
+                }
                 reused = eng.reuse_prefix(ids.data(), (int)ids.size(), err);
                 if (reused < 0) {
                     std::printf("ERR %s\n", err.c_str());
@@ -769,6 +807,22 @@ int main(int argc, char** argv) {
             opts.elastic = (v == "1" || v == "on" || v == "true");
         }
         else if (a == "--kv-init") opts.kv_init_tokens = std::max(256, std::atoi(nx().c_str()));
+        else if (a == "--conversation-cache-mib" || a == "--conversation-cache-slots" ||
+                 a == "--conversation-cache-min-tokens" || a == "--conversation-cache-spill-mib") {
+            const auto text = nx();
+            const auto end = text.data() + text.size();
+            int value = 0;
+            const auto parsed = std::from_chars(text.data(), end, value);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || value < 0 ||
+                (a == "--conversation-cache-spill-mib" && value != 0) ||
+                (a == "--conversation-cache-mib" && size_t(value) > (SIZE_MAX >> 20))) {
+                std::fprintf(stderr, "Invalid %s: use a non-negative integer; disk spill is unsupported\n", a.c_str());
+                return 2;
+            }
+            if (a == "--conversation-cache-mib") opts.conv_cache_mib = value;
+            if (a == "--conversation-cache-slots") opts.conv_cache_slots = value;
+            if (a == "--conversation-cache-min-tokens") opts.conv_cache_min_tokens = value;
+        }
         else if (a == "--kv-resident") {
             const auto text = nx();
             const auto end = text.data() + text.size();

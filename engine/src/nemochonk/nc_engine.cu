@@ -2,6 +2,7 @@
 // Supports Mistral 5 NemoChonk-Nano-95B AND NemoChonk-Flash-422B (BF16 + FP8-E4M3 block-32 dense,
 // MXFP4 + Strata S4_K/S3_K/S2_K routed experts, GDP, DSA MQA, Wide Residual, MTP).
 #include "nc_engine.hpp"
+#include "nc_ram_cache.hpp"
 #include "nc_edit_pp8.hpp"
 #include "nc_elastic.hpp"
 #define NC_MMPROJ_STB_IMPL
@@ -756,19 +757,12 @@ struct NcEngine::Impl {
         if (ec) std::filesystem::remove(tmp, ec);
     }
 
-    struct GdpLayerSnap {
-        std::vector<uint8_t> q_conv;
-        std::vector<uint8_t> k_conv;
-        std::vector<uint8_t> v_conv;
-        std::vector<uint8_t> ssm;
-    };
     struct PrefixCheckpoint {
         int pos = 0;
         int mtp_pos = 0;
         std::vector<int> tokens;
         std::vector<int> mtp_tokens;
-        std::vector<GdpLayerSnap> gdp;
-        std::vector<uint16_t> saved_last_h;
+        std::shared_ptr<const ram_cache::CheckpointState> state;
     };
     // ---- Elastic VRAM helpers (per-GPU VMM KV <-> MoE expert borrowing) ----
     static int64_t kv_chunks_for_bytes(int tokens, size_t row_bytes, uint64_t gran) {
@@ -851,6 +845,56 @@ struct NcEngine::Impl {
             return false;
         }
         return true;
+    }
+
+    // Phase 10 (#3): single span table for the fixed-layout middle section
+    // of the session blob (GDP states, last hidden, DSA KV, MTP KV).
+    // Serialize emits spans in table order; deserialize walks the same table
+    // for offsets - byte layout is identical to the pre-refactor format
+    // (header magic/version/config checks remain in deserialize_state).
+    struct StateSpan {
+        void* dev_ptr = nullptr; // nullptr only for LAST_H when absent
+        size_t bytes = 0;
+        int gpu_slot = 0;
+        enum Kind { GDP_Q, GDP_K, GDP_V, GDP_S, LAST_H, DSA_K, DSA_V, DSA_IDX, MTP_K, MTP_V, MTP_IDX } kind = GDP_Q;
+        int index = 0;
+    };
+    std::vector<StateSpan> build_state_spans(const NcConfig& cfg, int pos, int mtp_pos,
+                                             const std::vector<int>& gdp_gpu,
+                                             const std::vector<int>& dsa_gpu,
+                                             size_t kv_row_b, size_t idx_row_b) const {
+        const size_t q_bytes = (size_t)cfg.gdp_q_dim() * 3 * 2;
+        const size_t k_bytes = (size_t)cfg.gdp_k_dim() * 3 * 2;
+        const size_t v_bytes = (size_t)cfg.gdp_v_dim() * 3 * 2;
+        const size_t s_bytes = (size_t)cfg.gdp_n_v_heads * cfg.gdp_v_head_dim * cfg.gdp_qk_head_dim * sizeof(float);
+        std::vector<StateSpan> spans;
+        for (int gi = 0; gi < cfg.num_gdp_layers; ++gi) {
+            const auto& gs = gdp_states[(size_t)gi];
+            const int slot = (gi < (int)gdp_gpu.size()) ? gdp_gpu[(size_t)gi] : 0;
+            spans.push_back({gs.q_conv, q_bytes, slot, StateSpan::GDP_Q, gi});
+            spans.push_back({gs.k_conv, k_bytes, slot, StateSpan::GDP_K, gi});
+            spans.push_back({gs.v_conv, v_bytes, slot, StateSpan::GDP_V, gi});
+            spans.push_back({gs.ssm, s_bytes, slot, StateSpan::GDP_S, gi});
+        }
+        {
+            auto& gl = gpus.back();
+            spans.push_back({gl.d_saved_last_h, (size_t)cfg.dim * 2,
+                             (int)gpus.size() - 1, StateSpan::LAST_H, 0});
+        }
+        for (int di = 0; di < cfg.num_dsa_layers; ++di) {
+            const auto& dc = dsa_caches[(size_t)di];
+            const int slot = (di < (int)dsa_gpu.size()) ? dsa_gpu[(size_t)di] : 0;
+            spans.push_back({dc.k_cache, (size_t)pos * kv_row_b, slot, StateSpan::DSA_K, di});
+            spans.push_back({dc.v_cache, (size_t)pos * kv_row_b, slot, StateSpan::DSA_V, di});
+            spans.push_back({dc.idx_k_cache, (size_t)pos * idx_row_b, slot, StateSpan::DSA_IDX, di});
+        }
+        if (mtp.loaded) {
+            const auto& dc = mtp.cache;
+            spans.push_back({dc.k_cache, (size_t)mtp_pos * kv_row_b, mtp.gpu_slot, StateSpan::MTP_K, 0});
+            spans.push_back({dc.v_cache, (size_t)mtp_pos * kv_row_b, mtp.gpu_slot, StateSpan::MTP_V, 0});
+            spans.push_back({dc.idx_k_cache, (size_t)mtp_pos * idx_row_b, mtp.gpu_slot, StateSpan::MTP_IDX, 0});
+        }
+        return spans;
     }
 
     bool alloc_dsa_cache(GpuCtx& g, DsaCache& dc, const NcConfig& cfg, const NcEngineOpts& opts, std::string& err) {
@@ -972,7 +1016,7 @@ struct NcEngine::Impl {
         }
     }
 
-    static constexpr size_t kMaxCheckpoints = 4;
+    static constexpr size_t kMaxCheckpoints = 8;
     std::vector<PrefixCheckpoint> checkpoints;
     NcPrefixKvTracker prefix_kv;
     std::unique_ptr<strata::spec::SuffixDrafter> suffix_drafter;
@@ -4480,7 +4524,8 @@ bool NcEngine::save_prefix_checkpoint() {
     const size_t k_bytes = (size_t)cfg_.gdp_k_dim() * 3 * 2;
     const size_t v_bytes = (size_t)cfg_.gdp_v_dim() * 3 * 2;
     const size_t s_bytes = (size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim * sizeof(float);
-    cp.gdp.resize((size_t)cfg_.num_gdp_layers);
+    auto state = ram_cache::make_state();
+    state->gdp.resize((size_t)cfg_.num_gdp_layers);
 
     for (int b = 0; b < (int)impl_->blocks.size(); ++b) {
         const auto& bw = impl_->blocks[(size_t)b];
@@ -4488,7 +4533,7 @@ bool NcEngine::save_prefix_checkpoint() {
         auto& g = impl_->gpus[(size_t)bw.gpu_slot];
         NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
         const auto& gs = impl_->gdp_states[(size_t)bw.spec.gdp_idx];
-        auto& snap = cp.gdp[(size_t)bw.spec.gdp_idx];
+        auto& snap = state->gdp[(size_t)bw.spec.gdp_idx];
         snap.q_conv.resize(q_bytes);
         snap.k_conv.resize(k_bytes);
         snap.v_conv.resize(v_bytes);
@@ -4501,8 +4546,8 @@ bool NcEngine::save_prefix_checkpoint() {
 
     auto& gl = impl_->gpus.back();
     NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
-    cp.saved_last_h.resize((size_t)cfg_.dim);
-    NC_CUDA_CHECK(cudaMemcpyAsync(cp.saved_last_h.data(), gl.d_saved_last_h,
+    state->saved_last_h.resize((size_t)cfg_.dim);
+    NC_CUDA_CHECK(cudaMemcpyAsync(state->saved_last_h.data(), gl.d_saved_last_h,
                                   (size_t)cfg_.dim * 2, cudaMemcpyDeviceToHost, gl.stream));
 
     for (auto& g : impl_->gpus) {
@@ -4510,16 +4555,435 @@ bool NcEngine::save_prefix_checkpoint() {
         NC_CUDA_CHECK(cudaStreamSynchronize(g.stream));
     }
 
+    cp.state = std::move(state); // publish only after all D2H copies complete
     for (auto& existing : impl_->checkpoints) {
         if (existing.pos == cp.pos && existing.tokens == cp.tokens) {
             existing = std::move(cp);
             return true;
         }
     }
-    if (impl_->checkpoints.size() >= Impl::kMaxCheckpoints) {
+    const bool park = ram_cache::enabled(std::getenv("STRATA_NC_RAM_CACHE"),
+        opts_.conv_cache_mib, opts_.conv_cache_slots, opts_.conv_cache_spill_mib,
+        cfg_.is_gguf || impl_->mtp.loaded || has_mmproj());
+    if (impl_->checkpoints.size() >= (park ? Impl::kMaxCheckpoints : 4)) {
         impl_->checkpoints.erase(impl_->checkpoints.begin());
     }
     impl_->checkpoints.push_back(std::move(cp));
+    return true;
+}
+
+// ---- Session serialization (process-local conversation cache) ----
+// Blob layout (all little-endian native pods, definition order): fixed header, active tokens,
+// prefix-tracker token vectors, per-GDP-layer conv/ssm bytes, saved_last_h, then per-DSA-cache
+// K/V/indexer rows for [0,pos), then the MTP cache rows for [0,mtp_pos). Sizes of every section
+// derive from the header + cfg, so a truncated or foreign blob is refused before state is touched.
+
+namespace {
+struct NcSessionHeader {
+    char magic[8];
+    uint32_t version;
+    int32_t pos;
+    int32_t mtp_pos;
+    int32_t kv_type;
+    int32_t dim;
+    int32_t vocab;
+    int32_t num_gdp;
+    int32_t num_dsa;
+    int32_t n_blocks;
+    int64_t kv_tokens_len;
+    int64_t mtp_kv_tokens_len;
+};
+constexpr uint32_t kNcSessionVersion = 1;
+
+struct NcBlobReader {
+    const uint8_t* p = nullptr;
+    size_t n = 0;
+    size_t off = 0;
+    bool take(void* dst, size_t bytes) {
+        if (bytes > n - off) return false;
+        if (bytes) std::memcpy(dst, p + off, bytes);
+        off += bytes;
+        return true;
+    }
+    bool skip(size_t bytes) {
+        if (bytes > n - off) return false;
+        off += bytes;
+        return true;
+    }
+};
+}  // namespace
+
+bool NcEngine::capture_ram(ram_cache::Snapshot& out, size_t budget, std::string& err) {
+    ram_cache::Snapshot pending;
+    pending.tokens = active_tokens_;
+    if (!serialize_snapshot(pending.bytes, &pending, budget, err)) return false;
+    out = std::move(pending);
+    return true;
+}
+
+bool NcEngine::serialize_snapshot(std::vector<uint8_t>& out, ram_cache::Snapshot* ram,
+                                  size_t budget, std::string& err) {
+    const size_t kv_row_b = nc_kv_row_bytes(cfg_.head_dim, opts_.kv_type);
+    const size_t idx_row_b = (size_t)cfg_.dsa_head_dim * 2;
+    const int pos = cur_pos_;
+    const int mtp_pos = impl_->mtp.loaded ? impl_->mtp.pos : 0;
+    if (pos < 0 || mtp_pos < 0) { err = "session snapshot: negative position"; return false; }
+    if ((int)active_tokens_.size() != pos) { err = "session snapshot: active token count does not match position"; return false; }
+
+    std::vector<int> gdp_gpu((size_t)std::max(0, cfg_.num_gdp_layers), -1);
+    std::vector<int> dsa_gpu((size_t)std::max(0, cfg_.num_dsa_layers), -1);
+    for (const auto& bw : impl_->blocks) {
+        if (bw.spec.mixer == MixerKind::GDP && bw.spec.gdp_idx >= 0) gdp_gpu[(size_t)bw.spec.gdp_idx] = bw.gpu_slot;
+        if (bw.spec.mixer == MixerKind::DSA_MQA && bw.spec.dsa_idx >= 0) dsa_gpu[(size_t)bw.spec.dsa_idx] = bw.gpu_slot;
+    }
+
+    const auto spans = impl_->build_state_spans(cfg_, pos, mtp_pos, gdp_gpu, dsa_gpu, kv_row_b, idx_row_b);
+    size_t expected = 0;
+    const auto& cps = impl_->checkpoints;
+    bool compact = ram && !impl_->mtp.loaded && pos > 0 && !cps.empty() &&
+                   cps.size() <= Impl::kMaxCheckpoints && cps.back().pos == pos &&
+                   cps.back().mtp_pos == 0 && cps.back().mtp_tokens.empty() &&
+                   cps.back().tokens == active_tokens_;
+    if (compact) {
+        for (size_t i = 0; i + 1 < cps.size(); ++i) {
+            if (!ram->retain(cps[i].state)) { err = "RAM park: invalid checkpoint"; return false; }
+        }
+    }
+    auto prepare = [&]() {
+        if (!ram_cache::measure(sizeof(NcSessionHeader), active_tokens_.size(), impl_->prefix_kv.kv_tokens.size(),
+                                impl_->prefix_kv.mtp_kv_tokens.size(), spans, cps, expected, compact)) {
+            err = "session snapshot: size overflow";
+            return false;
+        }
+        return ram->prepare(expected, budget, err);
+    };
+    if (ram && !prepare()) return false;
+    auto put = [&](const void* src, size_t bytes) {
+        if (bytes) out.insert(out.end(), (const uint8_t*)src, (const uint8_t*)src + bytes);
+    };
+    auto put_pod = [&](const auto& v) { put(&v, sizeof(v)); };
+    std::vector<uint8_t> tmp;
+    auto copy_out = [&](const void* dev_ptr, size_t bytes, int gpu_slot) -> bool {
+        if (bytes == 0) return true;
+        if (dev_ptr == nullptr) { err = "session snapshot: missing device buffer"; return false; }
+        auto& g = impl_->gpus[(size_t)std::max(0, gpu_slot)];
+        if (cudaSetDevice(g.dev_id) != cudaSuccess) { err = "session snapshot: cannot select GPU"; return false; }
+        const size_t start = out.size();
+        if (ram) {
+            if (start > expected || bytes > expected - start) { err = "session snapshot: span overflow"; return false; }
+            out.resize(start + bytes);
+        } else tmp.assign(bytes, 0);
+        // For a RAM park this is the final slice. Synchronize before any
+        // further vector operation, exactly as for the temporary SAVE buffer.
+        const cudaError_t copy = cudaMemcpyAsync(ram ? out.data() + start : tmp.data(), dev_ptr, bytes,
+                                                 cudaMemcpyDeviceToHost, g.stream);
+        if (copy != cudaSuccess) {
+            err = std::string("session snapshot: D2H copy failed: ") + cudaGetErrorString(copy);
+            return false;
+        }
+        const cudaError_t sync = cudaStreamSynchronize(g.stream);
+        if (sync != cudaSuccess) {
+            err = std::string("session snapshot: stream sync failed: ") + cudaGetErrorString(sync);
+            return false;
+        }
+        if (!ram) put(tmp.data(), bytes);
+        return true;
+    };
+
+    NcSessionHeader h{};
+    std::memcpy(h.magic, "NCSESS01", 8);
+    h.version = kNcSessionVersion;
+    h.pos = pos;
+    h.mtp_pos = mtp_pos;
+    h.kv_type = (int32_t)opts_.kv_type;
+    h.dim = cfg_.dim;
+    h.vocab = cfg_.vocab_size;
+    h.num_gdp = cfg_.num_gdp_layers;
+    h.num_dsa = cfg_.num_dsa_layers;
+    h.n_blocks = cfg_.num_blocks();
+    h.kv_tokens_len = (int64_t)impl_->prefix_kv.kv_tokens.size();
+    h.mtp_kv_tokens_len = (int64_t)impl_->prefix_kv.mtp_kv_tokens.size();
+    put_pod(h);
+    put(active_tokens_.data(), (size_t)pos * sizeof(int));
+    put(impl_->prefix_kv.kv_tokens.data(), impl_->prefix_kv.kv_tokens.size() * sizeof(int));
+    put(impl_->prefix_kv.mtp_kv_tokens.data(), impl_->prefix_kv.mtp_kv_tokens.size() * sizeof(int));
+    const size_t live_begin = out.size();
+    size_t live_end = live_begin;
+    {   // Phase 10 (#3): fixed-layout middle section from the shared span table
+        for (const auto& sp : spans) {
+            if (sp.dev_ptr == nullptr) { // LAST_H absent: emit zeros (pre-refactor semantics)
+                out.insert(out.end(), sp.bytes, uint8_t{0});
+            } else if (!copy_out(sp.dev_ptr, sp.bytes, sp.gpu_slot)) {
+                return false;
+            }
+            if (sp.kind == Impl::StateSpan::LAST_H) live_end = out.size();
+        }
+    }
+    if (compact) {
+        compact = ram_cache::matches_live(*cps.back().state, out.data() + live_begin, live_end - live_begin);
+        if (compact) std::memcpy(out.data(), ram->ref_count() ? "NCRAM014" : "NCRAM011", 8);
+        else {
+            ram->clear_refs();
+            if (!prepare()) return false; // literal fallback, no second D2H
+        }
+    }
+    // Checkpoint ring (host-side GDP snapshots + token vectors): restoring these brings back the
+    // standing-prefix checkpoint, so a fresh conversation reuses the standing KV after a restart
+    // exactly as it does in-process.
+    put_pod((uint32_t)cps.size());
+    for (size_t i = 0; i < cps.size(); ++i) {
+        const auto& cp = cps[i];
+        put_pod((int32_t)cp.pos);
+        put_pod((int32_t)cp.mtp_pos);
+        put_pod((uint32_t)cp.tokens.size());
+        put_pod((uint32_t)cp.mtp_tokens.size());
+        put(cp.tokens.data(), cp.tokens.size() * sizeof(int));
+        put(cp.mtp_tokens.data(), cp.mtp_tokens.size() * sizeof(int));
+        if (compact) {
+            if (i + 1 < cps.size()) put_pod(ram->ticket(i));
+            continue;
+        }
+        for (const auto& snap : cp.state->gdp) {
+            put(snap.q_conv.data(), snap.q_conv.size());
+            put(snap.k_conv.data(), snap.k_conv.size());
+            put(snap.v_conv.data(), snap.v_conv.size());
+            put(snap.ssm.data(), snap.ssm.size());
+        }
+        put(cp.state->saved_last_h.data(), cp.state->saved_last_h.size() * sizeof(uint16_t));
+    }
+    if (ram && out.size() != expected) { err = "session snapshot: inconsistent size"; return false; }
+    return true;
+}
+
+bool NcEngine::restore_ram(const ram_cache::Snapshot& ram, std::string& err) {
+    return deserialize_snapshot(ram.bytes.data(), ram.bytes.size(), &ram, err);
+}
+
+bool NcEngine::deserialize_snapshot(const uint8_t* data, size_t size, const ram_cache::Snapshot* ram,
+                                    std::string& err) {
+    NcBlobReader r{data, size, 0};
+    NcSessionHeader h{};
+    if (!r.take(&h, sizeof(h))) { err = "session restore: truncated header"; return false; }
+    const bool shared = ram && ram->ref_count() > 0;
+    const bool compact = ram && !impl_->mtp.loaded && h.mtp_pos == 0 && h.pos > 0 &&
+                         std::memcmp(h.magic, shared ? "NCRAM014" : "NCRAM011", 8) == 0;
+    if (shared && !compact) { err = "RAM restore: unexpected reference table"; return false; }
+    if ((!compact && std::memcmp(h.magic, "NCSESS01", 8) != 0) || h.version != kNcSessionVersion) {
+        err = "session restore: not an nc session file (bad magic/version)"; return false;
+    }
+    if (h.dim != cfg_.dim || h.vocab != cfg_.vocab_size || h.num_gdp != cfg_.num_gdp_layers ||
+        h.num_dsa != cfg_.num_dsa_layers || h.n_blocks != cfg_.num_blocks() || h.kv_type != (int32_t)opts_.kv_type) {
+        err = "session restore: session was saved for a different model/configuration";
+        return false;
+    }
+    if (h.pos < 0 || h.pos > opts_.max_ctx || h.mtp_pos < 0 || h.mtp_pos > opts_.max_ctx ||
+        h.kv_tokens_len < 0 || h.kv_tokens_len > 2 * (int64_t)opts_.max_ctx ||
+        h.mtp_kv_tokens_len < 0 || h.mtp_kv_tokens_len > 2 * (int64_t)opts_.max_ctx) {
+        err = "session restore: implausible lengths in header";
+        return false;
+    }
+    const size_t q_bytes = (size_t)cfg_.gdp_q_dim() * 3 * 2;
+    const size_t k_bytes = (size_t)cfg_.gdp_k_dim() * 3 * 2;
+    const size_t v_bytes = (size_t)cfg_.gdp_v_dim() * 3 * 2;
+    const size_t s_bytes = (size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim * sizeof(float);
+    const size_t kv_row_b = nc_kv_row_bytes(cfg_.head_dim, opts_.kv_type);
+    const size_t idx_row_b = (size_t)cfg_.dsa_head_dim * 2;
+    // Exact size is verified by the bounds-checked reader plus the final offset==size check
+    // after the checkpoint section (its length is data-dependent, so no upfront total).}
+
+    std::vector<int> active((size_t)h.pos), kv_tokens((size_t)h.kv_tokens_len), mtp_tokens((size_t)h.mtp_kv_tokens_len);
+    if (!r.take(active.data(), active.size() * sizeof(int)) ||
+        !r.take(kv_tokens.data(), kv_tokens.size() * sizeof(int)) ||
+        !r.take(mtp_tokens.data(), mtp_tokens.size() * sizeof(int))) { err = "session restore: truncated token vectors"; return false; }
+    if (ram && active != ram->tokens) { err = "RAM restore: prefix mismatch"; return false; }
+    const size_t live_begin = r.off;
+    struct Span { size_t off = 0; size_t bytes = 0; };
+    struct GdpSpan { Span q, k, v, s; };
+    struct DsaSpan { size_t k, v, idx; };
+    // Phase 10 (#3): offsets walked from the same span table serialize emits.
+    size_t h_off = 0;
+    std::vector<GdpSpan> gdp_spans((size_t)std::max(0, h.num_gdp));
+    std::vector<DsaSpan> dsa_spans((size_t)std::max(0, h.num_dsa));
+    DsaSpan mtp_span{0, 0, 0};
+    {
+        std::vector<int> gdp_gpu0((size_t)std::max(0, cfg_.num_gdp_layers), 0);
+        std::vector<int> dsa_gpu0((size_t)std::max(0, cfg_.num_dsa_layers), 0);
+        const auto spans = impl_->build_state_spans(cfg_, h.pos, h.mtp_pos, gdp_gpu0, dsa_gpu0, kv_row_b, idx_row_b);
+        size_t cur = r.off;
+        for (const auto& sp : spans) {
+            const char* what = "state";
+            switch (sp.kind) {
+                case Impl::StateSpan::GDP_Q: case Impl::StateSpan::GDP_K:
+                case Impl::StateSpan::GDP_V: case Impl::StateSpan::GDP_S:
+                    what = "GDP state"; break;
+                case Impl::StateSpan::LAST_H: what = "hidden state"; break;
+                case Impl::StateSpan::DSA_K: case Impl::StateSpan::DSA_V:
+                case Impl::StateSpan::DSA_IDX: what = "DSA KV"; break;
+                case Impl::StateSpan::MTP_K: case Impl::StateSpan::MTP_V:
+                case Impl::StateSpan::MTP_IDX: what = "MTP KV"; break;
+            }
+            if (!r.skip(sp.bytes)) { err = std::string("session restore: truncated ") + what; return false; }
+            switch (sp.kind) {
+                case Impl::StateSpan::GDP_Q: gdp_spans[(size_t)sp.index].q = {cur, sp.bytes}; break;
+                case Impl::StateSpan::GDP_K: gdp_spans[(size_t)sp.index].k = {cur, sp.bytes}; break;
+                case Impl::StateSpan::GDP_V: gdp_spans[(size_t)sp.index].v = {cur, sp.bytes}; break;
+                case Impl::StateSpan::GDP_S: gdp_spans[(size_t)sp.index].s = {cur, sp.bytes}; break;
+                case Impl::StateSpan::LAST_H: h_off = cur; break;
+                case Impl::StateSpan::DSA_K: dsa_spans[(size_t)sp.index].k = cur; break;
+                case Impl::StateSpan::DSA_V: dsa_spans[(size_t)sp.index].v = cur; break;
+                case Impl::StateSpan::DSA_IDX: dsa_spans[(size_t)sp.index].idx = cur; break;
+                case Impl::StateSpan::MTP_K: mtp_span.k = cur; break;
+                case Impl::StateSpan::MTP_V: mtp_span.v = cur; break;
+                case Impl::StateSpan::MTP_IDX: mtp_span.idx = cur; break;
+            }
+            cur += sp.bytes;
+        }
+    }
+    uint32_t cp_count = 0;
+    if (!r.take(&cp_count, sizeof(cp_count)) || cp_count > 64) { err = "session restore: truncated checkpoint ring"; return false; }
+    if (compact && (cp_count != ram->ref_count() + 1 || cp_count > Impl::kMaxCheckpoints)) {
+        err = "RAM restore: invalid checkpoint count"; return false;
+    }
+    std::vector<Impl::PrefixCheckpoint> parsed_cps;
+    parsed_cps.reserve(cp_count);
+    for (uint32_t ci = 0; ci < cp_count; ++ci) {
+        Impl::PrefixCheckpoint cp;
+        int32_t cp_pos = 0, cp_mtp_pos = 0;
+        uint32_t tok_len = 0, mtp_tok_len = 0;
+        if (!r.take(&cp_pos, sizeof(cp_pos)) || !r.take(&cp_mtp_pos, sizeof(cp_mtp_pos)) ||
+            !r.take(&tok_len, sizeof(tok_len)) || !r.take(&mtp_tok_len, sizeof(mtp_tok_len))) {
+            err = "session restore: truncated checkpoint header"; return false;
+        }
+        if (cp_pos < 0 || cp_pos > opts_.max_ctx || tok_len != (uint32_t)cp_pos ||
+            cp_mtp_pos < 0 || mtp_tok_len > (uint32_t)opts_.max_ctx) {
+            err = "session restore: implausible checkpoint lengths"; return false;
+        }
+        cp.pos = cp_pos;
+        cp.mtp_pos = cp_mtp_pos;
+        cp.tokens.assign(tok_len, 0);
+        cp.mtp_tokens.assign(mtp_tok_len, 0);
+        if (!r.take(cp.tokens.data(), cp.tokens.size() * sizeof(int)) ||
+            !r.take(cp.mtp_tokens.data(), cp.mtp_tokens.size() * sizeof(int))) {
+            err = "session restore: truncated checkpoint tokens"; return false;
+        }
+        const bool from_live = compact && ci + 1 == cp_count;
+        if (shared && !from_live) {
+            uint64_t ticket = 0;
+            if (!r.take(&ticket, sizeof(ticket)) || !(cp.state = ram->reference(ci, ticket)) ||
+                !cp.state->valid(cfg_.num_gdp_layers, cfg_.dim, q_bytes, k_bytes, v_bytes, s_bytes)) {
+                err = "RAM restore: missing or mismatched checkpoint reference"; return false;
+            }
+            parsed_cps.push_back(std::move(cp));
+            continue;
+        }
+        if (from_live && (cp.pos != h.pos || cp.mtp_pos || !cp.mtp_tokens.empty() || cp.tokens != active)) {
+            err = "RAM restore: final checkpoint does not match the active prefix"; return false;
+        }
+        // Re-read only the recurrent and hidden spans. The main reader
+        // must still finish exactly at the end of the compact image.
+        NcBlobReader live{data, h_off + (size_t)cfg_.dim * 2, live_begin};
+        auto& state = from_live ? live : r;
+        auto payload = ram_cache::make_state();
+        payload->gdp.resize((size_t)cfg_.num_gdp_layers);
+        for (auto& snap : payload->gdp) {
+            snap.q_conv.assign(q_bytes, 0);
+            snap.k_conv.assign(k_bytes, 0);
+            snap.v_conv.assign(v_bytes, 0);
+            snap.ssm.assign(s_bytes, 0);
+            if (!state.take(snap.q_conv.data(), q_bytes) || !state.take(snap.k_conv.data(), k_bytes) ||
+                !state.take(snap.v_conv.data(), v_bytes) || !state.take(snap.ssm.data(), s_bytes)) {
+                err = "session restore: truncated checkpoint GDP state"; return false;
+            }
+        }
+        payload->saved_last_h.assign((size_t)cfg_.dim, 0);
+        if (!state.take(payload->saved_last_h.data(), (size_t)cfg_.dim * 2) || (from_live && live.off != live.n)) {
+            err = "session restore: truncated checkpoint hidden state"; return false;
+        }
+        cp.state = std::move(payload);
+        parsed_cps.push_back(std::move(cp));
+    }
+    if (r.off != size) { err = "session restore: trailing bytes"; return false; }
+
+    std::vector<int> gdp_gpu((size_t)std::max(0, cfg_.num_gdp_layers), -1);
+    std::vector<int> dsa_gpu((size_t)std::max(0, cfg_.num_dsa_layers), -1);
+    for (const auto& bw : impl_->blocks) {
+        if (bw.spec.mixer == MixerKind::GDP && bw.spec.gdp_idx >= 0) gdp_gpu[(size_t)bw.spec.gdp_idx] = bw.gpu_slot;
+        if (bw.spec.mixer == MixerKind::DSA_MQA && bw.spec.dsa_idx >= 0) dsa_gpu[(size_t)bw.spec.dsa_idx] = bw.gpu_slot;
+    }
+
+    reset_state();
+    impl_->checkpoints.clear();   // replaced from the blob below
+    if (!impl_->ensure_kv_mapped(std::max(h.pos, h.mtp_pos), cfg_, opts_, stats_, err)) return false;
+
+    auto copy_in = [&](const uint8_t* src, void* dev_ptr, size_t bytes, int gpu_slot,
+                       const NcVmmRange* mapping = nullptr) -> bool {
+        if (bytes == 0) return true;
+        if (dev_ptr == nullptr) { err = "session restore: missing device buffer"; return false; }
+        auto& g = impl_->gpus[(size_t)std::max(0, gpu_slot)];
+        NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
+        cudaError_t copy;
+#if !defined(STRATA_USE_HIP)
+        if (mapping && mapping->base()) {
+            if (mapping->base() != dev_ptr) { err = "session restore: wrong KV mapping"; return false; }
+            copy = mapping->upload_prefix(src, bytes, g.stream);
+        } else
+#endif
+        {
+            copy = cudaMemcpyAsync(dev_ptr, src, bytes, cudaMemcpyHostToDevice, g.stream);
+        }
+        if (copy != cudaSuccess) {
+            err = std::string("session restore: H2D copy failed: ") + cudaGetErrorString(copy);
+            return false;
+        }
+        return true;
+    };
+    for (int gi = 0; gi < h.num_gdp; ++gi) {
+        auto& gs = impl_->gdp_states[(size_t)gi];
+        const int slot = gdp_gpu[(size_t)gi];
+        const auto& sp = gdp_spans[(size_t)gi];
+        if (!copy_in(data + sp.q.off, gs.q_conv, sp.q.bytes, slot) ||
+            !copy_in(data + sp.k.off, gs.k_conv, sp.k.bytes, slot) ||
+            !copy_in(data + sp.v.off, gs.v_conv, sp.v.bytes, slot) ||
+            !copy_in(data + sp.s.off, gs.ssm, sp.s.bytes, slot)) return false;
+    }
+    {
+        auto& gl = impl_->gpus.back();
+        if (gl.d_saved_last_h != nullptr &&
+            !copy_in(data + h_off, gl.d_saved_last_h, (size_t)cfg_.dim * 2, (int)impl_->gpus.size() - 1)) return false;
+    }
+    for (int di = 0; di < h.num_dsa; ++di) {
+        const auto& dc = impl_->dsa_caches[(size_t)di];
+        const int slot = dsa_gpu[(size_t)di];
+        const auto& sp = dsa_spans[(size_t)di];
+        if (!copy_in(data + sp.k, dc.k_cache, (size_t)h.pos * kv_row_b, slot, &dc.k_vmm) ||
+            !copy_in(data + sp.v, dc.v_cache, (size_t)h.pos * kv_row_b, slot, &dc.v_vmm) ||
+            !copy_in(data + sp.idx, dc.idx_k_cache, (size_t)h.pos * idx_row_b, slot, &dc.idx_vmm)) return false;
+    }
+    if (impl_->mtp.loaded) {
+        const auto& dc = impl_->mtp.cache;
+        const int slot = impl_->mtp.gpu_slot;
+        if (!copy_in(data + mtp_span.k, dc.k_cache, (size_t)h.mtp_pos * kv_row_b, slot, &dc.k_vmm) ||
+            !copy_in(data + mtp_span.v, dc.v_cache, (size_t)h.mtp_pos * kv_row_b, slot, &dc.v_vmm) ||
+            !copy_in(data + mtp_span.idx, dc.idx_k_cache, (size_t)h.mtp_pos * idx_row_b, slot, &dc.idx_vmm)) return false;
+    }
+    for (auto& g : impl_->gpus) {
+        cudaSetDevice(g.dev_id);
+        if (cudaStreamSynchronize(g.stream) != cudaSuccess) {
+            err = std::string("session restore: stream sync failed: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+    }
+    cur_pos_ = h.pos;
+    active_tokens_ = std::move(active);
+    impl_->prefix_kv.kv_tokens = std::move(kv_tokens);
+    impl_->prefix_kv.mtp_kv_tokens = std::move(mtp_tokens);
+    if (impl_->mtp.loaded) impl_->mtp.pos = h.mtp_pos;
+    impl_->checkpoints = std::move(parsed_cps);
+    if (impl_->suffix_drafter) {
+        impl_->suffix_drafter->reset();
+        impl_->suffix_synced_len = 0;
+        impl_->sync_suffix_and_append(active_tokens_, -1);
+    }
     return true;
 }
 
@@ -4576,7 +5040,7 @@ int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& er
         auto& g = impl_->gpus[(size_t)bw.gpu_slot];
         if (!cuda_chk(cudaSetDevice(g.dev_id))) return -1;
         auto& gs = impl_->gdp_states[(size_t)bw.spec.gdp_idx];
-        const auto& snap = best->gdp[(size_t)bw.spec.gdp_idx];
+        const auto& snap = best->state->gdp[(size_t)bw.spec.gdp_idx];
         if (!cuda_chk(cudaMemcpyAsync(gs.q_conv, snap.q_conv.data(), q_bytes, cudaMemcpyHostToDevice, g.stream))) return -1;
         if (!cuda_chk(cudaMemcpyAsync(gs.k_conv, snap.k_conv.data(), k_bytes, cudaMemcpyHostToDevice, g.stream))) return -1;
         if (!cuda_chk(cudaMemcpyAsync(gs.v_conv, snap.v_conv.data(), v_bytes, cudaMemcpyHostToDevice, g.stream))) return -1;
@@ -4585,7 +5049,7 @@ int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& er
 
     auto& gl = impl_->gpus.back();
     if (!cuda_chk(cudaSetDevice(gl.dev_id))) return -1;
-    if (!cuda_chk(cudaMemcpyAsync(gl.d_saved_last_h, best->saved_last_h.data(),
+    if (!cuda_chk(cudaMemcpyAsync(gl.d_saved_last_h, best->state->saved_last_h.data(),
                                   (size_t)cfg_.dim * 2, cudaMemcpyHostToDevice, gl.stream))) return -1;
 
     for (auto& g : impl_->gpus) {
