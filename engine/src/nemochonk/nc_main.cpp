@@ -564,6 +564,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
 
                 eng.reset_stats();
                 auto t0 = std::chrono::steady_clock::now();
+                eng.edit_pp8_begin(reused, delta);  // STRATA_NC_EDIT_PP8: no-op unless opted in
                 int off = 0;
                 while (off < delta) {
                     if (is_stopped()) {
@@ -594,6 +595,10 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                     std::printf("PP %d %zu %.2f %.2f\n", reused + off, ids.size(), cur_pp_ms, pp_tps);
                     std::fflush(stdout);
                 }
+                // Complete fresh prefill only: an interrupted prefill keeps
+                // its partial profile counts and must never swap.
+                if (prefill_err || stopped_prefill || is_stopped()) eng.edit_pp8_cancel();
+                else eng.edit_pp8_finish(delta);
                 if (prefill_err) continue;
 
                 pp_ms = std::chrono::duration<double, std::milli>(

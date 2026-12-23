@@ -2,6 +2,7 @@
 // Supports Mistral 5 NemoChonk-Nano-95B AND NemoChonk-Flash-422B (BF16 + FP8-E4M3 block-32 dense,
 // MXFP4 + Strata S4_K/S3_K/S2_K routed experts, GDP, DSA MQA, Wide Residual, MTP).
 #include "nc_engine.hpp"
+#include "nc_edit_pp8.hpp"
 #include "nc_elastic.hpp"
 #define NC_MMPROJ_STB_IMPL
 #include "nc_mmproj.hpp"
@@ -11,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -658,6 +660,8 @@ struct NcEngine::Impl {
     bool seg_graphs_on = false;     // --cuda-graph / STRATA_NC_CUDA_GRAPH
     bool capturing = false;         // a segment is being captured on the current GPU's stream
     bool defer_final_sync = false;  // MTP verify: forward_tokens leaves the last stream sync to the caller
+    // STRATA_NC_EDIT_PP8 route-count snapshot taken by edit_pp8_begin.
+    std::vector<std::vector<uint64_t>> edit_pp8_before;
 
     // Run `body` (work enqueued on g.stream only, no host waits) as a CUDA graph keyed by `key`: captured on first
     // use, replayed after. A capture that fails (an op that cannot be captured) marks the key and runs eagerly.
@@ -3074,6 +3078,7 @@ NcEngine::~NcEngine() { unload(); }
 
 void NcEngine::unload() {
     if (!impl_) return;
+    edit_pp8_cancel();
     if (!impl_->eprof_path.empty() && cfg_.num_moe_layers > 0 && cfg_.num_experts > 0) {
         std::vector<uint64_t> merged((size_t)cfg_.num_moe_layers * cfg_.num_experts, 0);
         Impl::read_eprof_file(impl_->eprof_path, cfg_.num_moe_layers, cfg_.num_experts, merged);
@@ -4219,9 +4224,137 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     return true;
 }
 
+// STRATA_NC_EDIT_PP8: rebalance expert placement once after a fresh
+// prefill. Use only the single-GPU native Nano text path, with a
+// fixed expert pool and a host copy of each MXFP4 expert.
+void NcEngine::edit_pp8_begin(int reused, int rows) {
+    if (!impl_) return;
+    edit_pp8_cancel();
+#if !defined(STRATA_USE_HIP)
+    if (!edit_pp8::eligible(reused, rows, max_chunk())) return;
+    if (!edit_pp8::env_enabled(std::getenv("STRATA_NC_EDIT_PP8"))) return;
+    auto& x = *impl_;
+    if (cur_pos_ != 0 || x.is_gguf || x.gpus.size() != 1 || x.peer.active() ||
+        x.capturing || x.mtp.loaded || opts_.elastic)
+        return;
+    if (opts_.promote_thresh != 3 && opts_.promote_thresh != 6) return;
+    auto& g = x.gpus.front();
+    if (!g.elastic_moes.empty() || g.copy_stream == nullptr) return;
+    const int experts = cfg_.num_experts;
+    for (int i = 0; i < GpuCtx::PROMO_RING; ++i)
+        if (!g.h_promo_ring[i] || !g.promo_ring_ev[i]) return;
+    if (experts != 512 || cfg_.num_experts_per_tok != 10 ||
+        cfg_.num_moe_layers != 28 || cfg_.expert_latent_dim != 768) return;
+    std::vector<std::vector<uint64_t>> snapshot;
+    snapshot.reserve(x.blocks.size());
+    for (const auto& bw : x.blocks) {
+        if (bw.spec.ffn != FfnKind::MOE) continue;
+        const auto& m = bw.moe;
+        if (bw.gpu_slot != 0 || m.peer_vram_slots != 0 || m.pinned_mxfp4_no_host ||
+            !m.host_arena || !m.d_expert_pool || m.eb.total() > x.max_eb_total)
+            return;
+        if (m.vram_slots <= 0 || m.vram_slots != (int)m.slot_to_expert.size() ||
+            (int)m.profile_hits.size() != experts || (int)m.slices.size() != experts ||
+            m.eb.total() == 0 || m.host_arena_bytes != (size_t)experts * m.eb.total() ||
+            !edit_pp8::maps_consistent(m))
+            return;
+        for (const auto& slice : m.slices)
+            if (slice.fmt != ExpertFmt::MXFP4) return;  // tested safetensors layout only
+        snapshot.push_back(m.profile_hits);
+    }
+    if (snapshot.size() != (size_t)cfg_.num_moe_layers) return;
+    impl_->edit_pp8_before = std::move(snapshot);
+#endif
+}
+
+void NcEngine::edit_pp8_cancel() {
+    if (!impl_) return;
+    impl_->edit_pp8_before.clear();
+}
+
+void NcEngine::edit_pp8_finish(int rows) {
+    if (!impl_ || impl_->edit_pp8_before.empty()) return;
+    // Disarm before any return below: one snapshot can never fire twice.
+    std::vector<std::vector<uint64_t>> before = std::move(impl_->edit_pp8_before);
+    impl_->edit_pp8_before.clear();
+    auto& x = *impl_;
+    if (!edit_pp8::eligible(0, rows, max_chunk()) || cur_pos_ != rows || x.capturing ||
+        x.defer_final_sync || cfg_.num_experts_per_tok <= 0 || x.gpus.size() != 1)
+        return;
+    auto& g = x.gpus.front();
+    if (g.copy_stream == nullptr) return;
+    // Never continue with slot bytes that may disagree with the maps.
+    auto checked = [](cudaError_t err) {
+        if (err != cudaSuccess) {
+            std::fprintf(stderr, "[nc] STRATA_NC_EDIT_PP8 CUDA error: %s\n",
+                         cudaGetErrorString(err));
+            std::abort();
+        }
+    };
+    checked(cudaSetDevice(g.dev_id));
+    checked(cudaStreamSynchronize(g.stream));
+    checked(cudaStreamSynchronize(g.copy_stream));
+
+    struct Pending {
+        MoeLayerWeights* layer;
+        std::vector<edit_pp8::Swap> swaps;
+    };
+    std::vector<Pending> transfers;
+    const uint64_t expected = (uint64_t)rows * (uint64_t)cfg_.num_experts_per_tok;
+    size_t index = 0;
+    for (auto& bw : x.blocks) {
+        if (bw.spec.ffn != FfnKind::MOE) continue;
+        auto& m = bw.moe;
+        if (index >= before.size()) return;
+        x.commit_moe_promotions(m);
+        if (m.promo_in_flight || m.promo_count != 0) return;
+        std::vector<edit_pp8::Swap> picks;
+        if (!edit_pp8::select_swaps(m, before[index].data(), before[index].size(), expected, picks))
+            return;
+        ++index;
+        for (const auto& p : picks) {
+            const auto& src = m.slices[(size_t)p.new_id];
+            if (src.fmt != ExpertFmt::MXFP4 || src.nbytes != m.eb.total() ||
+                src.w1_off != (size_t)p.new_id * m.eb.total() ||
+                src.w1_off + m.eb.total() > m.host_arena_bytes)
+                return;
+        }
+        if (!picks.empty()) transfers.push_back({&m, std::move(picks)});
+    }
+    if (index != before.size()) return;
+
+    for (const auto& item : transfers) {
+        const MoeLayerWeights& m = *item.layer;
+        for (const auto& p : item.swaps) {
+            // The arena is pageable. Reuse the pinned promotion ring,
+            // waiting for each prior transfer before refilling its slot.
+            const int ri = g.promo_ring_cur;
+            checked(cudaEventSynchronize(g.promo_ring_ev[ri]));
+            std::memcpy(g.h_promo_ring[ri], m.host_w1_p(p.new_id), m.eb.total());
+            checked(cudaMemcpyAsync(m.gpu_slot_base(p.slot, m.eb), g.h_promo_ring[ri],
+                                    m.eb.total(), cudaMemcpyHostToDevice, g.copy_stream));
+            checked(cudaEventRecord(g.promo_ring_ev[ri], g.copy_stream));
+            g.promo_ring_cur = (ri + 1) % GpuCtx::PROMO_RING;
+        }
+    }
+    checked(cudaStreamSynchronize(g.copy_stream));
+    size_t moved = 0;
+    for (auto& item : transfers) {
+        if (!edit_pp8::publish_swaps(*item.layer, item.swaps)) {
+            std::fprintf(stderr, "[nc] STRATA_NC_EDIT_PP8 publish invariant failed\n");
+            std::abort();
+        }
+        moved += item.swaps.size();
+    }
+    std::fprintf(stderr, "[nc] edit_pp8: rows=%d layers=%zu swaps=%zu\n",
+                 rows, transfers.size(), moved);
+}
+
 void NcEngine::reset_state() {
     cur_pos_ = 0;
     active_tokens_.clear();
+    // A reset between begin and finish invalidates the route counts.
+    edit_pp8_cancel();
     if (impl_->suffix_drafter) {
         impl_->suffix_drafter->reset();
         impl_->suffix_synced_len = 0;

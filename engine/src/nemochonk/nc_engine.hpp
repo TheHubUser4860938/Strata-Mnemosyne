@@ -335,6 +335,12 @@ public:
     const NcPlacementSummary& placement() const { return placement_; }
     const NcStats& stats() const { return stats_; }
     void reset_stats() { stats_.reset(); }
+    // Native text pipe only. Snapshot route counts for a fresh prompt
+    // that fits one chunk. On success swap up to eight slots per layer;
+    // on interruption discard the snapshot without changing placement.
+    void edit_pp8_begin(int reused, int rows);
+    void edit_pp8_finish(int rows);
+    void edit_pp8_cancel();
     int cur_pos() const { return cur_pos_; }
     int max_ctx() const { return opts_.max_ctx; }
     int max_chunk() const { return opts_.max_chunk; }
