@@ -3,6 +3,7 @@
 // MXFP4 + Strata S4_K/S3_K/S2_K routed experts, GDP, DSA MQA, Wide Residual, MTP).
 #include "nc_engine.hpp"
 #include "nc_edit_pp8.hpp"
+#include "nc_ram_cache.hpp"
 #include "nc_dmtp5_load.hpp"
 #include "nc_toggles.cuh" // Phase 8: frozen toggle table
 #include "nc_elastic.hpp"
@@ -6220,10 +6221,19 @@ struct NcBlobReader {
 }  // namespace
 
 bool NcEngine::serialize_state(std::vector<uint8_t>& out, std::string& err) {
-    const size_t q_bytes = (size_t)cfg_.gdp_q_dim() * 3 * 2;
-    const size_t k_bytes = (size_t)cfg_.gdp_k_dim() * 3 * 2;
-    const size_t v_bytes = (size_t)cfg_.gdp_v_dim() * 3 * 2;
-    const size_t s_bytes = (size_t)cfg_.gdp_n_v_heads * cfg_.gdp_v_head_dim * cfg_.gdp_qk_head_dim * sizeof(float);
+    return serialize_snapshot(out, nullptr, 0, err);
+}
+
+bool NcEngine::capture_ram(ram_cache::Snapshot& out, size_t budget, std::string& err) {
+    ram_cache::Snapshot pending;
+    pending.tokens = active_tokens_;
+    if (!serialize_snapshot(pending.bytes, &pending, budget, err)) return false;
+    out = std::move(pending);
+    return true;
+}
+
+bool NcEngine::serialize_snapshot(std::vector<uint8_t>& out, ram_cache::Snapshot* ram,
+                                  size_t budget, std::string& err) {
     const size_t kv_row_b = nc_kv_row_bytes(cfg_.head_dim, opts_.kv_type);
     const size_t idx_row_b = (size_t)cfg_.dsa_head_dim * 2;
     const int pos = cur_pos_;
@@ -6238,24 +6248,45 @@ bool NcEngine::serialize_state(std::vector<uint8_t>& out, std::string& err) {
         if (bw.spec.mixer == MixerKind::DSA_MQA && bw.spec.dsa_idx >= 0) dsa_gpu[(size_t)bw.spec.dsa_idx] = bw.gpu_slot;
     }
 
-    auto put = [&](const void* src, size_t bytes) { out.insert(out.end(), (const uint8_t*)src, (const uint8_t*)src + bytes); };
+    const auto spans = impl_->build_state_spans(cfg_, pos, mtp_pos, gdp_gpu, dsa_gpu, kv_row_b, idx_row_b);
+    size_t expected = 0;
+    if (ram) {
+        if (!ram_cache::measure(sizeof(NcSessionHeader), active_tokens_.size(), impl_->prefix_kv.kv_tokens.size(),
+                                impl_->prefix_kv.mtp_kv_tokens.size(), spans, impl_->checkpoints, expected)) {
+            err = "session snapshot: size overflow";
+            return false;
+        }
+        if (!ram->prepare(expected, budget, err)) return false;
+    }
+    auto put = [&](const void* src, size_t bytes) {
+        if (bytes) out.insert(out.end(), (const uint8_t*)src, (const uint8_t*)src + bytes);
+    };
     auto put_pod = [&](const auto& v) { put(&v, sizeof(v)); };
     std::vector<uint8_t> tmp;
     auto copy_out = [&](const void* dev_ptr, size_t bytes, int gpu_slot) -> bool {
         if (bytes == 0) return true;
         if (dev_ptr == nullptr) { err = "session snapshot: missing device buffer"; return false; }
         auto& g = impl_->gpus[(size_t)std::max(0, gpu_slot)];
-        cudaSetDevice(g.dev_id);
-        tmp.assign(bytes, 0);
-        if (cudaMemcpyAsync(tmp.data(), dev_ptr, bytes, cudaMemcpyDeviceToHost, g.stream) != cudaSuccess) {
-            err = std::string("session snapshot: D2H copy failed: ") + cudaGetErrorString(cudaGetLastError());
+        if (cudaSetDevice(g.dev_id) != cudaSuccess) { err = "session snapshot: cannot select GPU"; return false; }
+        const size_t start = out.size();
+        if (ram) {
+            if (start > expected || bytes > expected - start) { err = "session snapshot: span overflow"; return false; }
+            out.resize(start + bytes);
+        } else tmp.assign(bytes, 0);
+        // For a RAM park this is the final slice. Synchronize before any
+        // further vector operation, exactly as for the temporary SAVE buffer.
+        const cudaError_t copy = cudaMemcpyAsync(ram ? out.data() + start : tmp.data(), dev_ptr, bytes,
+                                                 cudaMemcpyDeviceToHost, g.stream);
+        if (copy != cudaSuccess) {
+            err = std::string("session snapshot: D2H copy failed: ") + cudaGetErrorString(copy);
             return false;
         }
-        if (cudaStreamSynchronize(g.stream) != cudaSuccess) {
-            err = std::string("session snapshot: stream sync failed: ") + cudaGetErrorString(cudaGetLastError());
+        const cudaError_t sync = cudaStreamSynchronize(g.stream);
+        if (sync != cudaSuccess) {
+            err = std::string("session snapshot: stream sync failed: ") + cudaGetErrorString(sync);
             return false;
         }
-        put(tmp.data(), bytes);
+        if (!ram) put(tmp.data(), bytes);
         return true;
     };
 
@@ -6277,12 +6308,9 @@ bool NcEngine::serialize_state(std::vector<uint8_t>& out, std::string& err) {
     put(impl_->prefix_kv.kv_tokens.data(), impl_->prefix_kv.kv_tokens.size() * sizeof(int));
     put(impl_->prefix_kv.mtp_kv_tokens.data(), impl_->prefix_kv.mtp_kv_tokens.size() * sizeof(int));
     {   // Phase 10 (#3): fixed-layout middle section from the shared span table
-        const auto spans = impl_->build_state_spans(cfg_, pos, mtp_pos, gdp_gpu, dsa_gpu, kv_row_b, idx_row_b);
-        std::vector<uint8_t> zeros;
         for (const auto& sp : spans) {
             if (sp.dev_ptr == nullptr) { // LAST_H absent: emit zeros (pre-refactor semantics)
-                zeros.assign(sp.bytes, 0);
-                put(zeros.data(), zeros.size());
+                out.insert(out.end(), sp.bytes, uint8_t{0});
             } else if (!copy_out(sp.dev_ptr, sp.bytes, sp.gpu_slot)) {
                 return false;
             }
@@ -6307,6 +6335,7 @@ bool NcEngine::serialize_state(std::vector<uint8_t>& out, std::string& err) {
         }
         put(cp.saved_last_h.data(), cp.saved_last_h.size() * sizeof(uint16_t));
     }
+    if (ram && out.size() != expected) { err = "session snapshot: inconsistent size"; return false; }
     return true;
 }
 

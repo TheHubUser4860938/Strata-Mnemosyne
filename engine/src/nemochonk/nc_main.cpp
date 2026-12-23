@@ -351,9 +351,8 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
         const int pos = eng.cur_pos();
         bool captured = false;
         if (pos > 0 && pos >= opts.conv_cache_min_tokens) {
-            captured = eng.serialize_state(outgoing.bytes, why);
-            if (captured) outgoing.tokens = eng.active_tokens();
-            else std::fprintf(stderr, "strata serve: conversation cache: skip parking (%s)\n", why.c_str());
+            captured = eng.capture_ram(outgoing, conv_budget, why);
+            if (!captured) std::fprintf(stderr, "strata serve: conversation cache: skip parking (%s)\n", why.c_str());
         }
         const size_t hit = ram.restore(ids, [&](const ram_cache::Snapshot& s) {
             if (!eng.deserialize_state(s.bytes.data(), s.bytes.size(), why)) return false;

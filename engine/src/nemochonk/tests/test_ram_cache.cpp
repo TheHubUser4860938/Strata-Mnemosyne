@@ -2,7 +2,6 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <limits>
 #include <utility>
 
 using namespace strata::nemochonk::ram_cache;
@@ -21,7 +20,39 @@ static Snapshot snap(std::vector<int> tokens, uint8_t id, size_t n = 10) {
     return s;
 }
 
+static void check_preflight() {
+    struct Span { size_t bytes; };
+    struct Layer { std::vector<uint8_t> q_conv, k_conv, v_conv, ssm; };
+    struct Checkpoint {
+        std::vector<int> tokens, mtp_tokens;
+        std::vector<Layer> gdp;
+        std::vector<uint16_t> saved_last_h;
+    };
+    std::vector<Span> spans{{9}, {0}, {15}};
+    std::vector<Checkpoint> cps;
+    size_t bytes = 0;
+    check(measure(64, 0, 0, 0, spans, cps, bytes) && bytes == 64 + 24 + 4,
+          "empty tracker still writes header, spans and count");
+    cps.push_back({{1, 2}, {3}, {{{1}, {2, 3}, {4, 5, 6}, {7, 8, 9, 10}}}, {1, 2, 3}});
+    cps.push_back({});
+    // Positions and the physical KV and MTP extents may all differ.
+    const size_t expected = 64 + 10 * sizeof(int) + 24 + 4 + 32 + 3 * sizeof(int) + 10 + 6;
+    check(measure(64, 2, 5, 3, spans, cps, bytes) && bytes == expected, "literal checkpoint size");
+    Snapshot s;
+    s.tokens = {1, 2};
+    const size_t total = s.charge() + expected;
+    std::string err;
+    check(!s.prepare(bytes, total - 1, err) && s.bytes.capacity() == 0, "no allocation over budget");
+    check(s.prepare(bytes, total, err) && s.bytes.capacity() >= expected && s.bytes.empty(),
+          "exact fit reserves before the first device read");
+    check(!s.prepare(SIZE_MAX, SIZE_MAX, err), "reject overflow");
+    check(!measure(64, SIZE_MAX / sizeof(int) + 1, 0, 0, spans, cps, bytes), "tracker overflow");
+    spans.push_back({SIZE_MAX});
+    check(!measure(64, 1, 1, 0, spans, cps, bytes), "span overflow");
+}
+
 int main() {
+    check_preflight();
     check(enabled("1", 10, 1, 0, false), "enabled only with RAM");
     for (auto env : {"", "0", "true", "1 ", "01", "2"})
         check(!enabled(env, 10, 1, 0, false), "exact opt-in");

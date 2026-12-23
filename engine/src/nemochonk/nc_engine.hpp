@@ -22,6 +22,8 @@
 
 namespace strata::nemochonk {
 
+namespace ram_cache { struct Snapshot; }
+
 struct NcEngineOpts {
     std::string model_dir;
     std::vector<int> gpu_ids = {0};     // e.g. {0} for 1x3090, {0, 1} for 2x3090
@@ -333,6 +335,7 @@ public:
     // before touching live state, so a refusal leaves the current conversation intact.
     bool serialize_state(std::vector<uint8_t>& out, std::string& err);
     bool deserialize_state(const uint8_t* data, size_t size, std::string& err);
+    bool capture_ram(ram_cache::Snapshot& out, size_t budget, std::string& err);
     const std::vector<int>& active_tokens() const { return active_tokens_; }
 
     // Process a batch of tokens (prefill chunk or single decode token).
@@ -401,6 +404,8 @@ public:
     int max_chunk() const { return opts_.max_chunk; }
 
 private:
+    bool serialize_snapshot(std::vector<uint8_t>& out, ram_cache::Snapshot* ram,
+                            size_t budget, std::string& err);
     bool step_mtp_impl(int last_token, int depth, const NcSamplingParams* sp, std::mt19937_64* rng,
                        std::vector<int>& out_tokens, std::string& err);
     bool forward_input_impl(const int* token_ids, const uint16_t* emb_bf16, int T,

@@ -4,6 +4,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <new>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -11,6 +14,34 @@ namespace strata::nemochonk::ram_cache {
 
 inline bool enabled(const char* flag, size_t budget, int slots, int64_t spill_mib, bool unsupported) {
     return flag && flag[0] == '1' && !flag[1] && budget && slots > 0 && !spill_mib && !unsupported;
+}
+
+// Compute the wire size before the first device read. The tracked physical
+// lengths are independent of the current logical position after a rewind.
+template<class Spans, class Checkpoints>
+bool measure(size_t header, size_t active, size_t kv, size_t mtp,
+             const Spans& spans, const Checkpoints& checkpoints, size_t& bytes) {
+    size_t total = header;
+    auto add = [&](size_t count, size_t width = 1) {
+        if (count > (SIZE_MAX - total) / width) return false;
+        total += count * width;
+        return true;
+    };
+    if (!add(active, sizeof(int)) || !add(kv, sizeof(int)) || !add(mtp, sizeof(int))) return false;
+    for (const auto& span : spans)
+        if (!add(span.bytes)) return false;
+    if (!add(sizeof(uint32_t))) return false;
+    for (const auto& cp : checkpoints) {
+        if (!add(2, sizeof(int32_t)) || !add(2, sizeof(uint32_t)) ||
+            !add(cp.tokens.size(), sizeof(int)) || !add(cp.mtp_tokens.size(), sizeof(int))) return false;
+        for (const auto& layer : cp.gdp) {
+            if (!add(layer.q_conv.size()) || !add(layer.k_conv.size()) ||
+                !add(layer.v_conv.size()) || !add(layer.ssm.size())) return false;
+        }
+        if (!add(cp.saved_last_h.size(), sizeof(uint16_t))) return false;
+    }
+    bytes = total;
+    return true;
 }
 
 struct Snapshot {
@@ -23,6 +54,25 @@ struct Snapshot {
         if (n > SIZE_MAX - sizeof(*this) ||
             tokens.capacity() > (SIZE_MAX - n - sizeof(*this)) / sizeof(int)) return SIZE_MAX;
         return sizeof(*this) + n + tokens.capacity() * sizeof(int);
+    }
+
+    bool prepare(size_t n, size_t budget, std::string& err) {
+        const size_t meta = charge() - bytes.capacity();
+        if (n > bytes.max_size() || !bytes.empty() || meta > budget || n > budget - meta) {
+            err = "snapshot larger than cache budget";
+            return false;
+        }
+        try {
+            bytes.reserve(n);
+        } catch (const std::bad_alloc&) {
+            err = "snapshot allocation failed";
+            return false;
+        } catch (const std::length_error&) {
+            err = "snapshot size overflow";
+            return false;
+        }
+        if (charge() > budget) { err = "snapshot capacity exceeds cache budget"; return false; }
+        return true;
     }
 };
 
