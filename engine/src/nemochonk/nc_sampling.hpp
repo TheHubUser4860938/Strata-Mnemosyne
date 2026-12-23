@@ -40,36 +40,21 @@ inline int nc_argmax_logits(const float* logits, int V) {
     return best;
 }
 
-inline void nc_sampling_dist(const float* logits, int V, const NcSamplingParams& sp, NcSamplingDist& d) {
-    d.ids.clear();
-    d.w.clear();
-    d.total = 0.0;
-    d.greedy = false;
-    auto set_greedy = [&]() {
-        d.ids.assign(1, nc_argmax_logits(logits, V));
-        d.w.assign(1, 1.0);
-        d.total = 1.0;
-        d.greedy = true;
-    };
-    if (sp.temp <= 0.0f) { set_greedy(); return; }
-
-    float max_l = logits[0];
-    for (int i = 1; i < V; ++i) if (logits[i] > max_l) max_l = logits[i];
-    const float inv_t = 1.0f / sp.temp;
-
-    // Pre-filter candidates using min_p in log-space for fast O(V) sampling over the 262k vocab
-    float min_logit_cut = -1e30f;
-    if (sp.min_p > 0.0f && sp.min_p < 1.0f) min_logit_cut = max_l + sp.temp * std::log(sp.min_p);
-    std::vector<std::pair<float, int>> cands;
-    cands.reserve(4096);
-    for (int i = 0; i < V; ++i) {
-        if (logits[i] >= min_logit_cut) cands.push_back({logits[i], i});
-    }
-    if (cands.empty()) { set_greedy(); return; }
-
+// Both filters already applied the inclusive log-space min-p cutoff. A
+// second cut on rounded probabilities can incorrectly remove boundary IDs.
+// Consume the candidates in place. False means use the full-logit fallback.
+inline bool nc_sampling_dist_filtered(std::vector<std::pair<float, int>>& cands,
+                                      const NcSamplingParams& sp, NcSamplingDist& d) {
+    if (cands.empty() || sp.temp <= 0.0f) return false;
+    // The GPU appends in arbitrary order. Reproduce the CPU scan order
+    // before the original logit sort so ties at top-k/top-p select the same IDs.
+    const auto by_id = [](const auto& a, const auto& b) { return a.second < b.second; };
+    if (!std::is_sorted(cands.begin(), cands.end(), by_id)) std::sort(cands.begin(), cands.end(), by_id);
     std::sort(cands.begin(), cands.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     if (sp.top_k > 0 && (int)cands.size() > sp.top_k) cands.resize((size_t)sp.top_k);
 
+    const float max_l = cands.front().first;
+    const float inv_t = 1.0f / sp.temp;
     double sum = 0.0;
     std::vector<double> probs(cands.size());
     for (size_t i = 0; i < cands.size(); ++i) {
@@ -89,11 +74,32 @@ inline void nc_sampling_dist(const float* logits, int V, const NcSamplingParams&
     }
     d.ids.resize(keep);
     d.w.resize(keep);
+    d.total = 0.0;
+    d.greedy = false;
     for (size_t i = 0; i < keep; ++i) {
         d.ids[i] = cands[i].second;
         d.w[i] = probs[i];
         d.total += probs[i];
     }
+    return true;
+}
+
+inline void nc_sampling_dist(const float* logits, int V, const NcSamplingParams& sp, NcSamplingDist& d) {
+    const int best = nc_argmax_logits(logits, V);
+    if (sp.temp > 0.0f) {
+        float cut = -1e30f;
+        if (sp.min_p > 0.0f && sp.min_p < 1.0f) cut = logits[best] + sp.temp * std::log(sp.min_p);
+        std::vector<std::pair<float, int>> cands;
+        cands.reserve(4096);
+        for (int i = 0; i < V; ++i) {
+            if (logits[i] >= cut) cands.push_back({logits[i], i});
+        }
+        if (nc_sampling_dist_filtered(cands, sp, d)) return;
+    }
+    d.ids.assign(1, best);
+    d.w.assign(1, 1.0);
+    d.total = 1.0;
+    d.greedy = true;
 }
 
 inline int nc_sample_dist(const NcSamplingDist& d, std::mt19937_64& rng) {
