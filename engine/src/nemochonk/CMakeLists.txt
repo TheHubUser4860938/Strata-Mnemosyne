@@ -115,6 +115,16 @@ endif()
 
 list(APPEND _nc_core_srcs ${_engine_root}/src/spec/suffix_drafter.cpp)
 add_library(nemochonk_core STATIC ${_nc_core_srcs})
+option(NEMOCHONK_ADA "Experimental Linux x86-64 CUDA Nano scheduling and kernels (sm_89 only)" OFF)
+if(NEMOCHONK_ADA)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT _nc_is_x86 OR NEMOCHONK_HIP
+     OR NOT CMAKE_CUDA_ARCHITECTURES MATCHES "^89(-real)?$"
+     OR CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 12.6)
+    message(FATAL_ERROR "NEMOCHONK_ADA requires Linux x86-64, CUDA 12.6+ and -DCMAKE_CUDA_ARCHITECTURES=89")
+  endif()
+  # The core, its executables and ncx must agree on the shared kernel ABI.
+  target_compile_definitions(nemochonk_core PUBLIC NC_ADA=1)
+endif()
 target_include_directories(nemochonk_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${_engine_root}/include
@@ -231,6 +241,17 @@ if(_nc_standalone OR STRATA_BUILD_TESTS)
   add_test(NAME nc_sampling_filtered COMMAND nc_sampling_filtered_test)
   add_executable(nc_ram_cache_test tests/test_ram_cache.cpp)
   add_test(NAME nc_ram_cache COMMAND nc_ram_cache_test)
+  if(NEMOCHONK_ADA)
+    add_executable(nc_sm89_toggles_test tests/test_sm89_toggles.cpp)
+    foreach(_case defaults limits fast0 fast_false fast_prefix vram_empty vram_garbage
+        vram_partial vram_valid vram_zero fp8gemm_1 fp8gemm_2 fp8gemm_3
+        fp8gemm_w1w2 fp8gemm_fast0_explicit fp8gemm_garbage prefix_det
+        splitk_garbage splitk_2 pin_prefix pin_sync gdpq8_full gdpq8_wo
+        gdpq8_garbage kcopy_on bf16splitk_2 bf16splitk_garbage l2scratch_on
+        cmeasure_on spare2_on legacy_alias)
+      add_test(NAME nc_sm89_${_case} COMMAND nc_sm89_toggles_test ${_case})
+    endforeach()
+  endif()
   add_test(NAME nc_unit_test COMMAND nc_unit_test)
   if(NOT NEMOCHONK_HIP AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.6)
     # Requires a device and driver with host VMM support. Run explicitly.

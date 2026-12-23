@@ -1003,6 +1003,28 @@ int main(int argc, char** argv) {
                 auto t1 = std::chrono::steady_clock::now();
                 double pp_s = std::chrono::duration<double>(t1 - t0).count();
                 double pp_tps = (double)pp_n / pp_s;
+#ifdef NC_ADA
+                // Part C-measure: prefill-phase dispatch readout (stats reset for tg next).
+                {
+                    const auto& pst = eng.stats();
+                    if (pst.total_expert_lookups > 0) {
+                        const double pcie_gbs = pst.pcie_wall_ms > 1e-9
+                            ? (double)pst.pcie_cold_bytes / (pst.pcie_wall_ms / 1000.0) / 1e9 : 0.0;
+                        std::fprintf(stderr,
+                            "[nc] pp-dispatch: VRAM %llu/%llu (%.1f%%) | PCIe cold %llu experts %llu toks %.2f GiB @ %.2f GB/s (%.1f ms) | CPU misses %llu | waits router %.1fms bucket %.1fms cold %.1fms h2d %.1fms routerlat %.1fms cpuwait %.1fms predisp %.1fms finsync %.1fms gpu[gdp%.0f dsa%.0f dens%.0f hot%.0f coldH2D%.0f coldK%.0f] | cold hist [1:%llu 2-4:%llu 5-16:%llu 17-32:%llu 33-64:%llu 65+:%llu]\n",
+                            (unsigned long long)pst.vram_expert_hits, (unsigned long long)pst.total_expert_lookups,
+                            100.0 * (double)pst.vram_expert_hits / (double)std::max<uint64_t>(1, pst.total_expert_lookups),
+                            (unsigned long long)pst.cold_experts, (unsigned long long)pst.pcie_expert_lookups,
+                            (double)pst.pcie_cold_bytes / (1024.0 * 1024.0 * 1024.0), pcie_gbs, pst.pcie_wall_ms,
+                            (unsigned long long)pst.cpu_expert_misses,
+                            pst.t_router_wait_ms, pst.t_bucket_ms, pst.t_cold_ms, pst.t_h2d_groups_ms, pst.t_router_lat_ms, pst.t_cpu_wait_ms, pst.t_pre_dispatch_ms, pst.t_final_sync_ms, pst.t_gpu_gdp_ms, pst.t_gpu_dsa_ms, pst.t_gpu_dense_shared_ms, pst.t_gpu_hotmoe_ms, pst.t_gpu_cold_h2d_ms, pst.t_gpu_cold_kernel_ms,
+                            (unsigned long long)pst.cold_hist[0], (unsigned long long)pst.cold_hist[1],
+                            (unsigned long long)pst.cold_hist[2], (unsigned long long)pst.cold_hist[3],
+                            (unsigned long long)pst.cold_hist[4], (unsigned long long)pst.cold_hist[5]);
+                    }
+                }
+
+#endif
 
                 eng.reset_stats();
                 auto tg0 = std::chrono::steady_clock::now();

@@ -73,12 +73,49 @@ struct NcStats {
     uint64_t lookup_steps = 0;
     uint64_t elastic_borrows = 0;
     uint64_t elastic_returns = 0;
+#ifdef NC_ADA
+    // Part C-measure: cold-expert paths split by destination + dispatch timings.
+    uint64_t pcie_expert_lookups = 0;  // tokens routed to PCIe cold staging
+    uint64_t pcie_cold_bytes = 0;      // expert weight bytes streamed H2D (cold staging)
+    double pcie_wall_ms = 0.0;         // host wall inside the cold-staging loop
+    uint64_t cold_hist[6] = {};        // cold experts by token count: 1, 2-4, 5-16, 17-32, 33-64, 65+
+    uint64_t cold_experts = 0;
+    uint64_t cold_tokens = 0;
+    double t_router_wait_ms = 0.0;     // ev_router sync duration (host wall)
+    double t_bucket_ms = 0.0;          // bucket + group formation (host wall)
+    double t_cold_ms = 0.0;            // cold staging loop (host wall, = pcie_wall)
+    double t_h2d_groups_ms = 0.0;      // ev_h2d_groups syncs (host wall)
+    double t_router_lat_ms = 0.0;      // deferred latent fetch ev_router_lat sync (host wall)
+    double t_cpu_wait_ms = 0.0;        // host wait for async CPU pool completion (host wall)
+    double t_pre_dispatch_ms = 0.0;    // host launch time in pre_dispatch_sub (router+mixer+shared enqueue)
+    double t_final_sync_ms = 0.0;      // final-chunk stream syncs (host wall)
+    // STRATA_NC_PROFILE=1 GPU event brackets (summed per forward call):
+    double t_gpu_gdp_ms = 0.0;
+    double t_gpu_dsa_ms = 0.0;
+    double t_gpu_dense_shared_ms = 0.0;
+    double t_gpu_hotmoe_ms = 0.0;
+    double t_gpu_cold_h2d_ms = 0.0;
+    double t_gpu_cold_kernel_ms = 0.0;
 
     void reset() {
         total_expert_lookups = vram_expert_hits = peer_expert_hits = cpu_expert_misses = lru_promotions = 0;
         mtp_drafted = mtp_accepted = mtp_steps = 0;
         lookup_drafted = lookup_accepted = lookup_steps = 0;
         elastic_borrows = elastic_returns = 0;
+        pcie_expert_lookups = pcie_cold_bytes = cold_experts = cold_tokens = 0;
+        pcie_wall_ms = t_router_wait_ms = t_bucket_ms = t_cold_ms = t_h2d_groups_ms = 0.0;
+        t_router_lat_ms = t_cpu_wait_ms = t_pre_dispatch_ms = t_final_sync_ms = 0.0;
+        t_gpu_gdp_ms = t_gpu_dsa_ms = t_gpu_dense_shared_ms = 0.0;
+        t_gpu_hotmoe_ms = t_gpu_cold_h2d_ms = t_gpu_cold_kernel_ms = 0.0;
+        for (auto& h : cold_hist) h = 0;
+#else
+
+    void reset() {
+        total_expert_lookups = vram_expert_hits = peer_expert_hits = cpu_expert_misses = lru_promotions = 0;
+        mtp_drafted = mtp_accepted = mtp_steps = 0;
+        lookup_drafted = lookup_accepted = lookup_steps = 0;
+        elastic_borrows = elastic_returns = 0;
+#endif  // NC_ADA
     }
 };
 

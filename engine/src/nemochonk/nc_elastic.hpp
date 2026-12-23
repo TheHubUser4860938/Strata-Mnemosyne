@@ -316,6 +316,26 @@ struct NcKvStage {
     uint8_t* values = nullptr;
     size_t capacity = 0;  // bytes per plane
 
+#ifdef NC_ADA
+    size_t filled = 0;
+
+    bool extend(const NcVmmRange& k, const NcVmmRange& v, size_t bytes, cudaStream_t stream) {
+        if (bytes <= filled || bytes > capacity) return false;
+        // VMM rounds the resident limit up to chunks. Do not stage if
+        // the last active byte is still on the device.
+        const uint64_t gran = k.granularity();
+        if (!gran || gran != v.granularity()) return false;
+        const int64_t last = (bytes - 1) / gran;
+        if (!k.is_host_chunk(last) || !v.is_host_chunk(last)) return false;
+        const size_t n = bytes - filled;
+        if (cudaMemcpyAsync(keys + filled, k.base() + filled, n, cudaMemcpyDefault, stream) != cudaSuccess ||
+            cudaMemcpyAsync(values + filled, v.base() + filled, n, cudaMemcpyDefault, stream) != cudaSuccess)
+            return false;
+        filled = bytes;
+        return true;
+    }
+#endif
+
     cudaError_t load(const NcVmmRange& k, const NcVmmRange& v, size_t bytes,
                      cudaStream_t stream, bool& staged) const {
         staged = false;
