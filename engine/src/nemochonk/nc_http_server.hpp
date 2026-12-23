@@ -662,6 +662,17 @@ static inline std::string extract_message_text(const JVal& content_val, std::vec
 
 } // namespace http_detail
 
+inline bool nc_http_should_reuse_prefix(bool has_images) {
+    // Pictures are not represented in prompt_ids, so reusing a cached text prefix would skip them (#11017).
+    return !has_images;
+}
+
+inline bool nc_http_should_split_prefix(bool has_images, int split_pos, int cache_n, int prompt_len) {
+    // Requests with images must enter the image encoding branch rather than the text-only prefix-checkpoint branch,
+    // even when reasoning_effort=none appends [THINK][/THINK] after [/INST] (#11017).
+    return !has_images && split_pos > cache_n && split_pos < prompt_len;
+}
+
 inline int run_openai_http_server(NcEngine& eng,
                                   const TekkenTokenizer& tok,
                                   const NcEngineOpts& opts,
@@ -934,7 +945,11 @@ inline int run_openai_http_server(NcEngine& eng,
         std::string comp_id = "chatcmpl-nc-" + std::to_string(created_ts) + "-" + std::to_string(req_counter);
 
         std::string err;
-        const int cache_n = eng.reuse_prefix(prompt_ids.data(), (int)prompt_ids.size(), err);
+        const bool has_images = !image_urls.empty() && eng.has_mmproj();
+        // Pictures are not in prompt_ids, so a reused text prefix would skip them (the image path needs cache_n == 0): start a picture request fresh (#11017).
+        const int cache_n = nc_http_should_reuse_prefix(has_images)
+                                ? eng.reuse_prefix(prompt_ids.data(), (int)prompt_ids.size(), err)
+                                : (eng.reset_state(), 0);
         if (cache_n < 0) {
             send_json_response(cli, 500, "Internal Server Error", "{\"error\":{\"message\":\"" + json_escape(err) + "\",\"type\":\"server_error\"}}", cors_hdrs);
             nc_close_sock(cli);
@@ -1010,14 +1025,14 @@ inline int run_openai_http_server(NcEngine& eng,
             }
         }
         bool prefill_ok = true;
-        if (split_pos > cur_n && split_pos < (int)prompt_ids.size()) {
+        if (nc_http_should_split_prefix(has_images, split_pos, cur_n, (int)prompt_ids.size())) {
             prefill_ok = eng.forward_tokens(prompt_ids.data() + cur_n, split_pos - cur_n, false, nullptr, nullptr, err, prefill_progress);
             if (prefill_ok) {
                 eng.save_prefix_checkpoint();
                 prefill_ok = eng.forward_and_sample(prompt_ids.data() + split_pos, (int)prompt_ids.size() - split_pos,
                                                     temp, top_p, min_p, top_k, rng(), &next_id, err, prefill_progress);
             }
-        } else if (!image_urls.empty() && eng.has_mmproj() && cache_n == 0) {
+        } else if (has_images && cache_n == 0) {
             int inst_split = 1;
             for (int i = (int)prompt_ids.size() - 1; i >= 0; --i) {
                 if (prompt_ids[(size_t)i] == TekkenTokenizer::ID_INST) { inst_split = i + 1; break; }
