@@ -26,6 +26,17 @@ inline void nc_check_cublas(cublasStatus_t st, const char* where) {
         std::fflush(stderr);
         std::abort();
     }
+#ifdef NC_ADA
+}
+
+// Part A5: device rows reserved for deterministic MoE W2 partials [tasks][L].
+// The batched path runs at T==1 today (tasks == K), but reserve for the widest
+// small-T caller (T<=6, the SINGLE_D2H_MAX_T bound) so widening that gate can
+// never overrun the buffer; the engine additionally falls back to atomics
+// whenever a plan would exceed this cap.
+inline int nc_moe_partials_tasks_cap(int num_experts_per_tok) noexcept {
+    return std::max(128, 6 * std::max(0, num_experts_per_tok));
+#endif  // NC_ADA
 }
 
 // Decode Q8_1 activation image geometry (16-byte aligned: int8 q[K], float d[K/32], float s[K/32])
@@ -71,6 +82,9 @@ void nc_add_bf16(const __nv_bfloat16* a, const __nv_bfloat16* b,
                  __nv_bfloat16* out, int64_t n, cudaStream_t stream);
 
 void nc_add_f32(float* dst, const float* src, int64_t n, cudaStream_t stream);
+#ifdef NC_ADA
+void nc_add_f32_zc(float* dst, const float* src, int64_t n, cudaStream_t stream);  // volatile loads for mapped sysmem
+#endif  // NC_ADA
 
 void nc_bf16_to_f32(const __nv_bfloat16* in, float* out, int64_t n, cudaStream_t stream,
                     uint8_t* out_act_q8 = nullptr, int K_per_tok = 0);
@@ -128,6 +142,9 @@ struct NcLinearWeight {
         uint8_t*   fp8;                   // alias for FP8_B32 callers
     };
     uint8_t*       e8m0   = nullptr;      // [N, K/32] UE8M0 block scales when qtype == FP8_B32
+#ifdef NC_ADA
+    uint16_t*      q8_scales = nullptr;   // Q8_0_P only: [N, K/32] FP16 scales (raw holds qs plane [N,K])
+#endif  // NC_ADA
     int            N      = 0;
     int            K      = 0;
     bool           is_fp8 = false;        // kept in sync with qtype == FP8_B32 for unit tests
@@ -164,6 +181,13 @@ void nc_dequant_to_f16(NcQuantType qt, const uint8_t* src, __half* dst,
 void nc_dequant_to_f32(NcQuantType qt, const uint8_t* src, float* dst,
                        int64_t total_elems, cudaStream_t stream);
 
+#ifdef NC_ADA
+// Planar Q8_0_P dequant (qs [N*K] + scales [N*(K/32)] fp16). Used for M>6 prefill.
+void nc_dequant_q8p_to_bf16(const uint8_t* qs, const uint16_t* scales, __nv_bfloat16* dst, int N, int K, cudaStream_t stream);
+void nc_dequant_q8p_to_f16(const uint8_t* qs, const uint16_t* scales, __half* dst, int N, int K, cudaStream_t stream);
+void nc_dequant_q8p_to_f32(const uint8_t* qs, const uint16_t* scales, float* dst, int N, int K, cudaStream_t stream);
+
+#endif  // NC_ADA
 void nc_kquant_linear(cublasHandle_t handle,
                       const __nv_bfloat16* A, const uint8_t* A_act_img,
                       const NcLinearWeight& W, __nv_bfloat16* C, int M,
@@ -193,7 +217,12 @@ void nc_gdp_recurrence(const __nv_bfloat16* q, const __nv_bfloat16* k, const __n
                        const float* A_log, const float* dt_bias,
                        float* ssm_state, __nv_bfloat16* out,
                        int T, int n_heads, int dk, int dv, int n_hh, float decay_lower_bound, cudaStream_t stream,
+#ifdef NC_ADA
+                       float* ssm_hist = nullptr, bool neg_exp_a_prebaked = false, bool hh_outer = false,
+                       void* prep_ws = nullptr, size_t prep_ws_bytes = 0);
+#else
                        float* ssm_hist = nullptr, bool neg_exp_a_prebaked = false, bool hh_outer = false);
+#endif  // NC_ADA
 
 // sp-mega: conv1d+SiLU + recurrence + gated o-norm of one decode token (T = 1) in one launch (bit-identical to the three launches)
 void nc_gdp_t1_fused(const __nv_bfloat16* q_in, __nv_bfloat16* q_st, const __nv_bfloat16* q_w,
@@ -255,7 +284,29 @@ void nc_dsa_indexer_topk(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
                          float* score_scratch, int32_t* topk_out,
                          int pos_start, int T, int idx_heads, int idx_dim, int topk,
                          cudaStream_t stream, uint32_t* topk_scratch = nullptr,
+#ifdef NC_ADA
+                         bool use_tc = false, bool scores_only = false,
+                         const uint8_t* idx_k_fp8 = nullptr, const float* idx_k_scale = nullptr);  // nc-fastmtp: scores_only leaves the selection to the caller
+
+// DSA prefill fast paths (ported from upstream ncx 2.36 ncx_dsa_prefill.cuh): tiled BF16-mma
+// indexer scoring + deterministic radix top-k + whole-row TC MQA. Each returns false when its
+// guards do not pass (sm<80 / HIP / tile too small / non-bf16 KV), leaving the library paths in place.
+bool nc_dsa_indexer_scores_fast(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
+                                const __nv_bfloat16* idx_k_cache, float* scores,
+                                int pos_start, int T, int idx_heads, int idx_dim, int sm_ver, cudaStream_t stream);
+void nc_topk_det_fast(const float* scores, int stride, int32_t* topk_out, int pos_start, int T, int topk, cudaStream_t stream);
+bool nc_mqa_prefill_whole_row(const __nv_bfloat16* q, const __nv_bfloat16* k_cache, const __nv_bfloat16* v_cache,
+                              const int32_t* sparse_idx, int topk, __nv_bfloat16* out,
+                              int pos_start, int T, int n_heads, int head_dim, int sm_ver, cudaStream_t stream);
+
+// Phase 6 (c2): quantize BF16 idx-K rows to E4M3 + per-row scale (append-time
+// dual-write and session-restore rebuild share this). D must be 128.
+void nc_idx_k_cache_quantize_rows(const __nv_bfloat16* src, int src_stride, int src_row0,
+                                  uint8_t* fp8, float* scale, int dst_row0,
+                                  int nrows, int D, cudaStream_t stream);
+#else
                          bool use_tc = false, bool scores_only = false);  // nc-fastmtp: scores_only leaves the selection to the caller
+#endif  // NC_ADA
 
 void nc_mqa_attention(const __nv_bfloat16* q,
                       const void* k_cache, const void* v_cache,
@@ -285,7 +336,11 @@ void nc_mxfp4_experts_gpu_batched(
     __nv_bfloat16* inter_scratch,
     float* latent_accum,
     int n_tasks, int latent_dim, int inter_dim, float clamp_scale,
+#ifdef NC_ADA
+    cudaStream_t stream, float* partials = nullptr, int T_rows = 0);
+#else
     cudaStream_t stream);
+#endif  // NC_ADA
 
 struct GpuExpertGroup {
     const uint8_t* w1_packed;
@@ -301,7 +356,18 @@ void nc_mxfp4_w1_act_grouped(
     const GpuExpertGroup* d_groups, int n_groups,
     const int32_t* d_group_tok_ids,
     __nv_bfloat16* inter_out,
+#ifdef NC_ADA
+    int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream,
+    int max_cnt = 8, int32_t inter_tok_base = 0);  // Part B5 max group count; Phase 2.1 slice base
+
+void nc_mxfp4_fp8_pre_scratch_release();
+
+// Compact CPU-miss helpers (Phase 2.2): gather BF16 rows by device tok ids; scatter-add F32 rows.
+void nc_gather_bf16_rows(__nv_bfloat16* dst, const __nv_bfloat16* src, const int32_t* toks, int n_rows, int L, cudaStream_t stream);
+void nc_scatter_add_f32_rows(float* dst, const float* src, const int32_t* toks, int n_rows, int L, cudaStream_t stream);
+#else
     int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream);
+#endif  // NC_ADA
 
 void nc_mxfp4_experts_gpu_grouped(
     const __nv_bfloat16* latent_in,
@@ -311,7 +377,19 @@ void nc_mxfp4_experts_gpu_grouped(
     __nv_bfloat16* inter_scratch,
     float* latent_accum,
     int latent_dim, int inter_dim, float clamp_scale,
+#ifdef NC_ADA
+    cudaStream_t stream, bool use_tc = false,
+    int n_tokens = 0, int n_task_rows = 0, int max_cnt = 8,
+    int32_t inter_tok_base = 0, bool pre_w1_done = false);  // Part B1 PREQUANT_A; Part B5; Phase 2.1/2.4
+
+// Omitting max_cnt must not silently shift a reuse flag into inter_tok_base.
+void nc_mxfp4_experts_gpu_grouped(
+    const __nv_bfloat16*, const GpuExpertGroup*, int, const int32_t*, const float*,
+    __nv_bfloat16*, float*, int, int, float, cudaStream_t, bool, int, int, int,
+    bool, bool = false) = delete;
+#else
     cudaStream_t stream, bool use_tc = false);
+#endif  // NC_ADA
 
 void nc_kquant_experts_gpu_batched(
     NcQuantType w1_qt, NcQuantType w2_qt,
@@ -340,7 +418,11 @@ void nc_kquant_experts_gpu_grouped(
     uint8_t* inter_act_scratch,
     float* latent_accum,
     int latent_dim, int inter_dim, float clamp_scale,
+#ifdef NC_ADA
+    cudaStream_t stream, int32_t inter_tok_base = 0);
+#else
     cudaStream_t stream);
+#endif  // NC_ADA
 
 // ---- Native CUDA Strata S_K (S4_K / S3_K / S2_K) fwht64 + Q8_1_G64 + DP4A GEMV ----
 struct NcBlockQ8_1_G64 {
