@@ -30,6 +30,9 @@ def main():
         raise SystemExit("Expected native weights, not optional Q8 conversion")
     if "coldfirst=1 " not in result.stderr:
         raise SystemExit("Cold-first path not enabled")
+    active = re.findall(r"dispatch phase=pp .*?cold_first=(\d+)", result.stderr)
+    if len(active) != 3 or any(int(n) == 0 for n in active):
+        raise SystemExit("Missing cold-first dispatch; a startup switch is not proof of use")
     rows = re.findall(r"pp-dispatch: .*?PCIe cold (\d+) experts .*?coldH2D(\d+) coldK(\d+)\]", result.stderr)
     if len(rows) != 3 or "PROFILE WARNING" in result.stderr:
         raise SystemExit("Incomplete stage counters")

@@ -4203,7 +4203,10 @@ struct NcEngine::Impl {
             // seq-cst fence orders host packet writes before the kernels below.
             // (Ring slots are only rewritten after the per-layer router sync,
             // so in-flight kernels never see a slot being refilled.)
-            if (g.pkts_mapped) __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            if (g.pkts_mapped) {
+                stats.mapped_packets += unsigned(plan.use_task_pkt) + unsigned(plan.use_group_pkt);
+                __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            }
             const GpuTaskPacket* tpkt = !plan.use_task_pkt ? nullptr
                 : (g.pkts_mapped ? &g.d_task_pkt_mapped[plan.pkt_slot] : &g.d_task_pkt[plan.pkt_slot]);
             const GpuGroupPacket* gpkt = !plan.use_group_pkt ? nullptr
@@ -4313,6 +4316,7 @@ struct NcEngine::Impl {
             while (cold_exp < n_total) {
                 int buf, c_grps, c_toks, batch_start, batch_n_exp, next_exp, next_tok;
                 if (first_batch && cold_prepped_buf >= 0) {
+                    ++stats.cold_first_batches;
                     buf = cold_prepped_buf;
                     c_grps = cold_prepped_grps;
                     c_toks = cold_prepped_toks;
@@ -4552,6 +4556,7 @@ struct NcEngine::Impl {
                 // STRATA_NC_CPU_SIGNAL: the pool raises the flag after writing
                 // h_cpu; the GPU waits, the host goes on queueing (2 s guard).
                 nc_wait_flag_ge(g.d_cpu_flag, plan.cpu_signal_seq, g.stream, nullptr, 2000000000ULL, g.d_cpu_flag_to);
+                ++stats.cpu_stream_waits;
                 plan.cpu_async_started = false;
             } else if (plan.cpu_async_started) {
                 const auto tw0 = std::chrono::steady_clock::now();
@@ -4586,6 +4591,7 @@ struct NcEngine::Impl {
                 __atomic_thread_fence(__ATOMIC_SEQ_CST);
                 nc_add_f32_zc(accum_off, g.d_latent_cpu_ring_mapped[plan.cpu_slot],
                               (int64_t)T * L, g.stream);
+                ++stats.mapped_adds;
                 cudaEventRecord(g.cpu_ring_ev[plan.cpu_slot], g.stream);
             } else {
                 cudaMemcpyAsync(g.d_latent_cpu_in, h_cpu, (size_t)T * L * sizeof(float),

@@ -213,6 +213,16 @@ int run_info(const std::string& model_dir) {
     return 0;
 }
 
+#ifdef NC_ADA
+static void report_dispatch(const char* phase, const NcStats& st) {
+    const char* profile = std::getenv("STRATA_NC_PROFILE");
+    if (!profile || std::strcmp(profile, "1") != 0) return;
+    std::fprintf(stderr, "[nc] dispatch phase=%s mapped_packets=%llu cold_first=%llu cpu_waits=%llu mapped_adds=%llu\n",
+                 phase, (unsigned long long)st.mapped_packets, (unsigned long long)st.cold_first_batches,
+                 (unsigned long long)st.cpu_stream_waits, (unsigned long long)st.mapped_adds);
+}
+#endif
+
 int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
     const auto& cfg = eng.config();
     const auto& pl  = eng.placement();
@@ -646,6 +656,9 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                     std::chrono::steady_clock::now() - t0).count();
             }
 
+#ifdef NC_ADA
+            report_dispatch("pp", eng.stats());
+#endif
             if (!stopped_prefill && image_paths.empty() && eng.cur_pos() >= 16) {
                 eng.save_prefix_checkpoint();
             }
@@ -736,6 +749,9 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                 eng.save_prefix_checkpoint();
             }
             const auto& st = eng.stats();
+#ifdef NC_ADA
+            report_dispatch("tg", st);
+#endif
             std::printf("DONE %d %zu %.2f %.2f %s %llu %llu %d %llu %llu\n",
                         gen_cnt, effective_prompt_tokens, pp_ms, tg_ms, finish,
                         (unsigned long long)st.mtp_accepted,
@@ -1004,6 +1020,7 @@ int main(int argc, char** argv) {
                 double pp_s = std::chrono::duration<double>(t1 - t0).count();
                 double pp_tps = (double)pp_n / pp_s;
 #ifdef NC_ADA
+                report_dispatch("pp", eng.stats());
                 // Part C-measure: prefill-phase dispatch readout (stats reset for tg next).
                 {
                     const auto& pst = eng.stats();
