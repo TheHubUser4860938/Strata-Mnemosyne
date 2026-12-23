@@ -1845,12 +1845,21 @@ static bool test_gpu_sampling() {
     int32_t cnt = -1;
     cudaMemcpy(&cnt, d_cand_cnt, sizeof(int32_t), cudaMemcpyDeviceToHost);
 
+    // A disabled min-p must count the whole tail, even past the output
+    // buffer. The caller uses that count to decide on a full-logit read.
+    int32_t unfiltered[2] = {-1, -1};
+    for (int i = 0; i < 2; ++i) {
+        nc_filter_logits_f32(d_logits, V, 1.0f, (float)i, d_max_val, d_cand_cnt,
+                             d_cand_val, d_cand_id, 1024, nullptr);
+        cudaMemcpy(&unfiltered[i], d_cand_cnt, sizeof(int32_t), cudaMemcpyDeviceToHost);
+    }
+
     cudaFree(d_logits); cudaFree(d_max_val); cudaFree(d_out_id);
     cudaFree(d_cand_cnt); cudaFree(d_cand_val); cudaFree(d_cand_id);
 
-    bool pass = (bad == 0 && c100 > 25 && c200 > 25 && cnt == 2);
-    std::printf("[%s] GPU Sampling (V=%d): c100=%d c200=%d bad=%d filtered_cnt=%d\n",
-                pass ? "PASS/CHECK" : "FAIL", V, c100, c200, bad, cnt);
+    bool pass = (bad == 0 && c100 > 25 && c200 > 25 && cnt == 2 && unfiltered[0] == V && unfiltered[1] == V);
+    std::printf("[%s] GPU Sampling (V=%d): c100=%d c200=%d bad=%d filtered_cnt=%d unfiltered=%d/%d\n",
+                pass ? "PASS/CHECK" : "FAIL", V, c100, c200, bad, cnt, unfiltered[0], unfiltered[1]);
     return pass;
 }
 

@@ -4644,72 +4644,28 @@ bool NcEngine::forward_and_sample(const int* token_ids, int T,
     NC_CUDA_CHECK(cudaMemcpyAsync(&cnt, gl.d_cand_cnt, sizeof(int32_t), cudaMemcpyDeviceToHost, gl.stream));
     NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
 
-    std::vector<std::pair<float, int>> cands;
+    const NcSamplingParams params{temp, top_p, min_p, top_k};
+    NcSamplingDist distribution;
+    bool ready = false;
     if (cnt > 0 && cnt <= MAX_CAND) {
         std::vector<float> vals((size_t)cnt);
         std::vector<int32_t> ids((size_t)cnt);
         NC_CUDA_CHECK(cudaMemcpyAsync(vals.data(), gl.d_cand_val, (size_t)cnt * sizeof(float), cudaMemcpyDeviceToHost, gl.stream));
         NC_CUDA_CHECK(cudaMemcpyAsync(ids.data(), gl.d_cand_id, (size_t)cnt * sizeof(int32_t), cudaMemcpyDeviceToHost, gl.stream));
         NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
+        std::vector<std::pair<float, int>> cands;
         cands.reserve((size_t)cnt);
         for (int i = 0; i < cnt; ++i) cands.push_back({vals[(size_t)i], ids[(size_t)i]});
-    } else {
+        ready = nc_sampling_dist_filtered(cands, params, distribution);
+    }
+    if (!ready) {
         std::vector<float> logits((size_t)V);
         NC_CUDA_CHECK(cudaMemcpyAsync(logits.data(), gl.d_logits, (size_t)V * sizeof(float), cudaMemcpyDeviceToHost, gl.stream));
         NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
-        float max_l = logits[0];
-        for (int i = 1; i < V; ++i) if (logits[(size_t)i] > max_l) max_l = logits[(size_t)i];
-        float cut = (min_p > 0.0f && min_p < 1.0f) ? (max_l + temp * std::log(min_p)) : -1e30f;
-        cands.reserve(4096);
-        for (int i = 0; i < V; ++i) {
-            if (logits[(size_t)i] >= cut) cands.push_back({logits[(size_t)i], i});
-        }
+        nc_sampling_dist(logits.data(), V, params, distribution);
     }
-
-    std::sort(cands.begin(), cands.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-    if (top_k > 0 && (int)cands.size() > top_k) cands.resize((size_t)top_k);
-
-    const float max_l = cands.empty() ? 0.0f : cands[0].first;
-    const float inv_t = 1.0f / temp;
-    std::vector<double> probs(cands.size());
-    double sum_p = 0.0;
-    for (size_t i = 0; i < cands.size(); ++i) {
-        double p = std::exp((double)(cands[i].first - max_l) * (double)inv_t);
-        probs[i] = p;
-        sum_p += p;
-    }
-    if (sum_p <= 0.0 || cands.empty()) { *out_id = cands.empty() ? 0 : cands[0].second; return true; }
-    for (double& p : probs) p /= sum_p;
-
-    if (min_p > 0.0f && min_p < 1.0f) {
-        double thr = (double)min_p * probs[0];
-        size_t keep = 1;
-        while (keep < probs.size() && probs[keep] >= thr) ++keep;
-        probs.resize(keep);
-        cands.resize(keep);
-    }
-    if (top_p > 0.0f && top_p < 1.0f) {
-        double cum = 0.0;
-        size_t keep = 0;
-        for (size_t i = 0; i < probs.size(); ++i) {
-            cum += probs[i];
-            keep = i + 1;
-            if (cum >= (double)top_p) break;
-        }
-        probs.resize(keep);
-        cands.resize(keep);
-    }
-
-    double tot = 0.0;
-    for (double p : probs) tot += p;
     std::mt19937_64 rgen(rng_seed);
-    std::uniform_real_distribution<double> u01(0.0, tot);
-    double r = u01(rgen), acc = 0.0;
-    for (size_t i = 0; i < probs.size(); ++i) {
-        acc += probs[i];
-        if (r <= acc) { *out_id = cands[i].second; return true; }
-    }
-    *out_id = cands.back().second;
+    *out_id = nc_sample_dist(distribution, rgen);
     return true;
 }
 
