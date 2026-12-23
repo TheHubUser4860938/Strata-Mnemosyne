@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <utility>
 
 using namespace strata::nemochonk::ram_cache;
@@ -38,6 +39,19 @@ static void check_preflight() {
     // Positions and the physical KV and MTP extents may all differ.
     const size_t expected = 64 + 10 * sizeof(int) + 24 + 4 + 32 + 3 * sizeof(int) + 10 + 6;
     check(measure(64, 2, 5, 3, spans, cps, bytes) && bytes == expected, "literal checkpoint size");
+    std::vector<Checkpoint> last{cps.front()};
+    check(measure(64, 2, 5, 3, spans, last, bytes, true) && bytes == expected - 16 - 16,
+          "compact omits only the final state, not its tokens or header");
+    const std::vector<uint8_t> live{1,2,3,4,5,6,7,8,9,10,1,0,2,0,3,0};
+    check(matches_live(last.front(), live.data(), live.size()), "every state byte equal");
+    check(!matches_live(last.front(), live.data(), live.size() - 1) &&
+          !matches_live(last.front(), live.data(), live.size() + 1), "no prefix-only match");
+    for (size_t i = 0; i < live.size(); ++i) {
+        auto changed = live;
+        changed[i] ^= 1;
+        check(!matches_live(last.front(), changed.data(), changed.size()), "single-byte mismatch");
+    }
+    check(measure(64, 2, 5, 3, spans, cps, bytes), "reset literal estimate");
     Snapshot s;
     s.tokens = {1, 2};
     const size_t total = s.charge() + expected;
@@ -45,6 +59,9 @@ static void check_preflight() {
     check(!s.prepare(bytes, total - 1, err) && s.bytes.capacity() == 0, "no allocation over budget");
     check(s.prepare(bytes, total, err) && s.bytes.capacity() >= expected && s.bytes.empty(),
           "exact fit reserves before the first device read");
+    s.bytes = {3, 5, 8};
+    check(s.prepare(bytes + 20, total + 20, err) && s.bytes == std::vector<uint8_t>({3, 5, 8}),
+          "a mismatched checkpoint can grow to literal size without losing live data");
     check(!s.prepare(SIZE_MAX, SIZE_MAX, err), "reject overflow");
     check(!measure(64, SIZE_MAX / sizeof(int) + 1, 0, 0, spans, cps, bytes), "tracker overflow");
     spans.push_back({SIZE_MAX});

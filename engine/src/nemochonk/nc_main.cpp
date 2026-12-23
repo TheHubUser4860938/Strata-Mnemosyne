@@ -355,10 +355,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
             if (!captured) std::fprintf(stderr, "strata serve: conversation cache: skip parking (%s)\n", why.c_str());
         }
         const size_t hit = ram.restore(ids, [&](const ram_cache::Snapshot& s) {
-            if (!eng.deserialize_state(s.bytes.data(), s.bytes.size(), why)) return false;
-            if (eng.active_tokens() == s.tokens) return true;
-            eng.reset_state();
-            return false;
+            return eng.restore_ram(s, why);
         });
         auto report = [&](const char* operation, size_t tokens) {
             std::fprintf(stderr, "strata serve: conversation cache: %s %zu tokens parked=%zu bytes=%zu evictions=%zu\n",

@@ -6208,7 +6208,7 @@ struct NcBlobReader {
     size_t off = 0;
     bool take(void* dst, size_t bytes) {
         if (bytes > n - off) return false;
-        std::memcpy(dst, p + off, bytes);
+        if (bytes) std::memcpy(dst, p + off, bytes);
         off += bytes;
         return true;
     }
@@ -6250,14 +6250,20 @@ bool NcEngine::serialize_snapshot(std::vector<uint8_t>& out, ram_cache::Snapshot
 
     const auto spans = impl_->build_state_spans(cfg_, pos, mtp_pos, gdp_gpu, dsa_gpu, kv_row_b, idx_row_b);
     size_t expected = 0;
-    if (ram) {
+    const auto& cps = impl_->checkpoints;
+    bool compact = ram && !impl_->mtp.loaded && pos > 0 && !cps.empty() &&
+                   cps.size() <= Impl::kMaxCheckpoints && cps.back().pos == pos &&
+                   cps.back().mtp_pos == 0 && cps.back().mtp_tokens.empty() &&
+                   cps.back().tokens == active_tokens_;
+    auto prepare = [&]() {
         if (!ram_cache::measure(sizeof(NcSessionHeader), active_tokens_.size(), impl_->prefix_kv.kv_tokens.size(),
-                                impl_->prefix_kv.mtp_kv_tokens.size(), spans, impl_->checkpoints, expected)) {
+                                impl_->prefix_kv.mtp_kv_tokens.size(), spans, cps, expected, compact)) {
             err = "session snapshot: size overflow";
             return false;
         }
-        if (!ram->prepare(expected, budget, err)) return false;
-    }
+        return ram->prepare(expected, budget, err);
+    };
+    if (ram && !prepare()) return false;
     auto put = [&](const void* src, size_t bytes) {
         if (bytes) out.insert(out.end(), (const uint8_t*)src, (const uint8_t*)src + bytes);
     };
@@ -6307,6 +6313,8 @@ bool NcEngine::serialize_snapshot(std::vector<uint8_t>& out, ram_cache::Snapshot
     put(active_tokens_.data(), (size_t)pos * sizeof(int));
     put(impl_->prefix_kv.kv_tokens.data(), impl_->prefix_kv.kv_tokens.size() * sizeof(int));
     put(impl_->prefix_kv.mtp_kv_tokens.data(), impl_->prefix_kv.mtp_kv_tokens.size() * sizeof(int));
+    const size_t live_begin = out.size();
+    size_t live_end = live_begin;
     {   // Phase 10 (#3): fixed-layout middle section from the shared span table
         for (const auto& sp : spans) {
             if (sp.dev_ptr == nullptr) { // LAST_H absent: emit zeros (pre-refactor semantics)
@@ -6314,7 +6322,13 @@ bool NcEngine::serialize_snapshot(std::vector<uint8_t>& out, ram_cache::Snapshot
             } else if (!copy_out(sp.dev_ptr, sp.bytes, sp.gpu_slot)) {
                 return false;
             }
+            if (sp.kind == Impl::StateSpan::LAST_H) live_end = out.size();
         }
+    }
+    if (compact) {
+        compact = ram_cache::matches_live(cps.back(), out.data() + live_begin, live_end - live_begin);
+        if (compact) std::memcpy(out.data(), "NCRAM011", 8);
+        else if (!prepare()) return false; // literal fallback, no second D2H
     }
     // Checkpoint ring (host-side GDP snapshots + token vectors): restoring these brings back the
     // standing-prefix checkpoint, so a fresh conversation reuses the standing KV after a restart
@@ -6327,6 +6341,7 @@ bool NcEngine::serialize_snapshot(std::vector<uint8_t>& out, ram_cache::Snapshot
         put_pod((uint32_t)cp.mtp_tokens.size());
         put(cp.tokens.data(), cp.tokens.size() * sizeof(int));
         put(cp.mtp_tokens.data(), cp.mtp_tokens.size() * sizeof(int));
+        if (compact && &cp == &cps.back()) continue;
         for (const auto& snap : cp.gdp) {
             put(snap.q_conv.data(), snap.q_conv.size());
             put(snap.k_conv.data(), snap.k_conv.size());
@@ -6340,10 +6355,21 @@ bool NcEngine::serialize_snapshot(std::vector<uint8_t>& out, ram_cache::Snapshot
 }
 
 bool NcEngine::deserialize_state(const uint8_t* data, size_t size, std::string& err) {
+    return deserialize_snapshot(data, size, nullptr, err);
+}
+
+bool NcEngine::restore_ram(const ram_cache::Snapshot& ram, std::string& err) {
+    return deserialize_snapshot(ram.bytes.data(), ram.bytes.size(), &ram, err);
+}
+
+bool NcEngine::deserialize_snapshot(const uint8_t* data, size_t size, const ram_cache::Snapshot* ram,
+                                    std::string& err) {
     NcBlobReader r{data, size, 0};
     NcSessionHeader h{};
     if (!r.take(&h, sizeof(h))) { err = "session restore: truncated header"; return false; }
-    if (std::memcmp(h.magic, "NCSESS01", 8) != 0 || h.version != kNcSessionVersion) {
+    const bool compact = ram && !impl_->mtp.loaded && h.mtp_pos == 0 && h.pos > 0 &&
+                         std::memcmp(h.magic, "NCRAM011", 8) == 0;
+    if ((!compact && std::memcmp(h.magic, "NCSESS01", 8) != 0) || h.version != kNcSessionVersion) {
         err = "session restore: not an nc session file (bad magic/version)"; return false;
     }
     if (h.dim != cfg_.dim || h.vocab != cfg_.vocab_size || h.num_gdp != cfg_.num_gdp_layers ||
@@ -6370,6 +6396,8 @@ bool NcEngine::deserialize_state(const uint8_t* data, size_t size, std::string& 
     if (!r.take(active.data(), active.size() * sizeof(int)) ||
         !r.take(kv_tokens.data(), kv_tokens.size() * sizeof(int)) ||
         !r.take(mtp_tokens.data(), mtp_tokens.size() * sizeof(int))) { err = "session restore: truncated token vectors"; return false; }
+    if (ram && active != ram->tokens) { err = "RAM restore: prefix mismatch"; return false; }
+    const size_t live_begin = r.off;
     struct Span { size_t off = 0; size_t bytes = 0; };
     struct GdpSpan { Span q, k, v, s; };
     struct DsaSpan { size_t k, v, idx; };
@@ -6414,6 +6442,9 @@ bool NcEngine::deserialize_state(const uint8_t* data, size_t size, std::string& 
     }
     uint32_t cp_count = 0;
     if (!r.take(&cp_count, sizeof(cp_count)) || cp_count > 64) { err = "session restore: truncated checkpoint ring"; return false; }
+    if (compact && (!cp_count || cp_count > Impl::kMaxCheckpoints)) {
+        err = "RAM restore: invalid checkpoint count"; return false;
+    }
     std::vector<Impl::PrefixCheckpoint> parsed_cps;
     parsed_cps.reserve(cp_count);
     for (uint32_t ci = 0; ci < cp_count; ++ci) {
@@ -6436,19 +6467,29 @@ bool NcEngine::deserialize_state(const uint8_t* data, size_t size, std::string& 
             !r.take(cp.mtp_tokens.data(), cp.mtp_tokens.size() * sizeof(int))) {
             err = "session restore: truncated checkpoint tokens"; return false;
         }
+        const bool from_live = compact && ci + 1 == cp_count;
+        if (from_live && (cp.pos != h.pos || cp.mtp_pos || !cp.mtp_tokens.empty() || cp.tokens != active)) {
+            err = "RAM restore: final checkpoint does not match the active prefix"; return false;
+        }
+        // Re-read only the recurrent and hidden spans. The main reader
+        // must still finish exactly at the end of the compact image.
+        NcBlobReader live{data, h_off + (size_t)cfg_.dim * 2, live_begin};
+        auto& state = from_live ? live : r;
         cp.gdp.resize((size_t)cfg_.num_gdp_layers);
         for (auto& snap : cp.gdp) {
             snap.q_conv.assign(q_bytes, 0);
             snap.k_conv.assign(k_bytes, 0);
             snap.v_conv.assign(v_bytes, 0);
             snap.ssm.assign(s_bytes, 0);
-            if (!r.take(snap.q_conv.data(), q_bytes) || !r.take(snap.k_conv.data(), k_bytes) ||
-                !r.take(snap.v_conv.data(), v_bytes) || !r.take(snap.ssm.data(), s_bytes)) {
+            if (!state.take(snap.q_conv.data(), q_bytes) || !state.take(snap.k_conv.data(), k_bytes) ||
+                !state.take(snap.v_conv.data(), v_bytes) || !state.take(snap.ssm.data(), s_bytes)) {
                 err = "session restore: truncated checkpoint GDP state"; return false;
             }
         }
         cp.saved_last_h.assign((size_t)cfg_.dim, 0);
-        if (!r.take(cp.saved_last_h.data(), (size_t)cfg_.dim * 2)) { err = "session restore: truncated checkpoint hidden state"; return false; }
+        if (!state.take(cp.saved_last_h.data(), (size_t)cfg_.dim * 2) || (from_live && live.off != live.n)) {
+            err = "session restore: truncated checkpoint hidden state"; return false;
+        }
         parsed_cps.push_back(std::move(cp));
     }
     if (r.off != size) { err = "session restore: trailing bytes"; return false; }

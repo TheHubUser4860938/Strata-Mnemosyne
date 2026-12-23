@@ -321,7 +321,7 @@ public:
     // Reset sequence state (KV caches, indexer K caches, GDP conv+ssm states, pos=0)
     void reset_state();
 
-    // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (up to 4).
+    // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (up to 8).
     bool save_prefix_checkpoint();
 
     // Reuse the longest matching KV+GDP prefix for `token_ids[0..prompt_len)` (always leaving >= 1
@@ -331,11 +331,13 @@ public:
 
     // Full conversation-state snapshot (GDP conv/ssm, DSA+MTP KV, saved hidden, token trackers)
     // for the serve protocol's SAVE/RESTORE session files and the conversation-cache ring.
-    // deserialize validates the whole blob (magic, version, geometry fingerprint, exact size)
-    // before touching live state, so a refusal leaves the current conversation intact.
+    // Format checks precede any live-state change. A device failure after reset
+    // can still invalidate the active conversation.
     bool serialize_state(std::vector<uint8_t>& out, std::string& err);
     bool deserialize_state(const uint8_t* data, size_t size, std::string& err);
+    // RAM-only snapshots are not session files and must never be spilled.
     bool capture_ram(ram_cache::Snapshot& out, size_t budget, std::string& err);
+    bool restore_ram(const ram_cache::Snapshot& snapshot, std::string& err);
     const std::vector<int>& active_tokens() const { return active_tokens_; }
 
     // Process a batch of tokens (prefill chunk or single decode token).
@@ -406,6 +408,8 @@ public:
 private:
     bool serialize_snapshot(std::vector<uint8_t>& out, ram_cache::Snapshot* ram,
                             size_t budget, std::string& err);
+    bool deserialize_snapshot(const uint8_t* data, size_t size, const ram_cache::Snapshot* ram,
+                              std::string& err);
     bool step_mtp_impl(int last_token, int depth, const NcSamplingParams* sp, std::mt19937_64* rng,
                        std::vector<int>& out_tokens, std::string& err);
     bool forward_input_impl(const int* token_ids, const uint16_t* emb_bf16, int T,

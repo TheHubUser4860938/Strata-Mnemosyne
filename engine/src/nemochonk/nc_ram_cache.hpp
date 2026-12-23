@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <new>
 #include <stdexcept>
@@ -16,11 +17,28 @@ inline bool enabled(const char* flag, size_t budget, int slots, int64_t spill_mi
     return flag && flag[0] == '1' && !flag[1] && budget && slots > 0 && !spill_mib && !unsupported;
 }
 
+// The last checkpoint is redundant only if its entire recurrent and hidden
+// state matches the synchronized live image, not merely its position.
+template<class State>
+bool matches_live(const State& state, const uint8_t* live, size_t bytes) {
+    auto same = [&](const auto& field) {
+        if (field.size() > bytes / sizeof(field[0])) return false;
+        const size_t n = field.size() * sizeof(field[0]);
+        if (n && std::memcmp(live, field.data(), n)) return false;
+        live += n;
+        bytes -= n;
+        return true;
+    };
+    for (const auto& layer : state.gdp)
+        if (!same(layer.q_conv) || !same(layer.k_conv) || !same(layer.v_conv) || !same(layer.ssm)) return false;
+    return same(state.saved_last_h) && !bytes;
+}
+
 // Compute the wire size before the first device read. The tracked physical
 // lengths are independent of the current logical position after a rewind.
 template<class Spans, class Checkpoints>
 bool measure(size_t header, size_t active, size_t kv, size_t mtp,
-             const Spans& spans, const Checkpoints& checkpoints, size_t& bytes) {
+             const Spans& spans, const Checkpoints& checkpoints, size_t& bytes, bool compact = false) {
     size_t total = header;
     auto add = [&](size_t count, size_t width = 1) {
         if (count > (SIZE_MAX - total) / width) return false;
@@ -34,6 +52,7 @@ bool measure(size_t header, size_t active, size_t kv, size_t mtp,
     for (const auto& cp : checkpoints) {
         if (!add(2, sizeof(int32_t)) || !add(2, sizeof(uint32_t)) ||
             !add(cp.tokens.size(), sizeof(int)) || !add(cp.mtp_tokens.size(), sizeof(int))) return false;
+        if (compact && &cp == &checkpoints.back()) continue;
         for (const auto& layer : cp.gdp) {
             if (!add(layer.q_conv.size()) || !add(layer.k_conv.size()) ||
                 !add(layer.v_conv.size()) || !add(layer.ssm.size())) return false;
@@ -58,7 +77,7 @@ struct Snapshot {
 
     bool prepare(size_t n, size_t budget, std::string& err) {
         const size_t meta = charge() - bytes.capacity();
-        if (n > bytes.max_size() || !bytes.empty() || meta > budget || n > budget - meta) {
+        if (n > bytes.max_size() || n < bytes.size() || meta > budget || n > budget - meta) {
             err = "snapshot larger than cache budget";
             return false;
         }
