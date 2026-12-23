@@ -1,10 +1,10 @@
 // engine/src/nemochonk/nc_cpu_mxfp4.cpp - Baseline-ISA CPU expert coordinator with runtime AVX2 / ARM64 NEON / scalar dispatch + Strata S_K gemm_sk_q8_1.
 #include "nc_cpu_mxfp4.hpp"
+#include <cstdlib>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 
 #if defined(__linux__)
@@ -63,6 +63,33 @@ bool nc_cpu_has_avx2() noexcept {
 #endif
 }
 
+bool nc_cpu_has_avx512() noexcept {
+#if defined(NC_HAVE_AVX512_TU)
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+    int regs[4] = {0, 0, 0, 0};
+    __cpuid(regs, 0);
+    if (regs[0] < 7) return false;
+    __cpuid(regs, 1);
+    const bool osxsave = (regs[2] & (1 << 27)) != 0;
+    if (!osxsave) return false;
+    const unsigned long long xcr0 = _xgetbv(0);
+    if ((xcr0 & 0xE6ULL) != 0xE6ULL) return false;   // ymm + zmm state must be OS-enabled
+    __cpuidex(regs, 7, 0);
+    const bool f_dq_bw_vl = (regs[1] & (1 << 16)) && (regs[1] & (1 << 17)) && (regs[1] & (1 << 30)) && (regs[1] & (1 << 31));
+    const bool vnni = (regs[2] & (1 << 11)) != 0;
+    return f_dq_bw_vl && vnni && nc_cpu_has_avx2();
+#elif defined(__GNUC__) || defined(__clang__)
+    return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+           __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512dq") &&
+           __builtin_cpu_supports("avx512vnni") && nc_cpu_has_avx2();
+#else
+    return false;
+#endif
+#else
+    return false;
+#endif
+}
+
 // Check CPU and OS support here, never in the AVX-512 translation unit.
 bool nc_cpu_has_signed_w1() noexcept {
 #if defined(NC_HAVE_SIGNED_W1) && defined(_MSC_VER)
@@ -92,9 +119,23 @@ static bool signed_w1_enabled() noexcept {
 }
 #endif
 
+
+bool nc_cpu_use_avx512() noexcept {
+    static const bool enabled = [] {
+        const char* value = std::getenv("STRATA_NC_CPU_AVX512");
+        return value && std::strcmp(value, "1") == 0 && nc_cpu_has_avx512();
+    }();
+    return enabled;
+}
+
 const char* active_mxfp4_cpu_isa() noexcept {
+    // gemv_4rows (decode) takes the AVX-512 impl when the toggle is on; the
+    // label previously always reported avx2-fma, hiding the active tier.
+#if defined(NC_HAVE_AVX2_TU)
 #if defined(NC_HAVE_SIGNED_W1)
-    if (signed_w1_enabled()) return "avx512-signed-w1";
+    if (signed_w1_enabled()) return nc_cpu_use_avx512() ? "avx512(gemv4-signed-w1)" : "avx512-signed-w1";
+#endif
+    if (nc_cpu_use_avx512()) return "avx512(gemv4)";
 #endif
     if (nc_cpu_has_avx2()) return "avx2-fma";
 #if defined(__aarch64__) || defined(_M_ARM64)
@@ -200,6 +241,11 @@ static float mxfp4_dot_f32_scalar(const uint8_t* packed_row, const uint8_t* scal
 float mxfp4_dot_f32_avx2(const uint8_t* packed_row, const uint8_t* scale_row,
                          const float* x, int K) noexcept {
 #if defined(NC_HAVE_AVX2_TU)
+#if defined(NC_HAVE_AVX512_TU)
+    if (nc_cpu_use_avx512()) {
+        return nc_mxfp4_dot_f32_avx512_impl(packed_row, scale_row, x, K);
+    }
+#endif
     if (nc_cpu_has_avx2()) {
         return nc_mxfp4_dot_f32_avx2_impl(packed_row, scale_row, x, K);
     }
@@ -217,6 +263,12 @@ static inline void mxfp4_gemv_4rows(
     const uint8_t* scale_base,  size_t scale_stride,
     const float* x, int K, float out4[4]) noexcept {
 #if defined(NC_HAVE_AVX2_TU)
+#if defined(NC_HAVE_AVX512_TU)
+    if (nc_cpu_use_avx512()) {
+        nc_mxfp4_gemv_4rows_avx512_impl(packed_base, packed_stride, scale_base, scale_stride, x, K, out4);
+        return;
+    }
+#endif
     if (use_avx2) {
         nc_mxfp4_gemv_4rows_avx2_impl(packed_base, packed_stride, scale_base, scale_stride, x, K, out4);
         return;
@@ -230,11 +282,36 @@ static inline void mxfp4_gemv_4rows(
     }
 }
 
+static inline void mxfp4_gemv_4rows_w1(
+    bool signed_w1, bool use_avx2,
+    const uint8_t* packed_base, size_t packed_stride,
+    const uint8_t* scale_base,  size_t scale_stride,
+    const float* x, int K, float out4[4]) noexcept {
+#if defined(NC_HAVE_AVX512_TU)
+    if (signed_w1) {
+#if defined(NC_HAVE_SIGNED_W1)
+        if (!nc_cpu_use_avx512()) {
+            nc_signed_w1_768(packed_base, scale_base, x, out4);
+            return;
+        }
+#endif
+        nc_mxfp4_gemv_4rows_avx512_signed_impl(packed_base, packed_stride, scale_base, scale_stride, x, K, out4);
+        return;
+    }
+#else
+    (void)signed_w1;
+#endif
+    mxfp4_gemv_4rows(use_avx2, packed_base, packed_stride, scale_base, scale_stride, x, K, out4);
+}
+
 static inline void mxfp4_row_multi_tok(
     bool use_avx2,
     const uint8_t* packed_row, const uint8_t* scale_row,
     const float* const* x_ptrs, int cnt, int K, float* out_m) noexcept {
 #if defined(NC_HAVE_AVX2_TU)
+    // Part B6 measured: AVX-512 multi-token is 0.76x AVX2 (per-token
+    // deinterleave dominates), so this path stays on AVX2 even under
+    // STRATA_NC_CPU_AVX512=1. Only gemv_4rows (shared activation) wins.
     if (use_avx2) {
         nc_mxfp4_row_multi_tok_avx2_impl(packed_row, scale_row, x_ptrs, cnt, K, out_m);
         return;
@@ -637,6 +714,73 @@ int nc_auto_cpu_threads() {
     return std::max(1, hc > 4 ? hc - 2 : hc);   // previous default (non-Linux, or the mask could not be read)
 }
 
+// Part A3: worker pin target. Workers are tid>=1; candidates are the physical
+// primaries when the pool fits on distinct cores, else every affinity CPU, so
+// no two spinning workers ever share one logical CPU while tids < #candidates
+// (the old tid%phys mapping double-booked CPUs 1..4 at the auto size 13).
+int nc_pin_cpu_for_worker(int tid, int num_threads,
+                          const std::vector<int>& phys_primaries,
+                          const std::vector<int>& all_cpus) {
+    const std::vector<int>& cand =
+        (!phys_primaries.empty() && num_threads <= static_cast<int>(phys_primaries.size()))
+            ? phys_primaries : all_cpus;
+    if (cand.empty()) return 0;
+    int idx = tid % static_cast<int>(cand.size());
+    if (idx < 0) idx += static_cast<int>(cand.size());
+    return cand[static_cast<size_t>(idx)];
+}
+
+std::vector<int> nc_physical_primary_cpus(const std::vector<int>& cpus) {
+    if (cpus.empty()) return {};
+#if defined(__linux__)
+    const std::set<int> have(cpus.begin(), cpus.end());
+    std::set<std::string> seen_groups;
+    std::vector<int> prim;
+    for (int cpu : cpus) {
+        char path[96];
+        std::snprintf(path, sizeof(path),
+                      "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
+        std::FILE* f = std::fopen(path, "r");
+        if (!f) continue;
+        char buf[256];
+        const size_t len = std::fread(buf, 1, sizeof(buf) - 1, f);
+        std::fclose(f);
+        buf[len] = '\0';
+        std::string key(buf);
+        while (!key.empty() && (key.back() == '\n' || key.back() == '\r' || key.back() == ' '))
+            key.pop_back();
+        if (key.empty() || !seen_groups.insert(key).second) continue;
+        // Group siblings e.g. "0,8" or "0-3,8-11": primary = lowest member in `have`.
+        int best = -1;
+        const char* p = key.c_str();
+        while (*p) {
+            char* end = nullptr;
+            const long lo = std::strtol(p, &end, 10);
+            if (end == p) break;
+            long hi = lo;
+            p = end;
+            if (*p == '-') {
+                const long v = std::strtol(p + 1, &end, 10);
+                if (end != p + 1) { hi = v; p = end; }
+            }
+            for (long c = lo; c <= hi; ++c)
+                if (have.count(static_cast<int>(c)) && (best < 0 || c < best))
+                    best = static_cast<int>(c);
+            if (*p == ',') ++p; else break;
+        }
+        if (best >= 0) prim.push_back(best);
+    }
+    if (!prim.empty()) {
+        std::sort(prim.begin(), prim.end());
+        return prim;
+    }
+    // Topology unreadable: typical SMT layouts list primaries first
+    // (cpus 0..P-1 on this class of machine), so take the first half.
+#endif
+    const size_t n_prim = (cpus.size() + 1) / 2;
+    return std::vector<int>(cpus.begin(), cpus.begin() + static_cast<long>(n_prim));
+}
+
 CpuMxfp4Pool::CpuMxfp4Pool(int num_threads) {
     use_avx2_ = nc_cpu_has_avx2();
     if (num_threads <= 0) {
@@ -709,16 +853,35 @@ void CpuMxfp4Pool::async_loop() {
         if (stop_.load(std::memory_order_acquire)) break;
         run_groups(async_groups_, async_n_groups_, async_latent_all_, async_out_,
                    async_n_tokens_, async_latent_dim_, async_inter_dim_, async_clamp_);
+        // Zero-copy visibility: drain this thread's store buffer before the
+        // completion signal so a device kernel reading mapped memory (the
+        // ZC add) cannot observe stale lines from a previous slot cycle.
+        // Workers' writes happened-before via done_count acquire in run_phase;
+        // this fence makes the whole chain device-visible.
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (async_signal_) {
+            *async_signal_ = async_signal_val_;   // GPU-side wait (STRATA_NC_CPU_SIGNAL)
+        }
         async_done_.store(true, std::memory_order_release);
     }
 }
 
 void CpuMxfp4Pool::start_groups_async(const CpuExpertGroup* groups, int n_groups,
                                       const float* latent_in_all, float* out_accum, int n_tokens,
-                                      int latent_dim, int inter_dim, float clamp_scale) {
+                                      int latent_dim, int inter_dim, float clamp_scale,
+                                      volatile uint32_t* signal, uint32_t signal_val) {
+    if (signal || async_signal_) wait_groups_async();   // a signalled job may still be finishing its bookkeeping
     if (n_groups <= 0) {
+        if (signal) { std::atomic_thread_fence(std::memory_order_seq_cst); *signal = signal_val; }
+        async_signal_ = nullptr;
         async_done_.store(true, std::memory_order_release);
         return;
+    }
+    async_signal_ = signal;
+    async_signal_val_ = signal_val;
+    if (signal) {
+        async_groups_copy_.assign(groups, groups + n_groups);
+        groups = async_groups_copy_.data();
     }
     async_groups_ = groups;
     async_n_groups_ = n_groups;
@@ -747,6 +910,23 @@ void CpuMxfp4Pool::wait_groups_async() {
 }
 
 void CpuMxfp4Pool::worker_loop(int tid) {
+    if (const char* pin = std::getenv("STRATA_NC_SM89_THREAD_PIN"); pin && std::strcmp(pin, "1") == 0) {
+        // Part A3: bind each worker to a DISTINCT logical CPU. Pool fits on
+        // physical cores -> one primary per core (topology thread_siblings);
+        // oversubscribed pool (auto=13 on 16 logical) -> spread over all
+        // affinity CPUs. The old tid%phys mapping put two spinners on the
+        // same logical CPU whenever num_threads exceeded the phys count.
+#if defined(__linux__)
+        static const std::vector<int> pin_all = affinity_cpus();
+        static const std::vector<int> pin_prim = nc_physical_primary_cpus(pin_all);
+        if (!pin_all.empty()) {
+            cpu_set_t set;
+            CPU_ZERO(&set);
+            CPU_SET(nc_pin_cpu_for_worker(tid, num_threads_, pin_prim, pin_all), &set);
+            (void)sched_setaffinity(0, sizeof(set), &set); // best-effort
+        }
+#endif
+    }
     uint64_t seen = 0;
     while (true) {
         uint64_t cur = epoch_.load(std::memory_order_acquire);
@@ -786,6 +966,10 @@ void CpuMxfp4Pool::worker_loop(int tid) {
         seen = cur;
         if (stop_.load(std::memory_order_acquire)) break;
         run_single_range(tid);
+        // Zero-copy visibility: drain this worker's store buffer before
+        // signaling, so mapped-memory writes are device-visible by the
+        // time the completion chain reaches the add kernel launch.
+        __builtin_ia32_sfence();
         done_count_.fetch_add(1, std::memory_order_release);
     }
 }
@@ -805,6 +989,8 @@ void CpuMxfp4Pool::run_single_range(int tid) {
     if (p == 0) {
 #if defined(NC_HAVE_SIGNED_W1)
         const bool signed_w1 = H == 768 && signed_w1_enabled();
+#else
+        const bool signed_w1 = false;
 #endif
         constexpr int TILE = 64;
         const int tiles_per_grp = (I + TILE - 1) / TILE;
@@ -828,13 +1014,11 @@ void CpuMxfp4Pool::run_single_range(int tid) {
                     int r = r0;
                     for (; r + 3 < r1; r += 4) {
                         float o4[4];
-                        const auto* w = grp.w1_packed + static_cast<size_t>(r) * w1_pstride;
-                        const auto* s = grp.w1_scale + static_cast<size_t>(r) * w1_sstride;
-#if defined(NC_HAVE_SIGNED_W1)
-                        if (signed_w1) nc_signed_w1_768(w, s, x, o4);
-                        else
-#endif
-                            mxfp4_gemv_4rows(use_avx2_, w, w1_pstride, s, w1_sstride, x, H, o4);
+                        mxfp4_gemv_4rows_w1(
+                            signed_w1, use_avx2_,
+                            grp.w1_packed + static_cast<size_t>(r) * w1_pstride, w1_pstride,
+                            grp.w1_scale  + static_cast<size_t>(r) * w1_sstride, w1_sstride,
+                            x, H, o4);
                         dst[r + 0] = clamped_relu2_scalar(o4[0], cur_clamp_);
                         dst[r + 1] = clamped_relu2_scalar(o4[1], cur_clamp_);
                         dst[r + 2] = clamped_relu2_scalar(o4[2], cur_clamp_);

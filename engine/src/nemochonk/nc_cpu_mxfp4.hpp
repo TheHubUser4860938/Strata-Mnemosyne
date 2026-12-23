@@ -53,10 +53,13 @@ struct CpuExpertTask {
     int            token_idx = 0;
 };
 
-// CPU dispatch selection, not a guarantee that a given batch is eligible.
+// Active CPU ISA name ("avx2-fma", "neon", or "scalar")
 const char* active_mxfp4_cpu_isa() noexcept;
 bool nc_cpu_has_avx2() noexcept;
 bool nc_cpu_has_signed_w1() noexcept;
+bool nc_cpu_use_avx512() noexcept;
+// AVX-512F/BW/VL/DQ + VNNI with OS zmm state.
+bool nc_cpu_has_avx512() noexcept;
 
 // Logical CPUs this process may run on: its affinity mask on Linux (a container cpuset, taskset, numactl),
 // std::thread::hardware_concurrency() elsewhere. Always >= 1.
@@ -64,6 +67,17 @@ int nc_usable_cpu_count();
 // Default CpuMxfp4Pool size when --cpu-threads is not given. The pool's workers spin while they wait for work,
 // so this must not oversubscribe the CPUs counted by nc_usable_cpu_count(). Always >= 1.
 int nc_auto_cpu_threads();
+// Part A3: pick the logical CPU a pin-mode miss-pool worker (tid >= 1) binds to.
+// Pure mapping over explicit candidate lists (unit-testable without a pool):
+// num_threads <= #physical primaries -> unique primary cores; else all affinity
+// CPUs. tid starts at 1, so CPU 0 stays free for the main/coordinator thread.
+int nc_pin_cpu_for_worker(int tid, int num_threads,
+                          const std::vector<int>& phys_primaries,
+                          const std::vector<int>& all_cpus);
+// Part A3 (Linux): one primary logical CPU per physical core, intersected with
+// `cpus`, from /sys topology thread_siblings_list (falls back to first
+// min(phys,|cpus|) entries of `cpus` when topology is unreadable).
+std::vector<int> nc_physical_primary_cpus(const std::vector<int>& cpus);
 
 // Runtime-dispatched K-quant CPU activation quantizer & dot products (used by CpuMxfp4Pool & unit tests)
 void nc_quant_f32_to_q8_1_cpu(const float* x, NcCpuActQ8_1* out, int K) noexcept;
@@ -87,10 +101,15 @@ public:
                     const float* latent_in_all, float* out_accum, int n_tokens,
                     int latent_dim, int inter_dim, float clamp_scale);
 
-    // Zero-syscall async dispatch on persistent coordinator thread
+    // Zero-syscall async dispatch on persistent coordinator thread.
+    // signal (optional, STRATA_NC_CPU_SIGNAL): host-mapped flag set to
+    // signal_val once out_accum is complete, so a GPU stream can wait on it
+    // without the host in the loop. With a signal the groups are copied
+    // (the caller may free them). Ported from upstream 6acfac9b2.
     void start_groups_async(const CpuExpertGroup* groups, int n_groups,
                             const float* latent_in_all, float* out_accum, int n_tokens,
-                            int latent_dim, int inter_dim, float clamp_scale);
+                            int latent_dim, int inter_dim, float clamp_scale,
+                            volatile uint32_t* signal = nullptr, uint32_t signal_val = 0);
     void wait_groups_async();
 
     // Single-task convenience wrapper (unit tests)
@@ -139,6 +158,9 @@ private:
     std::thread async_thread_;
     std::atomic<uint64_t> async_epoch_{0};
     std::atomic<bool> async_done_{true};
+    volatile uint32_t* async_signal_ = nullptr;
+    uint32_t async_signal_val_ = 0;
+    std::vector<CpuExpertGroup> async_groups_copy_;
     std::atomic<int> async_sleeping_{0};
     std::mutex async_mu_;
     std::condition_variable async_cv_;
@@ -160,6 +182,22 @@ float mxfp4_dot_f32_avx2(const uint8_t* packed_row, const uint8_t* scale_row,
 #if defined(NC_HAVE_AVX2_TU)
 float nc_mxfp4_dot_f32_avx2_impl(const uint8_t* packed_row, const uint8_t* scale_row,
                                  const float* x, int K) noexcept;
+// AVX-512 implementation; callers must check CPU and OS support first.
+float nc_mxfp4q8_dot_avx512_impl(const uint8_t* packed_row, const uint8_t* scale_row,
+                                 const NcCpuActQ8_1* act, int K) noexcept;
+float nc_mxfp4_dot_f32_avx512_impl(const uint8_t* packed_row, const uint8_t* scale_row,
+                                   const float* x, int K) noexcept;
+// Part B6: true 4-row AVX-512 GEMV + row-multi-token (shared activation /
+// weight unpacks, one horizontal reduction per row at the end).
+void nc_mxfp4_gemv_4rows_avx512_impl(const uint8_t* packed_base, size_t packed_stride,
+                                     const uint8_t* scale_base, size_t scale_stride,
+                                     const float* x, int K, float out4[4]) noexcept;
+// Signed-LUT W1 projection. The caller guarantees K == 768.
+void nc_mxfp4_gemv_4rows_avx512_signed_impl(const uint8_t* packed_base, size_t packed_stride,
+                                            const uint8_t* scale_base, size_t scale_stride,
+                                            const float* x, int K, float out4[4]) noexcept;
+void nc_mxfp4_row_multi_tok_avx512_impl(const uint8_t* packed_row, const uint8_t* scale_row,
+                                        const float* const* x_ptrs, int cnt, int K, float* out_m) noexcept;
 void nc_mxfp4_gemv_4rows_avx2_impl(const uint8_t* packed_base, size_t packed_stride,
                                    const uint8_t* scale_base,  size_t scale_stride,
                                    const float* x, int K, float out4[4]) noexcept;

@@ -33,6 +33,9 @@ struct NcSkTable {
 
 const NcSkTable& active_table() noexcept {
     static const NcSkTable t = []() {
+#if defined(NC_HAVE_AVX512_TU)
+        if (strata::nemochonk::nc_cpu_use_avx512()) return NC_SK_TABLE(avx512, "avx512");
+#endif
         if (strata::nemochonk::nc_cpu_has_avx2()) return NC_SK_TABLE(avx2, "avx2");
         return NC_SK_TABLE(base, "scalar");
     }();
