@@ -51261,6 +51261,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_NC_EDIT_PP8",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 5947,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "0191176732",
+   "first_date": "2026-12-23",
+   "since": null,
+   "last_commit": "0191176732",
+   "last_date": "2026-12-23",
+   "status": "opt-in",
+   "owner": "nemochonk",
+   "note": "NemoChonk native pipe: =1 (exact) swaps at most eight experts per MoE layer once after a fresh text prefill, using that prefill's route counts. Silent no-op outside the tested scope (reused prefix, more than 32,768 rows or the chunk, non-Nano/GGUF, more than one GPU or a peer GPU, elastic pools, a loaded MTP/DMTP-5 drafter, or a promote threshold other than 3 or 6). Unset or any other value is off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_NC_GDP_WY_MIN_T",
    "backends": [
     "cuda-hip"
@@ -51292,6 +51325,105 @@
    "status": "opt-in",
    "owner": "nemochonk",
    "note": "NemoChonk engine: chunked-WY prefill threshold in tokens; unset uses 512 on sm_90+ and 8192 below. Setting it (>=0) overrides the per-arch default.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_IDX_FAST",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 2761,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "7b0ed55643",
+   "first_date": "2026-12-20",
+   "since": null,
+   "last_commit": "7b0ed55643",
+   "last_date": "2026-12-20",
+   "status": "default",
+   "owner": "nemochonk",
+   "note": "NemoChonk DSA prefill: on by default; =0 disables the tiled indexer scoring and deterministic radix top-k fast path (the library indexer runs instead).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_KV_STAGE",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 5116,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "5c87718133",
+   "first_date": "2026-12-23",
+   "since": null,
+   "last_commit": "5c87718133",
+   "last_date": "2026-12-23",
+   "status": "opt-in",
+   "owner": "nemochonk",
+   "note": "CUDA NemoChonk prefill: =1 (exact) stages host-backed K/V rows in existing routed-MoE scratch when both planes fit. Only with a resident KV window, Q8_0 KV, head_dim 256 and 16 heads; KV precision is unchanged. Unset or any other value is off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_MQA_WR",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 2816,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "7b0ed55643",
+   "first_date": "2026-12-20",
+   "since": null,
+   "last_commit": "7b0ed55643",
+   "last_date": "2026-12-20",
+   "status": "default",
+   "owner": "nemochonk",
+   "note": "NemoChonk DSA prefill: on by default; =0 disables whole-row tensor-core MQA for BF16 KV (the tiled MQA path runs instead).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -51331,6 +51463,72 @@
    "status": "research",
    "owner": "nemochonk",
    "note": "NemoChonk engine: =1 enables GPU event brackets per stage (GDP, DSA, dense+shared, hot/cold MoE), summed per forward call for the profile report; unset or 0 keeps them off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_RAM_CACHE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_main.cpp",
+     "line": 306,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "e2654a5c4d",
+   "first_date": "2026-12-23",
+   "since": null,
+   "last_commit": "e2654a5c4d",
+   "last_date": "2026-12-23",
+   "status": "opt-in",
+   "owner": "nemochonk",
+   "note": "NemoChonk native pipe: =1 (exact) parks and restores conversation state in a host-RAM snapshot ring instead of the default conversation-cache path. Only with a non-zero conversation-cache budget, slots above zero and no spill budget, and not for GGUF models or when an MTP/DMTP-5 drafter or mmproj is loaded. Unset or any other value is off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_SIGNED_W1",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_cpu_mxfp4.cpp",
+     "line": 100,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "d10c616343",
+   "first_date": "2026-12-23",
+   "since": null,
+   "last_commit": "d10c616343",
+   "last_date": "2026-12-23",
+   "status": "opt-in",
+   "owner": "nemochonk",
+   "note": "Nano CPU MXFP4: =1 (exact) selects the signed-LUT AVX-512 four-row GEMV for single-token W1 groups of width 768; also needs STRATA_NC_CPU_AVX512=1 (or its legacy alias) on an AVX-512 CPU passing the MXFP4 Q8 check. Unset or any other value keeps the stock route.",
    "retire_after": "",
    "retired_in": ""
   },
