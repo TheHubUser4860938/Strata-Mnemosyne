@@ -67,6 +67,74 @@ three switches, omit `--kv-resident` and restart.
   reaches host-backed pages. If the prefix does not fit, attention reads
   the original cache. The first staged read logs `KV staging` on stderr.
 
+### Experimental Nano builds on Linux
+
+The Ada build is for testing, not a recommended preset. Use two build
+directories and the same CUDA toolkit (12.6 or newer). Use Linux x86-64
+and an NVIDIA GPU with compute capability 8.9. From the checkout root:
+
+```sh
+for mode in OFF ON; do
+  cmake -S engine/src/nemochonk -B "build/nano-$mode" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 \
+    -DNEMOCHONK_ADA="$mode"
+  cmake --build "build/nano-$mode" --target strata-nemochonk ncx nc_unit_test
+done
+```
+
+`OFF` is this branch without the Ada changes, **not** a stock release.
+For a stock comparison, build the unmodified release separately.
+`ON` changes shared CUDA kernels used by both executables. It also
+changes how the native engine divides a large prefill into smaller tiles,
+groups routed experts, and schedules transfers. Rebuild the whole target;
+do not mix objects from the two builds. Setting `STRATA_NC_SM89_FAST=0`
+does not undo all of these changes.
+
+For native safetensors:
+
+- `STRATA_NC_CPU_AVX512=1` selects the wider CPU expert path if both
+  the processor and OS support it. It works with either build and with
+  `STRATA_NC_SIGNED_W1=1`. The wider tier requires AVX-512 VNNI as well
+  as F, BW, VL and DQ. Unsupported CPUs keep the existing fallback.
+  Separately, `STRATA_NC_SM89_THREAD_PIN=1` asks Linux to pin each CPU
+  expert worker to a logical CPU. It works with either build.
+- `STRATA_NC_RAM_CACHE=1` and `--conversation-cache-mib N` with a
+  positive budget let the text pipe keep inactive prefixes in process
+  memory. `--conversation-cache-slots` defaults to 4 and
+  `--conversation-cache-min-tokens` to 1024. No disk spill, service or
+  persistent memory is involved. Omit the switch or set the budget to 0
+  to disable it. MTP, GGUF and a loaded vision projector exclude it.
+- In the Ada build, `STRATA_NC_SM89_COLD_FIRST=1` queues the first cold
+  expert copy before hot work when PCIe cold prefill is active.
+  `STRATA_NC_SM89_KCOPY=1` maps small routing packets.
+  `STRATA_NC_CPU_SIGNAL=1` lets the GPU wait for CPU expert completion
+  during decode. `STRATA_NC_CPU_ZEROCOPY=1` reads eligible CPU results
+  from mapped memory instead of copying them first. The broader switch
+  `STRATA_NC_SM89_CPU_ZEROCOPY=1` includes larger, non-compacted groups.
+  `STRATA_NC_SM89_PREQUANT_A` requests activation prequantization for
+  eligible MXFP4 experts (`w1` for the first projection, `both` for
+  both projections, `off` by default).
+- Set `STRATA_NC_PROFILE=1` for diagnostics only. On the `--serve` text
+  pipe, `dispatch phase=pp` and `phase=tg` on stderr count mapped packets,
+  first batches consumed from prefetch, stream waits and mapped adds.
+  These are submissions, not token counts. Zero means the path did not
+  run in that phase. Check PP8 and staged K/V separately. PP8 in the Ada
+  build also requires completed host registration and no spare slots.
+  Keep profiling off for timing.
+- The Ada build leaves optional weight conversions off. `--kv q8_0`
+  controls the cache, not the weights. `STRATA_NC_SM89_Q8_PLANAR=1`
+  selects a layout only for converted weights. It does not convert them.
+  Leave `STRATA_NC_SM89_DENSE_Q8`, `STRATA_NC_SM89_DENSE_Q8_HEAD`,
+  `STRATA_NC_SM89_GDP_Q8` and `STRATA_NC_SM89_IDX_FP8` unset for native
+  storage. The experimental kernels can still change numerical results.
+
+For `.strata` packs, use `ncx`. With either build,
+`STRATA_NCX_KV_RESIDENT=32768` keeps a page-rounded prefix of K/V on
+the device and uses pinned host memory beyond it. The index stays on the
+GPU. This requires a longer context, one CUDA GPU, elastic KV, BF16 or
+Q8_0 KV and host VMM support. Unsupported configurations fail at startup.
+Unset it or use `0` to disable it. This does not enable native KV staging.
+
 ## Architecture Coverage
 
 | Component | Nano-95B | Flash-422B | Native Strata Implementation |

@@ -361,6 +361,20 @@ def scan_engine():
                 if name in ("STRATA_GREEN_PREFILL_SMS", "STRATA_GREEN_PREFILL_MIN_TOKENS"):
                     backend, kind, dstate = "cuda", "int", None
                     dflt = "0" if name == "STRATA_GREEN_PREFILL_SMS" else "512"
+                # These files are shared, but the Ada build option is CUDA-only
+                # and ncx rejects a nonzero split on HIP. The toggle table uses
+                # typed readers and named modes, not presence flags.
+                if rel == "engine/src/nemochonk/nc_toggles.cuh":
+                    backend = "cuda"
+                    kind = {"env_bool": "flag", "env_long": "int"}.get(fn.split("(")[0].strip(), "string")
+                    dstate = dflt = None
+                elif name == "STRATA_NCX_KV_RESIDENT":
+                    backend, kind, dstate, dflt = "cuda", "int", None, "0"
+                elif name in {"STRATA_NC_CPU_SIGNAL", "STRATA_NC_CPU_ZEROCOPY", "STRATA_NC_IDX_FAST",
+                              "STRATA_NC_MQA_WR", "STRATA_NC_PROFILE"}:
+                    backend, kind = "cuda", "flag"
+                elif name in {"STRATA_NC_CPU_AVX512", "STRATA_NC_SM89_THREAD_PIN"}:
+                    backend, kind = "cpu", "flag"
                 reads[name].append({
                     "file": rel, "line": i + 1,
                     "backend": backend,

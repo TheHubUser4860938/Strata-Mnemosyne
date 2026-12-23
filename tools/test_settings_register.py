@@ -101,6 +101,18 @@ class SettingsRegister(unittest.TestCase):
             self.assertEqual({site["backend"] for site in reads[name]}, {"cuda"})
             self.assertEqual((entry["parse"], entry["code_default"], entry["backends"]), ("int", default, ["cuda"]))
 
+    def test_nano_cuda_only_settings(self):
+        reads, _ = sr.scan_engine()
+        for name, kind in (("STRATA_NCX_KV_RESIDENT", "int"),
+                           ("STRATA_NC_SM89_KCOPY", "flag"),
+                           ("STRATA_NC_SM89_GDP_Q8", "string"),
+                           ("STRATA_NC_CPU_SIGNAL", "flag")):
+            with self.subTest(name=name):
+                entry = next(e for e in self.entries if e["name"] == name)
+                self.assertEqual({site["backend"] for site in reads[name]}, {"cuda"})
+                self.assertEqual(sr._merge_parse(reads[name])[0], kind)
+                self.assertEqual((entry["parse"], entry["backends"]), (kind, ["cuda"]))
+
     def test_scan_sees_the_known_shapes(self):
         # guards the scanner itself: a plain getenv, a helper, and an off-switch
         self.assertIn("STRATA_HIPBLASLT_TUNING", self.engine)
