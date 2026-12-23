@@ -5,6 +5,8 @@
 // never called unconditionally. Env STRATA_NC_CPU_AVX512=0 forces the AVX2/scalar
 // path for A/B testing. E2M1 magnitudes decode via a register LUT
 // (_mm512_permutexvar_epi32 over FP32 bit patterns), sign via xor.
+// STRATA_NC_SIGNED_W1=1 (exact) selects the signed-LUT 4-row GEMV for
+// MXFP4 W1 at K=768 only (see gemv_4rows_impl); everything else is stock.
 #include "nc_cpu_mxfp4.hpp"
 
 #include <immintrin.h>
@@ -41,6 +43,17 @@ __m512i e2m1_mag_bits()
                             0x3FC00000, 0x3F800000, 0x3F000000, 0x00000000);
 }
 
+// Signed E2M1 by nibble 0..15: {+0,.5,1,1.5,2,3,4,6,-0,-.5,-1,-1.5,-2,-3,-4,-6}.
+__m512i e2m1_signed_bits()
+{
+    return _mm512_set_epi32((int32_t)0xC0C00000u, (int32_t)0xC0800000u,
+                            (int32_t)0xC0400000u, (int32_t)0xC0000000u,
+                            (int32_t)0xBFC00000u, (int32_t)0xBF800000u,
+                            (int32_t)0xBF000000u, (int32_t)0x80000000u,
+                            0x40C00000, 0x40800000, 0x40400000, 0x40000000,
+                            0x3FC00000, 0x3F800000, 0x3F000000, 0x00000000);
+}
+
 // Unpack one 16-byte MXFP4 block (32 nibbles) into two __m512 of FP32 E2M1
 // values. Lane j of `lo_ps` is k=2j, lane j of `hi_ps` is k=2j+1.
 __attribute__((target("avx512f,avx512bw")))
@@ -57,6 +70,19 @@ inline void unpack_block_ps(const uint8_t* __restrict__ packed16, const __m512i&
     hi_bits = _mm512_xor_si512(hi_bits, _mm512_slli_epi32(_mm512_and_si512(hi_nib, _mm512_set1_epi32(8)), 28));
     lo_ps = _mm512_castsi512_ps(lo_bits);
     hi_ps = _mm512_castsi512_ps(hi_bits);
+}
+
+// Signed unpack: full nibble indexes the signed LUT (no &7, no sign xor).
+// Hi nibble needs no 0xF mask: zero-extended byte >> 4 is already 0..15.
+__attribute__((target("avx512f,avx512bw")))
+inline void unpack_block_ps_signed(const uint8_t* __restrict__ packed16, const __m512i& lut,
+                                   __m512& lo_ps, __m512& hi_ps)
+{
+    const __m512i bytes = _mm512_cvtepu8_epi32(_mm_loadu_si128((const __m128i*)packed16));
+    const __m512i lo_nib = _mm512_and_si512(bytes, _mm512_set1_epi32(0xF));
+    const __m512i hi_nib = _mm512_srli_epi32(bytes, 4);
+    lo_ps = _mm512_castsi512_ps(_mm512_permutexvar_epi32(lo_nib, lut));
+    hi_ps = _mm512_castsi512_ps(_mm512_permutexvar_epi32(hi_nib, lut));
 }
 
 __attribute__((target("avx512f,avx512bw")))
@@ -159,13 +185,17 @@ float nc_mxfp4q8_dot_avx512_impl(const uint8_t* packed_row, const uint8_t* scale
 // Part B6: 4-row GEMV. One shared x deinterleave per 32-block, four
 // independent ZMM accumulators, ONE horizontal reduction per row at the
 // end of K (no reduce inside the block loop).
+// Signed selects the signed LUT/unpack; KFixed>0 fixes K at compile time
+// (the signed dispatch guarantees K==768, so its tail is elided).
+template<bool Signed, int KFixed = 0>
 __attribute__((target("avx512f,avx512bw,avx512vl,avx512dq,fma")))
-void nc_mxfp4_gemv_4rows_avx512_impl(const uint8_t* packed_base, size_t packed_stride,
-                                     const uint8_t* scale_base, size_t scale_stride,
-                                     const float* x, int K, float out4[4]) noexcept
+inline void gemv_4rows_impl(const uint8_t* packed_base, size_t packed_stride,
+                            const uint8_t* scale_base, size_t scale_stride,
+                            const float* x, int K, float out4[4]) noexcept
 {
-    const int nblk = K / 32;
-    const __m512i lut = e2m1_mag_bits();
+    const int nblk = KFixed > 0 ? KFixed / 32 : K / 32;
+    __m512i lut;
+    if constexpr (Signed) lut = e2m1_signed_bits(); else lut = e2m1_mag_bits();
     const __m512i idx_lo = _mm512_set_epi32(30, 28, 26, 24, 22, 20, 18, 16,
                                             14, 12, 10, 8, 6, 4, 2, 0);
     const __m512i idx_hi = _mm512_set_epi32(31, 29, 27, 25, 23, 21, 19, 17,
@@ -191,7 +221,8 @@ void nc_mxfp4_gemv_4rows_avx512_impl(const uint8_t* packed_base, size_t packed_s
         auto accum_row = [&](const uint8_t* pr, uint8_t e, __m512& tot) {
             if (e == 0) return;
             __m512 lo_ps, hi_ps;
-            unpack_block_ps(pr + b * 16, lut, lo_ps, hi_ps);
+            if constexpr (Signed) unpack_block_ps_signed(pr + b * 16, lut, lo_ps, hi_ps);
+            else unpack_block_ps(pr + b * 16, lut, lo_ps, hi_ps);
             const __m512 acc = _mm512_fmadd_ps(lo_ps, xe, _mm512_mul_ps(hi_ps, xo));
             tot = _mm512_fmadd_ps(acc, scale_ps(e), tot);
         };
@@ -202,7 +233,7 @@ void nc_mxfp4_gemv_4rows_avx512_impl(const uint8_t* packed_base, size_t packed_s
     out4[0] = _mm512_reduce_add_ps(tot0); out4[1] = _mm512_reduce_add_ps(tot1);
     out4[2] = _mm512_reduce_add_ps(tot2); out4[3] = _mm512_reduce_add_ps(tot3);
     // Scalar tail (K % 32), matching the single-row impl contract.
-    if (K != nblk * 32) {
+    if (KFixed == 0 && K != nblk * 32) {
         static constexpr float MAG[8] = {0.f, .5f, 1.f, 1.5f, 2.f, 3.f, 4.f, 6.f};
         const uint8_t* rows_p[4] = {p0, p1, p2, p3};
         const uint8_t* rows_s[4] = {s0, s1, s2, s3};
@@ -217,6 +248,24 @@ void nc_mxfp4_gemv_4rows_avx512_impl(const uint8_t* packed_base, size_t packed_s
             out4[r] = total;
         }
     }
+}
+
+__attribute__((target("avx512f,avx512bw,avx512vl,avx512dq,fma")))
+void nc_mxfp4_gemv_4rows_avx512_impl(const uint8_t* packed_base, size_t packed_stride,
+                                     const uint8_t* scale_base, size_t scale_stride,
+                                     const float* x, int K, float out4[4]) noexcept
+{
+    gemv_4rows_impl<false>(packed_base, packed_stride, scale_base, scale_stride, x, K, out4);
+}
+
+// Signed W1 sibling: caller guarantees K == 768 (K argument unused).
+__attribute__((target("avx512f,avx512bw,avx512vl,avx512dq,fma")))
+void nc_mxfp4_gemv_4rows_avx512_signed_impl(const uint8_t* packed_base, size_t packed_stride,
+                                            const uint8_t* scale_base, size_t scale_stride,
+                                            const float* x, int K, float out4[4]) noexcept
+{
+    (void)K;
+    gemv_4rows_impl<true, 768>(packed_base, packed_stride, scale_base, scale_stride, x, 768, out4);
 }
 
 // Part B6: one weight row x cnt activation vectors. Weight unpack ONCE per

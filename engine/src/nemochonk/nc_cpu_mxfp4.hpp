@@ -191,6 +191,10 @@ float nc_mxfp4_dot_f32_avx512_impl(const uint8_t* packed_row, const uint8_t* sca
 void nc_mxfp4_gemv_4rows_avx512_impl(const uint8_t* packed_base, size_t packed_stride,
                                      const uint8_t* scale_base, size_t scale_stride,
                                      const float* x, int K, float out4[4]) noexcept;
+// Signed-LUT W1 projection. The caller guarantees K == 768.
+void nc_mxfp4_gemv_4rows_avx512_signed_impl(const uint8_t* packed_base, size_t packed_stride,
+                                            const uint8_t* scale_base, size_t scale_stride,
+                                            const float* x, int K, float out4[4]) noexcept;
 void nc_mxfp4_row_multi_tok_avx512_impl(const uint8_t* packed_row, const uint8_t* scale_row,
                                         const float* const* x_ptrs, int cnt, int K, float* out_m) noexcept;
 void nc_mxfp4_gemv_4rows_avx2_impl(const uint8_t* packed_base, size_t packed_stride,

@@ -92,10 +92,28 @@ bool nc_cpu_has_avx512() noexcept {
 
 static bool cpu_avx512_wanted();
 
+// Select within the AVX-512 tier, never implicitly enable it. Check the
+// host ISA in this baseline TU before entering any AVX-512 object code.
+static bool signed_w1_enabled() {
+#if defined(NC_HAVE_AVX2_TU)
+    static const bool enabled = [] {
+        const char* e = std::getenv("STRATA_NC_SIGNED_W1");
+        return e && std::strcmp(e, "1") == 0 && cpu_avx512_wanted() &&
+               nc_cpu_has_avx512() && nc_cpu_mxfp4q8_avx512_ok();
+    }();
+    return enabled;
+#else
+    return false;
+#endif
+}
+
 const char* active_mxfp4_cpu_isa() noexcept {
     // gemv_4rows (decode) takes the AVX-512 impl when the toggle is on; the
     // label previously always reported avx2-fma, hiding the active tier.
+#if defined(NC_HAVE_AVX2_TU)
+    if (signed_w1_enabled()) return "avx512(gemv4-signed-w1)";
     if (cpu_avx512_wanted() && nc_cpu_mxfp4q8_avx512_ok()) return "avx512(gemv4)";
+#endif
     if (nc_cpu_has_avx2()) return "avx2-fma";
 #if defined(__aarch64__) || defined(_M_ARM64)
     return "neon";
@@ -246,6 +264,22 @@ static inline void mxfp4_gemv_4rows(
         out4[r] = mxfp4_dot_f32_avx2(packed_base + (size_t)r * packed_stride,
                                      scale_base + (size_t)r * scale_stride, x, K);
     }
+}
+
+static inline void mxfp4_gemv_4rows_w1(
+    bool signed_w1, bool use_avx2,
+    const uint8_t* packed_base, size_t packed_stride,
+    const uint8_t* scale_base,  size_t scale_stride,
+    const float* x, int K, float out4[4]) noexcept {
+#if defined(NC_HAVE_AVX2_TU)
+    if (signed_w1) {
+        nc_mxfp4_gemv_4rows_avx512_signed_impl(packed_base, packed_stride, scale_base, scale_stride, x, K, out4);
+        return;
+    }
+#else
+    (void)signed_w1;
+#endif
+    mxfp4_gemv_4rows(use_avx2, packed_base, packed_stride, scale_base, scale_stride, x, K, out4);
 }
 
 static inline void mxfp4_row_multi_tok(
@@ -931,6 +965,7 @@ void CpuMxfp4Pool::run_single_range(int tid) {
     const size_t q8_per_I = static_cast<size_t>(I >> 6);
 
     if (p == 0) {
+        const bool signed_w1 = H == 768 && signed_w1_enabled();
         constexpr int TILE = 64;
         const int tiles_per_grp = (I + TILE - 1) / TILE;
         const int total_work = n_groups * tiles_per_grp;
@@ -953,8 +988,8 @@ void CpuMxfp4Pool::run_single_range(int tid) {
                     int r = r0;
                     for (; r + 3 < r1; r += 4) {
                         float o4[4];
-                        mxfp4_gemv_4rows(
-                            use_avx2_,
+                        mxfp4_gemv_4rows_w1(
+                            signed_w1, use_avx2_,
                             grp.w1_packed + static_cast<size_t>(r) * w1_pstride, w1_pstride,
                             grp.w1_scale  + static_cast<size_t>(r) * w1_sstride, w1_sstride,
                             x, H, o4);

@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 namespace strata::nemochonk {
@@ -23,6 +24,10 @@ float nc_mxfp4q8_dot_avx512_impl(const uint8_t* packed_row, const uint8_t* scale
 void nc_mxfp4_gemv_4rows_avx512_impl(const uint8_t* packed_base, size_t packed_stride,
                                      const uint8_t* scale_base, size_t scale_stride,
                                      const float* x, int K, float out4[4]) noexcept;
+// Signed-LUT sibling (K==768): must match the stock GEMV bit for bit.
+void nc_mxfp4_gemv_4rows_avx512_signed_impl(const uint8_t* packed_base, size_t packed_stride,
+                                            const uint8_t* scale_base, size_t scale_stride,
+                                            const float* x, int K, float out4[4]) noexcept;
 void nc_mxfp4_row_multi_tok_avx512_impl(const uint8_t* packed_row, const uint8_t* scale_row,
                                         const float* const* x_ptrs, int cnt, int K, float* out_m) noexcept;
 } // namespace strata::nemochonk
@@ -222,6 +227,40 @@ int main()
             }
         }
         std::printf("[b6] worst rel err: gemv4=%.2e multitok=%.2e (tol 2e-4)\n", worst4, worstm);
+
+        // Signed W1 (K=768): exact bitwise parity with the stock GEMV.
+        if (have512) {
+            const int K = 768;
+            const size_t ps = (size_t)(K / 32) * 16, ss = (size_t)(K / 32);
+            auto bits = [](float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; };
+            int sfails = 0;
+            for (int rep = 0; rep < 16; ++rep) {
+                std::vector<std::vector<uint8_t>> pk4(4), sc4(4);
+                std::vector<float> xw, xd;
+                gen_row(pk4[0], sc4[0], xw, K);
+                for (int r = 1; r < 4; ++r) gen_row(pk4[r], sc4[r], xd, K);
+                if (rep == 1) for (auto& p : pk4) std::fill(p.begin(), p.end(), (uint8_t)0x88); // -0 nibbles
+                if (rep == 2) for (auto& s : sc4) std::fill(s.begin(), s.end(), (uint8_t)0);    // zero scales
+                if (rep == 3) for (int i = 0; i < K; ++i) xw[(size_t)i] = (i & 1) ? -0.f : 0.f; // signed zeros
+                if (rep == 4) for (auto& p : pk4) std::fill(p.begin(), p.end(), (uint8_t)0xFF);
+                std::vector<uint8_t> pkall(4 * ps), scall(4 * ss);
+                for (int r = 0; r < 4; ++r) {
+                    std::copy(pk4[r].begin(), pk4[r].end(), pkall.begin() + r * (long)ps);
+                    std::copy(sc4[r].begin(), sc4[r].end(), scall.begin() + r * (long)ss);
+                }
+                float a[4], b[4];
+                nc_mxfp4_gemv_4rows_avx512_impl(pkall.data(), ps, scall.data(), ss, xw.data(), K, a);
+                nc_mxfp4_gemv_4rows_avx512_signed_impl(pkall.data(), ps, scall.data(), ss, xw.data(), K, b);
+                if (std::memcmp(a, b, sizeof(a)) != 0) {
+                    std::printf("[signed] FAIL K=768 rep=%d stock %08x %08x %08x %08x signed %08x %08x %08x %08x\n",
+                                rep, bits(a[0]), bits(a[1]), bits(a[2]), bits(a[3]),
+                                bits(b[0]), bits(b[1]), bits(b[2]), bits(b[3]));
+                    ++sfails;
+                }
+            }
+            std::printf("[signed] K=768 exact parity: 16 cases, %d fails\n", sfails);
+            fails += sfails;
+        }
 
         // Throughput: 4-row GEMV over a >L3 buffer, AVX2 vs AVX-512.
         const int K = 3072, GROUPS = 100000;
