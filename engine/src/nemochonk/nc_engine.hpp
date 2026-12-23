@@ -371,20 +371,24 @@ public:
     bool encode_image_url(const std::string& url, std::vector<uint16_t>& out_bf16,
                           int& out_tokens, std::string& err) const;
 
-    // Optional MTP draft + target verification step (when load_mtp=true).
+    // Optional lookup/MTP draft + target verification step.
     // Given the last accepted token id and the trunk's final normalized hidden state (saved internally),
     // drafts up to `depth` tokens, verifies them in one trunk batch, rolls back state for rejected tokens,
-    // and appends all accepted tokens (plus bonus token) to `out_tokens`.
-    bool step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err);
+    // and returns the committed prefix plus one pending token in `out_tokens`.
+    // If supplied, consume publishes each verified draft before commit. False
+    // ends the step with that token pending instead of advancing past it.
+    bool step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err,
+                         const NcDraftConsumer& consume = {});
 
     // Same draft + verify step for temperature > 0: each draft is accepted with its probability under the target
     // distribution `sp` and the first rejected one is resampled (nc_sampling.hpp), so out_tokens is distributed exactly
     // as plain sampling with the same parameters. Draws from `rng`.
     bool step_mtp_sample(int last_token, int depth, const NcSamplingParams& sp, std::mt19937_64& rng,
-                         std::vector<int>& out_tokens, std::string& err);
+                         std::vector<int>& out_tokens, std::string& err, const NcDraftConsumer& consume = {});
 
     // DMTP-5 speculative step (greedy only, lossless verify; plain-step fallback when not loaded).
-    bool step_dmtp5_greedy(int last_token, std::vector<int>& out_tokens, std::string& err);
+    bool step_dmtp5_greedy(int last_token, std::vector<int>& out_tokens, std::string& err,
+                           const NcDraftConsumer& consume = {});
     bool dmtp5_loaded() const;
 
     const NcConfig& config() const { return cfg_; }
@@ -411,7 +415,7 @@ private:
     bool deserialize_snapshot(const uint8_t* data, size_t size, const ram_cache::Snapshot* ram,
                               std::string& err);
     bool step_mtp_impl(int last_token, int depth, const NcSamplingParams* sp, std::mt19937_64* rng,
-                       std::vector<int>& out_tokens, std::string& err);
+                       std::vector<int>& out_tokens, std::string& err, const NcDraftConsumer& consume);
     bool forward_input_impl(const int* token_ids, const uint16_t* emb_bf16, int T,
                             bool need_full_logits,
                             std::vector<float>* out_last_logits,

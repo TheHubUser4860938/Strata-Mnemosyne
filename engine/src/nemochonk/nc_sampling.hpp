@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <random>
 #include <utility>
 #include <vector>
@@ -144,13 +145,30 @@ inline int nc_spec_accept_or_resample(const NcSamplingDist& d, int draft, std::m
     return last;
 }
 
+// Only offer a draft after target verification. A consumer that stops (e.g. STOP,
+// EOS or an output limit) returns false: that token stays pending and no later
+// draft is examined. The returned count is the prefix to commit to model state.
+using NcDraftConsumer = std::function<bool(int)>;
+
+// target has one argmax per draft, followed by the bonus argmax.
+inline int nc_spec_verify_greedy(const std::vector<int>& drafts, const std::vector<int>& target,
+                                 std::vector<int>& out_tokens, const NcDraftConsumer& consume = {}) {
+    for (size_t i = 0; i < drafts.size(); ++i) {
+        out_tokens.push_back(target[i]);
+        if (target[i] != drafts[i] || (consume && !consume(target[i]))) return (int)i;
+    }
+    out_tokens.push_back(target[drafts.size()]);
+    return (int)drafts.size();
+}
+
 // Verifies a chain of deterministic drafts by speculative sampling. target_logits(i) returns the target model's
 // logits (V floats) for the position that follows drafts[0..i), for i = 0..drafts.size(), or nullptr on failure.
 // Appends the accepted drafts to out_tokens, then the replacement for the first rejected draft or, when every draft
-// was accepted, a bonus token sampled from the last position. Returns the number of accepted drafts, -1 on failure.
+// was accepted, a bonus token sampled from the last position. Returns the committed count, -1 on failure.
 template <class TargetLogitsFn>
 inline int nc_spec_verify_drafts(const std::vector<int>& drafts, int V, const NcSamplingParams& sp,
-                                 TargetLogitsFn&& target_logits, std::mt19937_64& rng, std::vector<int>& out_tokens) {
+                                 TargetLogitsFn&& target_logits, std::mt19937_64& rng, std::vector<int>& out_tokens,
+                                 const NcDraftConsumer& consume = {}) {
     NcSamplingDist d;
     int accepted = 0;
     for (size_t i = 0; i < drafts.size(); ++i) {
@@ -159,7 +177,7 @@ inline int nc_spec_verify_drafts(const std::vector<int>& drafts, int V, const Nc
         nc_sampling_dist(lg, V, sp, d);
         bool ok = false;
         out_tokens.push_back(nc_spec_accept_or_resample(d, drafts[i], rng, ok));
-        if (!ok) return accepted;
+        if (!ok || (consume && !consume(drafts[i]))) return accepted;
         ++accepted;
     }
     const float* lg = target_logits((int)drafts.size());

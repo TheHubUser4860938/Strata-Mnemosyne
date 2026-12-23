@@ -893,15 +893,25 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
             int gen_cnt = 0;
             const char* finish = "length";
             bool decode_err = false;
+            auto emit = [&](int tid) {
+                std::printf("T %d\n", tid);
+                std::fflush(stdout);
+                ++gen_cnt;
+            };
+            // The verifier rolls back to exactly the drafts we publish.
+            // Leave the last token to the ordinary loop, including EOS.
+            const NcDraftConsumer consume = [&](int tid) {
+                if (is_stopped() || tid == TekkenTokenizer::ID_EOS || gen_cnt >= max_new - 1) return false;
+                emit(tid);
+                return true;
+            };
             auto tg0 = std::chrono::steady_clock::now();
             while (gen_cnt < max_new) {
                 if (is_stopped()) {
                     finish = "stopped";
                     break;
                 }
-                std::printf("T %d\n", next_id);
-                std::fflush(stdout);
-                gen_cnt++;
+                emit(next_id);
                 if (next_id == TekkenTokenizer::ID_EOS) {
                     finish = "stop";
                     break;
@@ -918,47 +928,17 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                     ((pl.mtp_loaded || opts.lookup_min_match > 0) && (temp <= 0.0f || opts.mtp_sample))) {
                     std::vector<int> step_toks;
                     const bool step_ok = (eng.dmtp5_loaded() && temp <= 0.0f)
-                        ? eng.step_dmtp5_greedy(next_id, step_toks, err)
+                        ? eng.step_dmtp5_greedy(next_id, step_toks, err, consume)
                         : temp <= 0.0f
-                            ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)
-                            : eng.step_mtp_sample(next_id, opts.mtp_depth, sp, rng, step_toks, err);
+                            ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err, consume)
+                            : eng.step_mtp_sample(next_id, opts.mtp_depth, sp, rng, step_toks, err, consume);
                     if (!step_ok) {
                         std::printf("ERR %s\n", err.c_str());
                         std::fflush(stdout);
                         decode_err = true;
                         break;
                     }
-                    if (is_stopped()) {
-                        finish = "stopped";
-                        break;
-                    }
-                    bool stop_loop = false;
-                    for (size_t si = 0; si < step_toks.size(); ++si) {
-                        int tid = step_toks[si];
-                        if (si + 1 < step_toks.size()) {
-                            if (is_stopped()) {
-                                finish = "stopped";
-                                stop_loop = true;
-                                break;
-                            }
-                            std::printf("T %d\n", tid);
-                            std::fflush(stdout);
-                            gen_cnt++;
-                            if (tid == TekkenTokenizer::ID_EOS) {
-                                finish = "stop";
-                                stop_loop = true;
-                                break;
-                            }
-                            if (gen_cnt >= max_new) {
-                                finish = "length";
-                                stop_loop = true;
-                                break;
-                            }
-                        } else {
-                            next_id = tid;
-                        }
-                    }
-                    if (stop_loop) break;
+                    next_id = step_toks.back();
                 } else {
                     if (!eng.forward_and_sample(&next_id, 1, temp, top_p, min_p, top_k, rng(), &next_id, err)) {
                         std::printf("ERR %s\n", err.c_str());
