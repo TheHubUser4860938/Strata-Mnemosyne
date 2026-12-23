@@ -53,9 +53,10 @@ struct CpuExpertTask {
     int            token_idx = 0;
 };
 
-// Active CPU ISA name ("avx2-fma", "neon", or "scalar")
+// CPU dispatch selection, not a guarantee that a given batch is eligible.
 const char* active_mxfp4_cpu_isa() noexcept;
 bool nc_cpu_has_avx2() noexcept;
+bool nc_cpu_has_signed_w1() noexcept;
 
 // Logical CPUs this process may run on: its affinity mask on Linux (a container cpuset, taskset, numactl),
 // std::thread::hardware_concurrency() elsewhere. Always >= 1.

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #if defined(__linux__)
@@ -62,7 +63,39 @@ bool nc_cpu_has_avx2() noexcept {
 #endif
 }
 
+// Check CPU and OS support here, never in the AVX-512 translation unit.
+bool nc_cpu_has_signed_w1() noexcept {
+#if defined(NC_HAVE_SIGNED_W1) && defined(_MSC_VER)
+    if (!nc_cpu_has_avx2() || (_xgetbv(0) & 0xe6) != 0xe6) return false;
+    int regs[4];
+    __cpuidex(regs, 7, 0);
+    constexpr unsigned mask = (1u << 16) | (1u << 17) | (1u << 28) | (1u << 30) | (1u << 31);
+    return (unsigned(regs[1]) & mask) == mask;
+#elif defined(NC_HAVE_SIGNED_W1) && (defined(__GNUC__) || defined(__clang__))
+    return nc_cpu_has_avx2() && __builtin_cpu_supports("avx512f") &&
+           __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") &&
+           __builtin_cpu_supports("avx512dq");
+#else
+    return false;
+#endif
+}
+
+#if defined(NC_HAVE_SIGNED_W1)
+void nc_signed_w1_768(const uint8_t*, const uint8_t*, const float*, float*) noexcept;
+
+static bool signed_w1_enabled() noexcept {
+    static const bool enabled = [] {
+        const char* value = std::getenv("STRATA_NC_SIGNED_W1");
+        return value && std::strcmp(value, "1") == 0 && nc_cpu_has_signed_w1();
+    }();
+    return enabled;
+}
+#endif
+
 const char* active_mxfp4_cpu_isa() noexcept {
+#if defined(NC_HAVE_SIGNED_W1)
+    if (signed_w1_enabled()) return "avx512-signed-w1";
+#endif
     if (nc_cpu_has_avx2()) return "avx2-fma";
 #if defined(__aarch64__) || defined(_M_ARM64)
     return "neon";
@@ -770,6 +803,9 @@ void CpuMxfp4Pool::run_single_range(int tid) {
     const size_t q8_per_I = static_cast<size_t>(I >> 6);
 
     if (p == 0) {
+#if defined(NC_HAVE_SIGNED_W1)
+        const bool signed_w1 = H == 768 && signed_w1_enabled();
+#endif
         constexpr int TILE = 64;
         const int tiles_per_grp = (I + TILE - 1) / TILE;
         const int total_work = n_groups * tiles_per_grp;
@@ -792,11 +828,13 @@ void CpuMxfp4Pool::run_single_range(int tid) {
                     int r = r0;
                     for (; r + 3 < r1; r += 4) {
                         float o4[4];
-                        mxfp4_gemv_4rows(
-                            use_avx2_,
-                            grp.w1_packed + static_cast<size_t>(r) * w1_pstride, w1_pstride,
-                            grp.w1_scale  + static_cast<size_t>(r) * w1_sstride, w1_sstride,
-                            x, H, o4);
+                        const auto* w = grp.w1_packed + static_cast<size_t>(r) * w1_pstride;
+                        const auto* s = grp.w1_scale + static_cast<size_t>(r) * w1_sstride;
+#if defined(NC_HAVE_SIGNED_W1)
+                        if (signed_w1) nc_signed_w1_768(w, s, x, o4);
+                        else
+#endif
+                            mxfp4_gemv_4rows(use_avx2_, w, w1_pstride, s, w1_sstride, x, H, o4);
                         dst[r + 0] = clamped_relu2_scalar(o4[0], cur_clamp_);
                         dst[r + 1] = clamped_relu2_scalar(o4[1], cur_clamp_);
                         dst[r + 2] = clamped_relu2_scalar(o4[2], cur_clamp_);
