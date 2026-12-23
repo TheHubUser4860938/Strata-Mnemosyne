@@ -375,6 +375,10 @@ struct GpuCtx {
     float*         d_latent_cpu_in = nullptr;
     __nv_bfloat16* d_latent_normed = nullptr;
     __nv_bfloat16* d_moe_inter = nullptr;
+#ifndef STRATA_USE_HIP
+    NcKvStage kv_stage;
+    bool kv_stage_reported = false;
+#endif
 
     const uint8_t** d_w1_ptrs = nullptr;
     const uint8_t** d_s1_ptrs = nullptr;
@@ -2071,7 +2075,7 @@ struct NcEngine::Impl {
         return true;
     }
 
-    void run_dsa_mixer(GpuCtx& g, const DsaWeights& d, DsaCache& c, const NcConfig& cfg,
+    cudaError_t run_dsa_mixer(GpuCtx& g, const DsaWeights& d, DsaCache& c, const NcConfig& cfg,
                        const __nv_bfloat16* x_in, __nv_bfloat16* x_out, int pos_start, int T,
                        const uint8_t* x_q8_pre = nullptr) {
         const int q_dim     = cfg.n_heads * cfg.head_dim;
@@ -2154,11 +2158,33 @@ struct NcEngine::Impl {
         const int mqa_max_kv = sparse_ptr ? cfg.dsa_topk : (pos_start + T);
         const bool mqa_uses_merge = (cfg.head_dim != 256 || (cfg.n_heads & 15) != 0) || (T == 1 && mqa_max_kv >= 512);
         uint8_t* wo_q8 = (T == 1 && mqa_uses_merge && nc_qtype_is_kquant(d.wo.qtype)) ? g.d_act_q8 : nullptr;
-        nc_mqa_attention(p_q, c.k_cache, c.v_cache, sparse_ptr, cfg.dsa_topk,
+        const void* keys = c.k_cache;
+        const void* values = c.v_cache;
+#ifndef STRATA_USE_HIP
+        // The append above and attention below share g.stream. Only the
+        // read pointers change, never storage, selected rows or precision.
+        if (T >= 128 && g.kv_stage.capacity) {
+            const size_t bytes = (size_t)(pos_start + T) * nc_kv_row_bytes(cfg.head_dim, c.kv_type);
+            bool staged = false;
+            const auto rc = g.kv_stage.load(c.k_vmm, c.v_vmm, bytes, g.stream, staged);
+            if (rc != cudaSuccess) return rc;
+            if (staged) {
+                keys = g.kv_stage.keys;
+                values = g.kv_stage.values;
+                if (!g.kv_stage_reported) {
+                    std::fprintf(stderr, "[nc] KV staging GPU %d: first host-backed prefill at %d rows, %zu bytes per plane\n",
+                                 g.dev_id, pos_start + T, bytes);
+                    g.kv_stage_reported = true;
+                }
+            }
+        }
+#endif
+        nc_mqa_attention(p_q, keys, values, sparse_ptr, cfg.dsa_topk,
                          g.d_dsa_o, g.d_attn_split_o, g.d_attn_split_ml,
                          pos_start, T, cfg.n_heads, cfg.head_dim, g.stream, wo_q8, c.kv_type,
                          nc_tc_ok(g.sm_version));
         nc_linear(g.cublas, g.d_dsa_o, d.wo, x_out, T, g.d_fp8_deq, g.stream, wo_q8, g.d_act_q8, g.fp8_deq_elems);
+        return cudaSuccess;
     }
 
     void run_gdp_mixer(GpuCtx& g, const GdpWeights& w, GdpState& st, const NcConfig& cfg,
@@ -3061,7 +3087,8 @@ struct NcEngine::Impl {
         }
 
         prefix_kv.on_mtp_write(m.pos, tok_ids, T, is_speculative_draft, checkpoints);
-        run_dsa_mixer(gl, m.dsa, m.cache, cfg, gl.d_normed, gl.d_mixer_out, m.pos, T);
+        // MTP and host-backed KV are mutually exclusive at load time.
+        (void)run_dsa_mixer(gl, m.dsa, m.cache, cfg, gl.d_normed, gl.d_mixer_out, m.pos, T);
         m.pos += T;
 
         nc_add_bf16(gl.d_mtp_res, gl.d_mixer_out, gl.d_mtp_res, (int64_t)T * H, gl.stream);
@@ -3580,6 +3607,17 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!(g.d_latent_cpu_in = g.dev_alloc<float>((size_t)Tmax * L, err))) return false;
         if (!(g.d_latent_normed = g.dev_alloc<__nv_bfloat16>((size_t)Tmax * L, err))) return false;
         if (!(g.d_moe_inter     = g.dev_alloc<__nv_bfloat16>((size_t)Tmax * K * I, err))) return false;
+#ifndef STRATA_USE_HIP
+        // The stock engine dispatches one mixer per block and chunk.
+        // Routed intermediates are dead until finish_moe_routed runs
+        // later on the same stream. Split this allocation into two planes.
+        const char* stage = std::getenv("STRATA_NC_KV_STAGE");
+        if (opts.kv_resident_tokens && stage && std::strcmp(stage, "1") == 0) {
+            const size_t half = ((size_t)Tmax * K * I * sizeof(*g.d_moe_inter) / 2) & ~size_t(15);
+            auto* scratch = reinterpret_cast<uint8_t*>(g.d_moe_inter);
+            g.kv_stage = {scratch, scratch + half, half};
+        }
+#endif
 
         if (!(g.d_w1_ptrs  = g.dev_alloc<const uint8_t*>((size_t)Tmax * K, err))) return false;
         if (!(g.d_s1_ptrs  = g.dev_alloc<const uint8_t*>((size_t)Tmax * K, err))) return false;
@@ -4778,6 +4816,7 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
 
                 const bool pb = cfg_.is_gguf;
                 const bool dec_q8 = (chunk <= 6 && impl_->is_gguf);
+                cudaError_t mixer_status = cudaSuccess;
                 // Everything up to the host wait on ev_router: router, mixer, wide write and the dense / shared FFN.
                 auto pre_dispatch = [&]() {
                     if (spec.ffn == FfnKind::MOE) {
@@ -4797,8 +4836,9 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
                         impl_->run_gdp_mixer(g, bw.gdp, impl_->gdp_states[(size_t)spec.gdp_idx],
                                              cfg_, g.d_normed, g.d_mixer_out, chunk, attn_q8);
                     } else {
-                        impl_->run_dsa_mixer(g, bw.dsa, impl_->dsa_caches[(size_t)spec.dsa_idx],
-                                             cfg_, g.d_normed, g.d_mixer_out, cur_pos_, chunk, attn_q8);
+                        mixer_status = impl_->run_dsa_mixer(g, bw.dsa, impl_->dsa_caches[(size_t)spec.dsa_idx],
+                                                            cfg_, g.d_normed, g.d_mixer_out, cur_pos_, chunk, attn_q8);
+                        if (mixer_status != cudaSuccess) return;
                     }
 
                     nc_wide_write(g.d_streams, g.d_mixer_out, nullptr,
@@ -4834,6 +4874,7 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
                     if (!impl_->run_segment(g, key, pre_dispatch, err)) return false;
                 } else {
                     pre_dispatch();
+                    NC_CUDA_CHECK(mixer_status);
                 }
 
                 if (spec.ffn == FfnKind::MOE) {

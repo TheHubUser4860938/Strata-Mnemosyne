@@ -294,5 +294,29 @@ private:
     std::vector<char> host_;
 };
 
+// Non-owning scratch. Each mixer call reads a new prefix: do not retain
+// row counts across layers, requests, checkpoint rewinds or KV remaps.
+struct NcKvStage {
+    uint8_t* keys = nullptr;
+    uint8_t* values = nullptr;
+    size_t capacity = 0;  // bytes per plane
+
+    cudaError_t load(const NcVmmRange& k, const NcVmmRange& v, size_t bytes,
+                     cudaStream_t stream, bool& staged) const {
+        staged = false;
+        if (!bytes || bytes > capacity) return cudaSuccess;
+        const uint64_t gran = k.granularity();
+        if (!keys || !values || !gran || gran != v.granularity() ||
+            bytes > k.mapped_bytes() || bytes > v.mapped_bytes()) return cudaErrorInvalidValue;
+        const int64_t last = (bytes - 1) / gran;
+        if (!k.is_host_chunk(last) || !v.is_host_chunk(last)) return cudaSuccess;
+        auto rc = cudaMemcpyAsync(keys, k.base(), bytes, cudaMemcpyDefault, stream);
+        if (rc != cudaSuccess) return rc;
+        rc = cudaMemcpyAsync(values, v.base(), bytes, cudaMemcpyDefault, stream);
+        staged = rc == cudaSuccess;
+        return rc;
+    }
+};
+
 }  // namespace strata::nemochonk
 #endif  // !STRATA_USE_HIP
