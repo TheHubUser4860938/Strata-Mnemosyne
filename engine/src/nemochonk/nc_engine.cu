@@ -6525,13 +6525,24 @@ bool NcEngine::deserialize_snapshot(const uint8_t* data, size_t size, const ram_
     impl_->checkpoints.clear();   // replaced from the blob below
     if (!impl_->ensure_kv_mapped(std::max(h.pos, h.mtp_pos), cfg_, opts_, stats_, err)) return false;
 
-    auto copy_in = [&](const uint8_t* src, void* dev_ptr, size_t bytes, int gpu_slot) -> bool {
+    auto copy_in = [&](const uint8_t* src, void* dev_ptr, size_t bytes, int gpu_slot,
+                       const NcVmmRange* mapping = nullptr) -> bool {
         if (bytes == 0) return true;
         if (dev_ptr == nullptr) { err = "session restore: missing device buffer"; return false; }
         auto& g = impl_->gpus[(size_t)std::max(0, gpu_slot)];
-        cudaSetDevice(g.dev_id);
-        if (cudaMemcpyAsync(dev_ptr, src, bytes, cudaMemcpyHostToDevice, g.stream) != cudaSuccess) {
-            err = std::string("session restore: H2D copy failed: ") + cudaGetErrorString(cudaGetLastError());
+        NC_CUDA_CHECK(cudaSetDevice(g.dev_id));
+        cudaError_t copy;
+#if !defined(STRATA_USE_HIP)
+        if (mapping && mapping->base()) {
+            if (mapping->base() != dev_ptr) { err = "session restore: wrong KV mapping"; return false; }
+            copy = mapping->upload_prefix(src, bytes, g.stream);
+        } else
+#endif
+        {
+            copy = cudaMemcpyAsync(dev_ptr, src, bytes, cudaMemcpyHostToDevice, g.stream);
+        }
+        if (copy != cudaSuccess) {
+            err = std::string("session restore: H2D copy failed: ") + cudaGetErrorString(copy);
             return false;
         }
         return true;
@@ -6565,17 +6576,17 @@ bool NcEngine::deserialize_snapshot(const uint8_t* data, size_t size, const ram_
         const auto& dc = impl_->dsa_caches[(size_t)di];
         const int slot = dsa_gpu[(size_t)di];
         const auto& sp = dsa_spans[(size_t)di];
-        if (!copy_in(data + sp.k, dc.k_cache, (size_t)h.pos * kv_row_b, slot) ||
-            !copy_in(data + sp.v, dc.v_cache, (size_t)h.pos * kv_row_b, slot) ||
-            !copy_in(data + sp.idx, dc.idx_k_cache, (size_t)h.pos * idx_row_b, slot)) return false;
+        if (!copy_in(data + sp.k, dc.k_cache, (size_t)h.pos * kv_row_b, slot, &dc.k_vmm) ||
+            !copy_in(data + sp.v, dc.v_cache, (size_t)h.pos * kv_row_b, slot, &dc.v_vmm) ||
+            !copy_in(data + sp.idx, dc.idx_k_cache, (size_t)h.pos * idx_row_b, slot, &dc.idx_vmm)) return false;
         if (!requantize_fp8(dc, h.pos, slot)) return false; // FP8 cache rebuilt, not serialized
     }
     if (impl_->mtp.loaded) {
         const auto& dc = impl_->mtp.cache;
         const int slot = impl_->mtp.gpu_slot;
-        if (!copy_in(data + mtp_span.k, dc.k_cache, (size_t)h.mtp_pos * kv_row_b, slot) ||
-            !copy_in(data + mtp_span.v, dc.v_cache, (size_t)h.mtp_pos * kv_row_b, slot) ||
-            !copy_in(data + mtp_span.idx, dc.idx_k_cache, (size_t)h.mtp_pos * idx_row_b, slot)) return false;
+        if (!copy_in(data + mtp_span.k, dc.k_cache, (size_t)h.mtp_pos * kv_row_b, slot, &dc.k_vmm) ||
+            !copy_in(data + mtp_span.v, dc.v_cache, (size_t)h.mtp_pos * kv_row_b, slot, &dc.v_vmm) ||
+            !copy_in(data + mtp_span.idx, dc.idx_k_cache, (size_t)h.mtp_pos * idx_row_b, slot, &dc.idx_vmm)) return false;
         if (!requantize_fp8(dc, h.mtp_pos, slot)) return false;
     }
     for (auto& g : impl_->gpus) {

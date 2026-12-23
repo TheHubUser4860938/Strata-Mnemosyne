@@ -1658,8 +1658,11 @@ static bool test_host_kv_stage(int dev, size_t gran) {
     NcKvStage stage{tmp, tmp + bytes, bytes};
     NcKvStage short_stage{tmp, tmp + bytes, bytes - 1};
     const bool ok =
-        cudaMemcpyAsync(k.base(), expected.data(), bytes, cudaMemcpyHostToDevice, stream) == cudaSuccess &&
-        cudaMemcpyAsync(v.base(), expected.data() + bytes, bytes, cudaMemcpyHostToDevice, stream) == cudaSuccess &&
+        k.upload_prefix(nullptr, 0, stream) == cudaSuccess &&
+        k.upload_prefix(nullptr, 1, stream) == cudaErrorInvalidValue &&
+        k.upload_prefix(expected.data(), 2 * gran + 1, stream) == cudaErrorInvalidValue &&
+        k.upload_prefix(expected.data(), bytes, stream) == cudaSuccess &&
+        v.upload_prefix(expected.data() + bytes, bytes, stream) == cudaSuccess &&
         !stage.extend(k, v, gran / row * row, stream) &&
         !short_stage.extend(k, v, bytes, stream) &&
         stage.extend(k, v, bytes - row, stream) &&
@@ -1676,9 +1679,14 @@ static bool test_host_kv_stage(int dev, size_t gran) {
         cudaMemcpyAsync(got.data(), tmp, got.size(), cudaMemcpyDeviceToHost, stream) == cudaSuccess &&
         cudaStreamSynchronize(stream) == cudaSuccess && got == expected;
     const bool exact = reloaded && test_staged_attention(k, v, fresh, (int)(gran / row), stream);
+    // The tail mapping must not authorize an upload through a hole.
+    const uint64_t first = cudaStreamSynchronize(stream) == cudaSuccess ? k.unmap(0) : 0;
+    const bool gap = first && k.mapped(1) &&
+                     k.upload_prefix(expected.data(), bytes, stream) == cudaErrorInvalidValue;
+    if (first) nc_vmm_chunk_free(first);
     cudaStreamDestroy(stream);
     cudaFree(tmp);
-    return exact;
+    return exact && gap;
 }
 #endif
 
