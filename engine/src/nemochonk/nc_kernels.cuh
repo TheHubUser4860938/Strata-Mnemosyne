@@ -371,6 +371,12 @@ void nc_mxfp4_experts_gpu_grouped(
     int n_tokens = 0, int n_task_rows = 0, int max_cnt = 8,
     int32_t inter_tok_base = 0, bool pre_w1_done = false);  // Part B1 PREQUANT_A; Part B5; Phase 2.1/2.4
 
+// Omitting max_cnt must not silently shift a reuse flag into inter_tok_base.
+void nc_mxfp4_experts_gpu_grouped(
+    const __nv_bfloat16*, const GpuExpertGroup*, int, const int32_t*, const float*,
+    __nv_bfloat16*, float*, int, int, float, cudaStream_t, bool, int, int, int,
+    bool, bool = false) = delete;
+
 void nc_kquant_experts_gpu_batched(
     NcQuantType w1_qt, NcQuantType w2_qt,
     const __nv_bfloat16* latent_in, int n_tokens,

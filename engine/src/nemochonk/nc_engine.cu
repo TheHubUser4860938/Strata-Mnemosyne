@@ -4029,11 +4029,13 @@ struct NcEngine::Impl {
                         g.d_moe_lat_q8, g.d_moe_glat_q8, g.d_moe_inter_q8, accum_off,
                         L, I, cfg.clamp_scale, g.stream);
                 } else {
+                    // Cold offsets restart at zero in each buffer. Reuse W1 only;
+                    // leave W2 quantization inline (n_task_rows = 0).
                     nc_mxfp4_experts_gpu_grouped(
                         latent_off, g.d_cold_groups[buf], c_grps,
                         g.d_cold_tok[buf], g.d_cold_wt[buf], g.d_moe_inter, accum_off,
                         L, I, cfg.clamp_scale, g.stream, mxfp4_tc_shape, T, 0,
-                        0, w1_pre_done);
+                        static_cast<int>(cold_max_cg), 0, w1_pre_done);
                     if (w1_pre_applicable) w1_pre_done = true;
                 }
                 prof_mark(g, PROF_COLD_KERNEL, false, g.stream);

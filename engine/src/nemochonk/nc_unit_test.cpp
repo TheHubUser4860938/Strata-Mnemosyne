@@ -20,6 +20,7 @@
 #include <functional>
 #include <random>
 #include <set>
+#include <type_traits>
 #include <vector>
 
 using namespace strata::nemochonk;
@@ -3558,6 +3559,16 @@ static bool test_q8_0p_planar_parity() {
     cublasDestroy(cublas);
     return ok;
 }
+
+// A missing count in the cold call used to turn W1 reuse into a one-row offset.
+template <class Offset>
+auto accepts_group_offset(Offset offset) -> decltype(
+    nc_mxfp4_experts_gpu_grouped(nullptr, nullptr, 1, nullptr, nullptr, nullptr, nullptr,
+                                768, 4096, 16.f, nullptr, true, 64, 0, 8, offset),
+    std::true_type{});
+std::false_type accepts_group_offset(...);
+static_assert(decltype(accepts_group_offset(int32_t{0}))::value);
+static_assert(!decltype(accepts_group_offset(true))::value, "W1 reuse must not bind to the scratch offset");
 
 // Phase 4: inter_tok_base>0 slicing parity (MXFP4 act/accum + TC/FP8, kquant grouped).
 static bool test_inter_tok_base_slicing() {
