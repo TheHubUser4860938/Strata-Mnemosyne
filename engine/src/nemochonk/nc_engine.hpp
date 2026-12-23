@@ -386,6 +386,16 @@ public:
     const NcPlacementSummary& placement() const { return placement_; }
     const NcStats& stats() const { return stats_; }
     void reset_stats() { stats_.reset(); }
+    // STRATA_NC_EDIT_PP8 (default off): fresh-prefill expert placement.
+    // Only the native pipe text path in nc_main.cpp calls these, bracketed
+    // around one complete prefill; every other entry point is a no-op.
+    // edit_pp8_begin snapshots route counts for a fresh single chunk
+    // and all tested-scope gates pass; edit_pp8_finish applies at most
+    // eight swaps per MoE layer (or nothing on any mismatch);
+    // edit_pp8_cancel drops a snapshot from an interrupted/failed prefill.
+    void edit_pp8_begin(int reused, int rows);
+    void edit_pp8_finish(int rows);
+    void edit_pp8_cancel();
     int cur_pos() const { return cur_pos_; }
     int max_ctx() const { return opts_.max_ctx; }
     int max_chunk() const { return opts_.max_chunk; }

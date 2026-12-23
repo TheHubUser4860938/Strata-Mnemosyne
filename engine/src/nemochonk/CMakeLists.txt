@@ -227,6 +227,8 @@ if(_nc_standalone)
 endif()
 if(_nc_standalone OR STRATA_BUILD_TESTS)
   add_test(NAME nc_unit_test COMMAND nc_unit_test)
+  add_executable(test_edit_pp8 tests/test_edit_pp8.cpp)
+  add_test(NAME test_edit_pp8 COMMAND test_edit_pp8)
 endif()
 
 # Phase 2 standalone sm_89 sandbox tests (not linked into the engine; the
