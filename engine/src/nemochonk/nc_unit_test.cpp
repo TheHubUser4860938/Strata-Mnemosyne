@@ -1593,6 +1593,95 @@ static bool test_prefix_kv_invalidation() {
     return ok;
 }
 
+#ifndef STRATA_USE_HIP
+// Read the same selected rows from mixed VMM and from a fresh mirror.
+// A stale last tile or a change in indexing must fail even if cosine is high.
+static bool test_staged_attention(const NcVmmRange& k, const NcVmmRange& v, const NcKvStage& stage,
+                                  int boundary, cudaStream_t stream) {
+    constexpr int T = 128, H = 16, D = 256, top = 5;
+    const int pos = boundary + 2;
+    std::vector<int32_t> indices;
+    for (int t = 0; t < T; ++t)
+        indices.insert(indices.end(), {boundary - 1, boundary, boundary + 1, pos + t, -1});
+    std::vector<uint16_t> q(T * H * D), direct(q.size()), staged(q.size());
+    for (size_t i = 0; i < q.size(); ++i) q[i] = f32_to_bf16((int(i % 31) - 15) * 0.03125f);
+    __nv_bfloat16 *dq = nullptr, *out = nullptr;
+    int32_t* idx = nullptr;
+    const size_t n = q.size() * sizeof(uint16_t);
+    bool ok = cudaMalloc(&dq, n) == cudaSuccess && cudaMalloc(&out, n) == cudaSuccess &&
+              cudaMalloc(&idx, indices.size() * sizeof(int32_t)) == cudaSuccess &&
+              cudaMemcpyAsync(dq, q.data(), n, cudaMemcpyHostToDevice, stream) == cudaSuccess &&
+              cudaMemcpyAsync(idx, indices.data(), indices.size() * sizeof(int32_t), cudaMemcpyHostToDevice, stream) == cudaSuccess;
+    if (ok) {
+        auto run = [&](const void* keys, const void* values, std::vector<uint16_t>& result, int poison) {
+            if (cudaMemsetAsync(out, poison, n, stream) != cudaSuccess) return false;
+            // T=128 uses a single split, so no merge workspace is needed.
+            nc_mqa_attention(dq, keys, values, idx, top, out, nullptr, nullptr, pos, T, H, D,
+                             stream, nullptr, NcKvType::Q8_0, false);
+            return cudaMemcpyAsync(result.data(), out, n, cudaMemcpyDeviceToHost, stream) == cudaSuccess &&
+                   cudaStreamSynchronize(stream) == cudaSuccess;
+        };
+        ok = run(k.base(), v.base(), direct, 0xcd) && run(stage.keys, stage.values, staged, 0xab) &&
+             direct == staged && std::all_of(direct.begin(), direct.end(), [](uint16_t x) {
+                 return std::isfinite(bf16_to_f32(x));
+             });
+    }
+    cudaFree(dq); cudaFree(out); cudaFree(idx);
+    return ok;
+}
+
+// A Q8_0 row can straddle the device/host boundary. Both its bytes and
+// the rest of the active prefix must reach attention in the original order.
+static bool test_host_kv_stage(int dev, size_t gran) {
+    NcVmmRange k, v;
+    for (auto* plane : {&k, &v}) {
+        if (!plane->reserve(dev, 2 * gran) ||
+            !plane->map_range(0, 1, [&]() { return nc_vmm_chunk_new(dev, gran); }) ||
+            !plane->map_range_host(1, 2)) return false;
+    }
+    constexpr size_t row = 272;
+    const size_t bytes = (gran / row + 2 + 128) * row;
+    std::vector<uint8_t> expected(2 * bytes), got(2 * bytes);
+    std::mt19937 rng(4921);
+    for (auto& b : expected) b = static_cast<uint8_t>(rng());
+    for (size_t b = 0; b < expected.size(); b += 34) {
+        expected[b] = 0;
+        expected[b + 1] = 0x20;  // Q8_0 scale 1/128 as little-endian FP16
+    }
+    uint8_t* tmp = nullptr;
+    if (cudaMalloc(&tmp, 2 * bytes) != cudaSuccess) return false;
+    cudaStream_t stream = nullptr;
+    if (cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess) {
+        cudaFree(tmp);
+        return false;
+    }
+    NcKvStage stage{tmp, tmp + bytes, bytes};
+    NcKvStage short_stage{tmp, tmp + bytes, bytes - 1};
+    const bool ok =
+        cudaMemcpyAsync(k.base(), expected.data(), bytes, cudaMemcpyHostToDevice, stream) == cudaSuccess &&
+        cudaMemcpyAsync(v.base(), expected.data() + bytes, bytes, cudaMemcpyHostToDevice, stream) == cudaSuccess &&
+        !stage.extend(k, v, gran / row * row, stream) &&
+        !short_stage.extend(k, v, bytes, stream) &&
+        stage.extend(k, v, bytes - row, stream) &&
+        // Poison the original first row. Extending the scratch mirror must
+        // transfer only the suffix, not fetch this prefix a second time.
+        cudaMemsetAsync(k.base(), 0, row, stream) == cudaSuccess &&
+        stage.extend(k, v, bytes, stream) &&
+        cudaMemcpyAsync(got.data(), tmp, got.size(), cudaMemcpyDeviceToHost, stream) == cudaSuccess &&
+        cudaStreamSynchronize(stream) == cudaSuccess && got == expected;
+    // A new block/request at the same addresses must not use stale rows.
+    NcKvStage fresh{tmp, tmp + bytes, bytes};
+    std::fill_n(expected.begin(), row, 0);
+    const bool reloaded = ok && fresh.extend(k, v, bytes, stream) &&
+        cudaMemcpyAsync(got.data(), tmp, got.size(), cudaMemcpyDeviceToHost, stream) == cudaSuccess &&
+        cudaStreamSynchronize(stream) == cudaSuccess && got == expected;
+    const bool exact = reloaded && test_staged_attention(k, v, fresh, (int)(gran / row), stream);
+    cudaStreamDestroy(stream);
+    cudaFree(tmp);
+    return exact;
+}
+#endif
+
 static bool test_elastic_vmm() {
     int dev = 0;
     cudaGetDevice(&dev);
@@ -1678,6 +1767,12 @@ static bool test_elastic_vmm() {
             } else ok = false;
             std::printf("[%s] Host-backed VMM chunks (--kv-resident): pinned-RAM chunks map/RW/flag/free OK\n", ok ? "PASS/CHECK" : "FAIL");
             if (!ok) return false;
+#ifndef STRATA_USE_HIP
+            ok = test_host_kv_stage(dev, gran);
+            std::printf("[%s] KV staging: mixed device/host planes and sparse attention byte-exact, capacity and residency guards\n",
+                        ok ? "PASS" : "FAIL");
+            if (!ok) return false;
+#endif
         }
     }
     std::printf("[%s] Elastic CUDA VMM (dev=%d, gran=%llu MiB): borrow 2 chunks & return 1 OK\n",

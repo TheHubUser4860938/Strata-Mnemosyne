@@ -609,7 +609,9 @@ struct GpuCtx {
     __nv_bfloat16* d_idx_kn = nullptr;
     __nv_bfloat16* d_idx_w = nullptr;
     float*         d_idx_scores = nullptr;
-    size_t         d_idx_scores_elems = 0;   // rows the buffer holds (fast-indexer tile fit)
+    size_t         d_idx_scores_elems = 0;   // float elements (fast-indexer tile fit)
+    NcKvStage      kv_stage_scratch;         // empty template; aliases routed MoE scratch
+    bool           kv_stage_reported = false;
     uint32_t*      d_idx_topk_scratch = nullptr;
     int32_t*       d_idx_topk = nullptr;
     float*         d_attn_split_o = nullptr;
@@ -2689,7 +2691,7 @@ struct NcEngine::Impl {
 
     void run_dsa_mixer(GpuCtx& g, const DsaWeights& d, DsaCache& c, const NcConfig& cfg,
                        const __nv_bfloat16* x_in, __nv_bfloat16* x_out, int pos_start, int T,
-                       const uint8_t* x_q8_pre = nullptr) {
+                       const uint8_t* x_q8_pre = nullptr, NcKvStage* stage = nullptr) {
         const int q_dim     = cfg.n_heads * cfg.head_dim;
         const int kv_dim    = cfg.n_kv_heads * cfg.head_dim;
         const int idx_k_dim = cfg.dsa_head_dim;
@@ -2794,17 +2796,35 @@ struct NcEngine::Impl {
             sparse_ptr = g.d_idx_topk;
         }
 
+        const void* attn_k = c.k_cache;
+        const void* attn_v = c.v_cache;
+#if !defined(STRATA_USE_HIP)
+        // Same row layout, precision and selected indices. Only the two
+        // read pointers change; append and session I/O use the real KV.
+        if (T >= 128 && stage && stage->capacity) {
+            const size_t bytes = (size_t)(pos_start + T) * nc_kv_row_bytes(cfg.head_dim, c.kv_type);
+            if (stage->extend(c.k_vmm, c.v_vmm, bytes, g.stream)) {
+                attn_k = stage->keys;
+                attn_v = stage->values;
+                if (!g.kv_stage_reported) {
+                    std::fprintf(stderr, "[nc] KV staging GPU %d: first host-backed prefill at %d rows, %zu bytes per plane\n",
+                                 g.dev_id, pos_start + T, bytes);
+                    g.kv_stage_reported = true;
+                }
+            }
+        }
+#endif
         const int mqa_max_kv = sparse_ptr ? cfg.dsa_topk : (pos_start + T);
         const bool mqa_uses_merge = (cfg.head_dim != 256 || (cfg.n_heads & 15) != 0) || (T == 1 && mqa_max_kv >= 32);
         uint8_t* wo_q8 = (T == 1 && mqa_uses_merge && nc_qtype_is_kquant(d.wo.qtype)) ? g.d_act_q8 : nullptr;
-        // 2.36 whole-row TC MQA (upstream ncx): one CTA per token over BF16 KV, no split-KV merge
-        // launch. Falls back to the tiled library MQA for q8 KV / small T / other shapes.
+        // Whole-row tensor-core attention is BF16 only. Mirrored Q8_0
+        // rows use the same original tiled attention as unstaged rows.
         static const bool mqa_wr = []() { const char* e = std::getenv("STRATA_NC_MQA_WR"); return !e || std::atoi(e) != 0; }();
         const bool mqa_whole = mqa_wr && c.kv_type == NcKvType::BF16 && T > 8 &&
             nc_mqa_prefill_whole_row(p_q, (const __nv_bfloat16*)c.k_cache, (const __nv_bfloat16*)c.v_cache, sparse_ptr, cfg.dsa_topk,
                                      g.d_dsa_o, pos_start, T, cfg.n_heads, cfg.head_dim, g.sm_version, g.stream);
         if (!mqa_whole)
-            nc_mqa_attention(p_q, c.k_cache, c.v_cache, sparse_ptr, cfg.dsa_topk,
+            nc_mqa_attention(p_q, attn_k, attn_v, sparse_ptr, cfg.dsa_topk,
                              g.d_dsa_o, g.d_attn_split_o, g.d_attn_split_ml,
                              pos_start, T, cfg.n_heads, cfg.head_dim, g.stream, wo_q8, c.kv_type,
                              nc_tc_ok(g.sm_version));
@@ -5096,6 +5116,21 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!(g.d_latent_cpu_in = g.dev_alloc<float>((size_t)Tmax * L, err))) return false;
         if (!(g.d_latent_normed = g.dev_alloc<__nv_bfloat16>((size_t)Tsub * L, err))) return false;
         if (!(g.d_moe_inter     = g.dev_alloc<__nv_bfloat16>(moe_inter_tasks_cap * (size_t)I, err))) return false;
+#if !defined(STRATA_USE_HIP)
+        // Neither routed buffer is live until finish_moe_routed, after all
+        // mixer tiles on g.stream. d_shared_out, in contrast, IS live.
+        const char* stage_env = std::getenv("STRATA_NC_KV_STAGE");
+        if (stage_env && std::strcmp(stage_env, "1") == 0 && opts.kv_resident_tokens > 0 &&
+            opts.kv_type == NcKvType::Q8_0 && cfg_.head_dim == 256 && cfg_.n_heads == 16) {
+            const size_t inter = moe_inter_tasks_cap * I * sizeof(*g.d_moe_inter);
+            const size_t routed = (size_t)Tmax * H * sizeof(*g.d_routed_out);
+            auto* k = reinterpret_cast<uint8_t*>(g.d_moe_inter);
+            // For small --chunk the larger buffer alone provides more space.
+            const size_t half = (inter / 2) & ~size_t(15);
+            if (half >= routed) g.kv_stage_scratch = {k, k + half, half};
+            else g.kv_stage_scratch = {k, reinterpret_cast<uint8_t*>(g.d_routed_out), std::min(inter, routed)};
+        }
+#endif
 
         if (!(g.d_w1_ptrs  = g.dev_alloc<const uint8_t*>((size_t)Tmax * K, err))) return false;
         if (!(g.d_s1_ptrs  = g.dev_alloc<const uint8_t*>((size_t)Tmax * K, err))) return false;
@@ -6823,6 +6858,9 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
                 auto& bw = impl_->blocks[(size_t)b];
                 const auto& spec = bw.spec;
                 Impl::MoeDispatchPlan moe_plan;
+                // New empty mirror for each block and outer chunk. Only
+                // the contiguous sub-tiles below can share its prefix.
+                NcKvStage kv_stage = g.kv_stage_scratch;
 
                 const bool pb = cfg_.is_gguf;
                 const bool dec_q8 = (chunk <= 6 && impl_->is_gguf);
@@ -6851,7 +6889,7 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
                                              cfg_, g.d_normed, g.d_mixer_out, tn, attn_q8);
                     } else {
                         impl_->run_dsa_mixer(g, bw.dsa, impl_->dsa_caches[(size_t)spec.dsa_idx],
-                                             cfg_, g.d_normed, g.d_mixer_out, cur_pos_ + s0, tn, attn_q8);
+                                             cfg_, g.d_normed, g.d_mixer_out, cur_pos_ + s0, tn, attn_q8, &kv_stage);
                     }
                     impl_->prof_mark(g, spec.mixer == MixerKind::GDP ? Impl::PROF_GDP : Impl::PROF_DSA, false, g.stream);
 

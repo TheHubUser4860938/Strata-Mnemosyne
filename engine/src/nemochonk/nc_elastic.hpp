@@ -15,6 +15,7 @@ inline uint64_t nc_vmm_granularity(int) { return 0; }
 inline uint64_t nc_vmm_chunk_new(int, uint64_t) { return 0; }
 inline uint64_t nc_vmm_chunk_new_host(int, uint64_t) { return 0; }
 inline void nc_vmm_chunk_free(uint64_t) {}
+struct NcKvStage {};
 
 class NcVmmRange {
 public:
@@ -286,6 +287,31 @@ private:
     uint64_t base_ = 0;
     std::vector<uint64_t> h_;
     std::vector<char> host_;
+};
+
+// Non-owning scratch for one layer's append-only prefill tiles on one
+// stream. Never carry filled across blocks, outer chunks or requests.
+struct NcKvStage {
+    uint8_t* keys = nullptr;
+    uint8_t* values = nullptr;
+    size_t capacity = 0;  // bytes per plane
+    size_t filled = 0;
+
+    bool extend(const NcVmmRange& k, const NcVmmRange& v, size_t bytes, cudaStream_t stream) {
+        if (bytes <= filled || bytes > capacity) return false;
+        // VMM rounds the resident limit up to chunks. Do not stage if
+        // the last active byte is still on the device.
+        const uint64_t gran = k.granularity();
+        if (!gran || gran != v.granularity()) return false;
+        const int64_t last = (bytes - 1) / gran;
+        if (!k.is_host_chunk(last) || !v.is_host_chunk(last)) return false;
+        const size_t n = bytes - filled;
+        if (cudaMemcpyAsync(keys + filled, k.base() + filled, n, cudaMemcpyDefault, stream) != cudaSuccess ||
+            cudaMemcpyAsync(values + filled, v.base() + filled, n, cudaMemcpyDefault, stream) != cudaSuccess)
+            return false;
+        filled = bytes;
+        return true;
+    }
 };
 
 }  // namespace strata::nemochonk
