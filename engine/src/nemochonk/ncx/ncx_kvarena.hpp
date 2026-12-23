@@ -15,13 +15,16 @@ class KvArena {
 public:
     bool init(int, size_t) { return false; }
     size_t granule() const { return 0; }
-    void* add(size_t) { return nullptr; }
+    void* add(size_t, size_t = 0) { return nullptr; }
     bool ensure(size_t) { return true; }
     void shrink(size_t) {}
     size_t mapped_bytes() const { return 0; }
     size_t reserved_bytes() const { return 0; }
     size_t bytes_for(size_t) const { return 0; }
     size_t bytes_needed(size_t) const { return 0; }
+    size_t device_bytes_needed(size_t) const { return 0; }
+    size_t host_bytes() const { return 0; }
+    bool host_failure() const { return false; }
 };
 
 class PoolArena {
@@ -55,6 +58,7 @@ public:
         size_t bytes_per_token = 0;
         size_t reserved = 0;
         size_t mapped = 0;
+        size_t device_limit = 0;
         struct Chunk { CUmemGenericAllocationHandle h; size_t off, size; };
         std::vector<Chunk> chunks;
     };
@@ -68,41 +72,56 @@ public:
     size_t granule() const { return gran_; }
 
     // reserve VA for one tensor of max_tokens x bytes_per_token; returns the device pointer (nothing mapped yet) or null
-    void* add(size_t bytes_per_token) {
+    void* add(size_t bytes_per_token, size_t resident = 0) {
+        if (!gran_ || !max_tokens_ || !bytes_per_token || resident > max_tokens_ ||
+            bytes_per_token > (SIZE_MAX - gran_ + 1) / max_tokens_) return nullptr;
         const auto& a = strata::nemochonk::NcVmmApi::get();
         Region r;
         r.bytes_per_token = bytes_per_token;
         r.reserved = round_up(max_tokens_ * bytes_per_token);
+        r.device_limit = resident ? round_up(resident * bytes_per_token) : r.reserved;
         if (a.reserve(&r.va, r.reserved, gran_, 0, 0) != CUDA_SUCCESS) return nullptr;
         regions_.push_back(r);
         return (void*)r.va;
     }
 
-    // map physical memory so that the first `tokens` rows of every tensor are backed; false when the GPU is out of memory
+    // Never grow past the split just for slack. A single prefill may
+    // require both physical memory types, with distinct allocation handles.
+    size_t growth_target(const Region& r, size_t tokens) const {
+        const size_t need = round_up(tokens * r.bytes_per_token);
+        if (need <= r.mapped) return r.mapped;
+        const size_t step = !r.mapped ? gran_ : std::max<size_t>(gran_, (size_t)4 << 20);
+        const size_t limit = need <= r.device_limit ? r.device_limit : r.reserved;
+        return round_up(std::min(limit, std::max(need, r.mapped + step)));
+    }
+
     bool ensure(size_t tokens) {
+        host_failure_ = false;
+        if (tokens > max_tokens_) return false;
         const auto& a = strata::nemochonk::NcVmmApi::get();
         for (auto& r : regions_) {
-            const size_t need = round_up(tokens * r.bytes_per_token);
-            if (need <= r.mapped) continue;
-            // grow in steps of one granule (2 MiB) initially so 8-12 GB cards do not over-map 192 MiB at 4K context,
-            // then 4 MiB steps once mapped to keep driver calls low at long context
-            const size_t step = r.mapped == 0 ? gran_ : std::max<size_t>(gran_, (size_t)4 << 20);
-            size_t target = std::min(r.reserved, std::max<size_t>(need, r.mapped + step));
-            target = round_up(target);
-            const size_t add = target - r.mapped;
-            CUmemAllocationProp prop{};
-            prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
-            prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
-            prop.location.id = dev_;
-            CUmemGenericAllocationHandle h;
-            if (a.create(&h, add, &prop, 0) != CUDA_SUCCESS) return false;
-            if (a.map(r.va + r.mapped, add, 0, h, 0) != CUDA_SUCCESS) { a.release(h); return false; }
-            CUmemAccessDesc d{};
-            d.location = prop.location;
-            d.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
-            if (a.access(r.va + r.mapped, add, &d, 1) != CUDA_SUCCESS) { a.unmap(r.va + r.mapped, add); a.release(h); return false; }
-            r.chunks.push_back({h, r.mapped, add});
-            r.mapped = target;
+            const size_t target = growth_target(r, tokens);
+            while (r.mapped < target) {
+                const bool host = r.mapped >= r.device_limit;
+                const size_t end = host ? target : std::min(target, r.device_limit);
+                const size_t add = end - r.mapped;
+                host_failure_ = host;
+                using namespace strata::nemochonk;
+                CUmemGenericAllocationHandle h = host ? nc_vmm_chunk_new_host(dev_, add)
+                                                      : nc_vmm_chunk_new(dev_, add);
+                if (!h) return false;
+                if (a.map(r.va + r.mapped, add, 0, h, 0) != CUDA_SUCCESS) { a.release(h); return false; }
+                CUmemAccessDesc d{};
+                d.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+                d.location.id = dev_;
+                d.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+                if (a.access(r.va + r.mapped, add, &d, 1) != CUDA_SUCCESS) {
+                    a.unmap(r.va + r.mapped, add); a.release(h); return false;
+                }
+                r.chunks.push_back({h, r.mapped, add});
+                r.mapped = end;
+                host_failure_ = false;
+            }
         }
         return true;
     }
@@ -142,18 +161,27 @@ public:
     // Checking per region prevents skipping ensure() when one region overshot due to the 4 MiB growth step while another needs growth.
     size_t bytes_needed(size_t tokens) const {
         size_t total = 0;
+        for (const auto& r : regions_) total += growth_target(r, tokens) - r.mapped;
+        return total;
+    }
+    size_t device_bytes_needed(size_t tokens) const {
+        size_t total = 0;
         for (const auto& r : regions_) {
-            const size_t need = round_up(tokens * r.bytes_per_token);
-            if (need <= r.mapped) continue;
-            const size_t step = r.mapped == 0 ? gran_ : std::max<size_t>(gran_, (size_t)4 << 20);
-            const size_t target = round_up(std::min(r.reserved, std::max<size_t>(need, r.mapped + step)));
-            total += target - r.mapped;
+            if (r.mapped < r.device_limit)
+                total += std::min(r.device_limit, growth_target(r, tokens)) - r.mapped;
         }
         return total;
     }
+    size_t host_bytes() const {
+        size_t total = 0;
+        for (const auto& r : regions_) if (r.mapped > r.device_limit) total += r.mapped - r.device_limit;
+        return total;
+    }
+    bool host_failure() const { return host_failure_; }
     size_t tokens_max() const { return max_tokens_; }
 
 private:
+    bool host_failure_ = false;
     size_t round_up(size_t n) const { return (n + gran_ - 1) / gran_ * gran_; }
     int dev_ = 0;
     size_t max_tokens_ = 0, gran_ = 0;
