@@ -56640,6 +56640,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_NC_EDIT_PP8",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 4308,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/NEMOCHONK.md:51"
+   ],
+   "first_commit": "3eafe86f55",
+   "first_date": "2026-12-23",
+   "since": null,
+   "last_commit": "3eafe86f55",
+   "last_date": "2026-12-23",
+   "status": "opt-in",
+   "owner": "nemochonk",
+   "note": "Exactly 1 lets the native Nano text pipe rebalance up to eight fixed expert slots per layer after a fresh prefill that fits one chunk and at most 32,768 rows. Off by default.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_NC_GDP_WY_MIN_T",
    "backends": [
     "cuda-hip"
@@ -56669,6 +56704,76 @@
    "status": "research",
    "owner": "",
    "note": "NemoChonk engine: the prompt length from which the chunked WY form of the GDP scan is used instead of the sequential one; a tuning knob, no person sets it.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_KV_STAGE",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 3614,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/NEMOCHONK.md:65"
+   ],
+   "first_commit": "56d800de38",
+   "first_date": "2026-12-23",
+   "since": null,
+   "last_commit": "56d800de38",
+   "last_date": "2026-12-23",
+   "status": "opt-in",
+   "owner": "nemochonk",
+   "note": "Exactly 1 stages host-backed Nano Q8_0 K/V in existing GPU scratch for prefills of at least 128 rows when the active prefix fits. Requires --kv-resident. Off by default.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_SIGNED_W1",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_cpu_mxfp4.cpp",
+     "line": 88,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/NEMOCHONK.md:46"
+   ],
+   "first_commit": "5eb458606d",
+   "first_date": "2026-12-23",
+   "since": null,
+   "last_commit": "5eb458606d",
+   "last_date": "2026-12-23",
+   "status": "opt-in",
+   "owner": "nemochonk",
+   "note": "Exactly 1 selects a signed lookup for single-token MXFP4 W1 groups of width 768 on supported AVX-512 CPUs in the native CUDA build. The floating-point reduction order changes. Off by default.",
    "retire_after": "",
    "retired_in": ""
   },

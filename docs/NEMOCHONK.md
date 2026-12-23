@@ -37,6 +37,36 @@ Additional platform and topology compatibility:
 
 ---
 
+## Optional Nano paths in the native CUDA engine
+
+These options are off by default. Set an environment switch to exactly
+`1` before starting the engine. To return to the default path, unset the
+three switches, omit `--kv-resident` and restart.
+
+- `STRATA_NC_SIGNED_W1=1` uses an AVX-512 lookup for four MXFP4 W1 rows
+  at a time when a CPU expert has one token and input width 768. Other
+  widths, groups, W2 and unsupported CPUs keep the existing dispatch.
+  The order of floating-point additions changes. The startup label
+  `avx512-signed-w1` reports availability, not how often the path ran.
+- `STRATA_NC_EDIT_PP8=1` lets the `--serve` text pipe replace up to
+  eight experts per layer after a fresh prompt. It uses the prompt's
+  route counts. The prompt must fit one chunk and at most 32,768 tokens.
+  Use Nano safetensors, one GPU, `--elastic 0`, `--mtp 0` and `--promote 3`
+  or `--promote 6`. It needs a fixed cache with VRAM slots and host
+  copies. Reused prefixes and interrupted prompts do not trigger swaps.
+  Check `edit_pp8` on stderr for the number of swaps.
+- `--kv-resident N` keeps the first N K/V rows in VRAM, rounded up to
+  whole mappings. Later rows use pinned system RAM. The index stays
+  in VRAM and grows with the context. Leave space for it, especially
+  with a fixed expert cache. This needs a CUDA 12.6+ build, host VMM
+  support, Nano safetensors on one GPU, `--kv q8_0` and `--mtp 0`.
+  `--kv-init` sets the initial mapped length, not the split. Allocation
+  failure is an error. Zero or omitted keeps all K/V on the device.
+- `STRATA_NC_KV_STAGE=1` copies the active K/V prefix into existing GPU
+  scratch before attention when the prefill has at least 128 rows and
+  reaches host-backed pages. If the prefix does not fit, attention reads
+  the original cache. The first staged read logs `KV staging` on stderr.
+
 ## Architecture Coverage
 
 | Component | Nano-95B | Flash-422B | Native Strata Implementation |
