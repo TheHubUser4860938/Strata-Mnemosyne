@@ -42,6 +42,20 @@ static bool check(int width, int count, bool signed_w1) {
     }
     CpuMxfp4Pool pool(2);
     pool.run_groups(&group, 1, x.data(), out.data(), count, width, rows, 16.f);
+    // A signalled dispatch must publish the same rows even if the caller
+    // recycles its route descriptor as soon as start_groups_async returns.
+    volatile uint32_t completion = 0;
+    for (uint32_t seq = 1; seq <= 3; ++seq) {
+        auto route = group;
+        std::vector<float> async(out.size());
+        pool.start_groups_async(&route, 1, x.data(), async.data(), count, width, rows, 16.f, &completion, seq);
+        route = {};
+        pool.wait_groups_async();
+        if (completion != seq || async != out) return false;
+    }
+    pool.start_groups_async(nullptr, 0, nullptr, nullptr, 0, width, rows, 16.f, &completion, 4);
+    pool.wait_groups_async();
+    if (completion != 4) return false;
     constexpr float mag[] = {0, .5f, 1, 1.5f, 2, 3, 4, 6};
     for (int t = 0; t < count; ++t) {
         for (int r = 0; r < rows; ++r) {
