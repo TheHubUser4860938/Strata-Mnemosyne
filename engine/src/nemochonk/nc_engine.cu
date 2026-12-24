@@ -2,6 +2,13 @@
 // Supports Mistral 5 NemoChonk-Nano-95B AND NemoChonk-Flash-422B (BF16 + FP8-E4M3 block-32 dense,
 // MXFP4 + Strata S4_K/S3_K/S2_K routed experts, GDP, DSA MQA, Wide Residual, MTP).
 #include "nc_engine.hpp"
+#ifdef NEMOCHONK_FULL
+#include "nc_dflash2.cuh"
+#include "nc_dmtp5_load.hpp"
+#include "nc_full_draft.hpp"
+#include "ncx/ncx_kernels.hpp"
+#include "third_party/zstd-dec/common/xxhash.h"
+#endif
 #ifdef NC_ADA
 #include "nc_edit_pp8.hpp"
 #include "nc_ram_cache.hpp"
@@ -426,6 +433,10 @@ struct MtpWeights {
     DsaCache cache;
     int pos = 0;
 };
+
+#ifdef NEMOCHONK_FULL
+#include "nc_dmtp5_weights.inc"
+#endif
 
 struct alignas(16) GpuTaskPacket {
     static constexpr int MAX_K = 16;
@@ -922,6 +933,12 @@ struct NcEngine::Impl {
     std::vector<GdpState> gdp_states;
     std::vector<DsaCache> dsa_caches;
     MtpWeights mtp;
+#ifdef NEMOCHONK_FULL
+    Dmtp5Weights dmtp5;
+    NcDFlash2 dflash2;
+    nc_full::DraftCost df_cost;
+    int df_prompt = 0;
+#endif
 
     std::unique_ptr<uint8_t[]> tok_emb_raw;
     NcQuantType tok_emb_qtype = NcQuantType::BF16;
@@ -4834,6 +4851,9 @@ struct NcEngine::Impl {
         }
     }
 
+#ifdef NEMOCHONK_FULL
+#include "nc_dmtp5_block.inc"
+#endif
     void run_mtp_step(GpuCtx& gl, const NcConfig& cfg, int tok_id, const __nv_bfloat16* prev_h,
                       __nv_bfloat16* out_h, bool overlap_cpu, int promote_thresh, NcStats& stats,
                       bool is_speculative_draft = false) {
@@ -4895,6 +4915,12 @@ void NcEngine::unload() {
     impl_->gdp_states.clear();
     impl_->dsa_caches.clear();
     impl_->mtp = MtpWeights{};
+#ifdef NEMOCHONK_FULL
+    impl_->dflash2.free_all();
+    impl_->dmtp5 = Dmtp5Weights{};
+    impl_->df_cost = {};
+    impl_->df_prompt = 0;
+#endif
     impl_->tok_emb_raw.reset();
     impl_->tok_emb_f32_tmp.clear();
     if (impl_->h_emb_stage) { cudaFreeHost(impl_->h_emb_stage); impl_->h_emb_stage = nullptr; }
@@ -4989,6 +5015,31 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     auto t0 = std::chrono::steady_clock::now();
 
     impl_->is_gguf = NcGgufDir::is_gguf_path(opts.model_dir);
+#ifdef NEMOCHONK_FULL
+    if ((!opts.dflash2_dir.empty() && !opts.dmtp5_path.empty()) ||
+        ((!opts.dmtp5_head_dir.empty()) && opts.dmtp5_path.empty()) ||
+        ((opts.df_adaptive || opts.df_copy_first) && opts.dflash2_dir.empty()) ||
+        (opts.df_copy_first && opts.mtp_depth != 5)) {
+        err = "select one drafter; --df-* requires --dflash2, copy-first requires --mtp-depth 5";
+        return false;
+    }
+    const auto& switches = nc_sm89_toggles();
+    if ((opts.neural_draft() || opts.snapshot_budget) &&
+        (impl_->is_gguf || opts.gpu_ids.size() != 1 || opts.peer_device >= 0 ||
+         opts.load_mtp || opts.lookup_min_match != 0 || !opts.mmproj_path.empty() ||
+         opts.conv_cache_mib || switches.idx_fp8 || switches.dense_q8 ||
+         switches.gdp_q8_scope != Sm89Toggles::GDP_Q8_OFF)) {
+        err = "neural drafting and disk sessions require single-GPU native text without MTP, lookup, RAM parking or weight/index conversions";
+        return false;
+    }
+    if (opts.neural_draft() && (opts.snapshot_budget || opts.elastic || opts.kv_resident_tokens ||
+        impl_->seg_graphs_on || opts.max_chunk < 33 || opts.max_chunk > 2048 ||
+        opts.mtp_depth < 1 || opts.mtp_depth > 5 || opts.max_ctx < 1 ||
+        opts.max_ctx > 1048576 || edit_pp8::env_enabled(std::getenv("STRATA_NC_EDIT_PP8")))) {
+        err = "neural drafting needs --chunk 33..2048, --mtp-depth 1..5, --ctx 1..1048576 and no graphs, PP8, elastic/host KV or disk sessions";
+        return false;
+    }
+#endif
     if (impl_->is_gguf) {
         if (!impl_->gguf.open(opts.model_dir, err)) return false;
         if (!parse_nc_config_from_gguf(impl_->gguf, cfg_, err)) return false;
@@ -4996,6 +5047,17 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!parse_nc_config(opts.model_dir + "/params.json", cfg_, err)) return false;
         if (!impl_->st.open(opts.model_dir, err)) return false;
     }
+#ifdef NEMOCHONK_FULL
+    if ((opts.neural_draft() || opts.snapshot_budget) &&
+        (cfg_.dim != 3072 || cfg_.vocab_size != 262144 || cfg_.num_blocks() != 40 ||
+         cfg_.num_residuals != 3 || cfg_.num_experts != 512 || cfg_.num_experts_per_tok != 10 ||
+         cfg_.expert_hidden_dim != 4096 || cfg_.expert_latent_dim != 768 ||
+         cfg_.head_dim != 256 || cfg_.n_heads != 16 || cfg_.n_kv_heads != 1 ||
+         cfg_.dsa_n_heads != 4 || cfg_.dsa_head_dim != 128 || cfg_.dsa_topk != 2048)) {
+        err = "full-stack drafting and sessions support only the Nano 95B-A7B layout";
+        return false;
+    }
+#endif
     if (opts.kv_type != NcKvType::BF16 && (cfg_.head_dim % 32) != 0) {
         err = "Quantized KV cache (--kv q8_0/q4_0) requires head_dim % 32 == 0 (got " + std::to_string(cfg_.head_dim) + ")";
         return false;
@@ -5705,7 +5767,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                 if (!(gs.q_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_q_dim() * 3, err))) return false;
                 if (!(gs.k_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_k_dim() * 3, err))) return false;
                 if (!(gs.v_conv = g.dev_alloc<__nv_bfloat16>((size_t)cfg_.gdp_v_dim() * 3, err))) return false;
-                const bool want_hist = opts.load_mtp || opts.lookup_min_match > 0;
+                const bool want_hist = opts.load_mtp || opts.lookup_min_match > 0 || opts.neural_draft();
                 if (!impl_->carve_gdp_ssm(g, bw.gpu_slot, gs, cfg_, want_hist, err)) return false;
                 if (want_hist) {
                     if (!(gs.q_conv_hist = g.dev_alloc<__nv_bfloat16>((size_t)6 * cfg_.gdp_q_dim() * 3, err))) return false;
@@ -5840,6 +5902,17 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             m.loaded = true;
             placement_.mtp_loaded = true;
         }
+#ifdef NEMOCHONK_FULL
+        // Charge draft allocations before filling the remaining expert budget.
+        if (!opts.dmtp5_path.empty() && !impl_->load_dmtp5(cfg_, opts_, err)) return false;
+        if (!opts.dflash2_dir.empty()) {
+            if (!impl_->dflash2.load(opts.dflash2_dir, gl.dev_id, err, Tmax)) return false;
+            std::fprintf(stderr, "[nc] DFlash2 chain: adaptive=%d copy-first=%d\n",
+                         int(opts.df_adaptive), int(opts.df_copy_first));
+        }
+        if (opts.neural_draft())
+            std::fprintf(stderr, "[nc] neural drafts are greedy-only; sampled requests use the ordinary target path\n");
+#endif
 
         size_t fb1 = 0;
         cudaMemGetInfo(&fb1, &tb);
@@ -6622,6 +6695,11 @@ void NcEngine::edit_pp8_finish(int rows) {
 void NcEngine::reset_state() {
     cur_pos_ = 0;
     active_tokens_.clear();
+#ifdef NEMOCHONK_FULL
+    impl_->dflash2.reset();
+    impl_->df_prompt = 0;
+    impl_->dmtp5.pos = 0;
+#endif
 #ifdef NC_ADA
     // A reset between begin and finish invalidates the route-count
     // snapshot (reload/restore paths funnel through here as well).
@@ -6668,6 +6746,7 @@ void NcEngine::reset_state() {
 }
 
 bool NcEngine::save_prefix_checkpoint() {
+    if (opts_.neural_draft()) return false; // GDP alone cannot restore a drafter ring
     std::string err;
     if (cur_pos_ <= 0 || (int)active_tokens_.size() != cur_pos_) return false;
     if ((int)impl_->prefix_kv.kv_tokens.size() < cur_pos_) return false;
@@ -6781,7 +6860,41 @@ struct NcBlobReader {
 };
 }  // namespace
 
+#ifdef NEMOCHONK_FULL
+// Local corruption/configuration check only, not authentication. Only accept
+// snapshots from the operator's private directory for this immutable model.
+static uint64_t session_checksum(const std::string& model, const uint8_t* data, size_t len) {
+    return XXH64(data, len, XXH64(model.data(), model.size(), 1));
+}
+
+bool NcEngine::save_session(std::vector<uint8_t>& out, std::string& err) {
+    if (opts_.snapshot_budget <= sizeof(uint64_t) || !cur_pos_) {
+        err = "no active session or disk snapshots disabled"; return false;
+    }
+    out.clear();
+    if (!serialize_snapshot(out, nullptr, opts_.snapshot_budget - sizeof(uint64_t), err)) return false;
+    const uint64_t sum = session_checksum(opts_.model_dir, out.data(), out.size());
+    out.resize(out.size() + sizeof(sum));
+    std::memcpy(out.data() + out.size() - sizeof(sum), &sum, sizeof(sum));
+    return true;
+}
+
+bool NcEngine::restore_session(const std::vector<uint8_t>& data, std::string& err) {
+    if (data.size() <= sizeof(uint64_t) || data.size() > opts_.snapshot_budget) {
+        err = "invalid session size"; return false;
+    }
+    uint64_t sum;
+    const size_t len = data.size() - sizeof(sum);
+    std::memcpy(&sum, data.data() + len, sizeof(sum));
+    if (sum != session_checksum(opts_.model_dir, data.data(), len)) {
+        err = "session checksum or model path mismatch"; return false;
+    }
+    return deserialize_snapshot(data.data(), len, nullptr, err);
+}
+#endif
+
 bool NcEngine::capture_ram(ram_cache::Snapshot& out, size_t budget, std::string& err) {
+    if (opts_.neural_draft()) { err = "cannot park neural draft state"; return false; }
     ram_cache::Snapshot pending;
     pending.tokens = active_tokens_;
     if (!serialize_snapshot(pending.bytes, &pending, budget, err)) return false;
@@ -6823,9 +6936,12 @@ bool NcEngine::serialize_snapshot(std::vector<uint8_t>& out, ram_cache::Snapshot
             err = "session snapshot: size overflow";
             return false;
         }
-        return ram->prepare(expected, budget, err);
+        if (ram) return ram->prepare(expected, budget, err);
+        if (expected > budget) { err = "session exceeds snapshot budget"; return false; }
+        out.reserve(expected + sizeof(uint64_t));
+        return true;
     };
-    if (ram && !prepare()) return false;
+    if (!prepare()) return false;
     auto put = [&](const void* src, size_t bytes) {
         if (bytes) out.insert(out.end(), (const uint8_t*)src, (const uint8_t*)src + bytes);
     };
@@ -6919,11 +7035,12 @@ bool NcEngine::serialize_snapshot(std::vector<uint8_t>& out, ram_cache::Snapshot
         }
         put(cp.state->saved_last_h.data(), cp.state->saved_last_h.size() * sizeof(uint16_t));
     }
-    if (ram && out.size() != expected) { err = "session snapshot: inconsistent size"; return false; }
+    if (out.size() != expected) { err = "session snapshot: inconsistent size"; return false; }
     return true;
 }
 
 bool NcEngine::restore_ram(const ram_cache::Snapshot& ram, std::string& err) {
+    if (opts_.neural_draft()) { err = "cannot restore neural draft state"; return false; }
     return deserialize_snapshot(ram.bytes.data(), ram.bytes.size(), &ram, err);
 }
 
@@ -6964,6 +7081,11 @@ bool NcEngine::deserialize_snapshot(const uint8_t* data, size_t size, const ram_
         !r.take(kv_tokens.data(), kv_tokens.size() * sizeof(int)) ||
         !r.take(mtp_tokens.data(), mtp_tokens.size() * sizeof(int))) { err = "session restore: truncated token vectors"; return false; }
     if (ram && active != ram->tokens) { err = "RAM restore: prefix mismatch"; return false; }
+    if (!ram && (h.mtp_pos || !mtp_tokens.empty() || kv_tokens.size() < active.size() ||
+        !std::equal(active.begin(), active.end(), kv_tokens.begin()) ||
+        std::any_of(active.begin(), active.end(), [&](int id) { return id < 0 || id >= cfg_.vocab_size; }))) {
+        err = "session restore: invalid text prefix"; return false;
+    }
     const size_t live_begin = r.off;
     struct Span { size_t off = 0; size_t bytes = 0; };
     struct GdpSpan { Span q, k, v, s; };
@@ -7071,6 +7193,15 @@ bool NcEngine::deserialize_snapshot(const uint8_t* data, size_t size, const ram_
         parsed_cps.push_back(std::move(cp));
     }
     if (r.off != size) { err = "session restore: trailing bytes"; return false; }
+    if (!ram) {
+        // Only [0,pos) was serialized. A previous rewind can have left
+        // longer token trackers/checkpoints referring to unwritten rows.
+        kv_tokens.resize(active.size());
+        parsed_cps.erase(std::remove_if(parsed_cps.begin(), parsed_cps.end(), [&](const auto& cp) {
+            return cp.mtp_pos || !cp.mtp_tokens.empty() || cp.tokens.size() > active.size() ||
+                   !std::equal(cp.tokens.begin(), cp.tokens.end(), active.begin());
+        }), parsed_cps.end());
+    }
 
     std::vector<int> gdp_gpu((size_t)std::max(0, cfg_.num_gdp_layers), -1);
     std::vector<int> dsa_gpu((size_t)std::max(0, cfg_.num_dsa_layers), -1);
@@ -7187,6 +7318,9 @@ bool NcEngine::deserialize_snapshot(const uint8_t* data, size_t size, const ram_
 
 int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& err) {
     (void)err;
+#ifdef NEMOCHONK_FULL
+    impl_->df_prompt = 0;
+#endif
     if (!token_ids || prompt_len <= 1) {
         reset_state();
         return 0;
@@ -7210,6 +7344,11 @@ int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& er
         if (match) return cur_pos_;
     }
 
+    if (opts_.neural_draft()) {
+        // Only an exact append retains all the corresponding draft state.
+        reset_state();
+        return 0;
+    }
     // Search saved checkpoints for longest matching prefix <= max_match whose physical DSA & MTP KV is intact
     const int best_idx = impl_->prefix_kv.find_best_checkpoint_idx(
         token_ids, max_match, impl_->mtp.loaded, impl_->checkpoints);
@@ -7272,18 +7411,19 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
                               bool need_full_logits,
                               std::vector<float>* out_last_logits,
                               int* out_greedy_id,
-                              std::string& err) {
-    return forward_input_impl(token_ids, nullptr, T, need_full_logits, out_last_logits, out_greedy_id, err);
+                              std::string& err, const std::function<bool(int, int)>& progress_cb) {
+    return forward_input_impl(token_ids, nullptr, T, need_full_logits, out_last_logits, out_greedy_id, err, progress_cb);
 }
 
 bool NcEngine::forward_and_sample(const int* token_ids, int T,
                                   float temp, float top_p, float min_p, int top_k,
-                                  uint64_t rng_seed, int* out_id, std::string& err) {
+                                  uint64_t rng_seed, int* out_id, std::string& err,
+                                  const std::function<bool(int, int)>& progress_cb) {
     if (!out_id) { err = "forward_and_sample: out_id is null"; return false; }
     if (temp <= 0.0f) {
-        return forward_tokens(token_ids, T, false, nullptr, out_id, err);
+        return forward_tokens(token_ids, T, false, nullptr, out_id, err, progress_cb);
     }
-    if (!forward_tokens(token_ids, T, true, nullptr, nullptr, err)) return false;
+    if (!forward_tokens(token_ids, T, true, nullptr, nullptr, err, progress_cb)) return false;
 
     auto& gl = impl_->gpus.back();
     NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
@@ -7335,16 +7475,22 @@ bool NcEngine::forward_embeddings_bf16(const uint16_t* emb_bf16, int T,
                                        bool need_full_logits,
                                        std::vector<float>* out_last_logits,
                                        int* out_greedy_id,
-                                       std::string& err) {
-    return forward_input_impl(nullptr, emb_bf16, T, need_full_logits, out_last_logits, out_greedy_id, err);
+                                       std::string& err, const std::function<bool(int, int)>& progress_cb) {
+    return forward_input_impl(nullptr, emb_bf16, T, need_full_logits, out_last_logits, out_greedy_id, err, progress_cb);
 }
 
 bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16, int T,
                                   bool need_full_logits,
                                   std::vector<float>* out_last_logits,
                                   int* out_greedy_id,
-                                  std::string& err) {
+                                  std::string& err, const std::function<bool(int, int)>& progress_cb) {
     if (T <= 0) return true;
+#ifdef NEMOCHONK_FULL
+    if (opts_.neural_draft() && !token_ids) {
+        err = "neural drafting does not accept external embeddings";
+        return false;
+    }
+#endif
     if (!token_ids && !emb_bf16) {
         err = "forward_input_impl: both token_ids and emb_bf16 are null";
         return false;
@@ -7671,6 +7817,25 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
 #endif  // NC_ADA
                 }
 
+#ifdef NEMOCHONK_FULL
+                auto& df = impl_->dflash2;
+                if (df.loaded) {
+                    // The five taps are normalized inputs of the NEXT mixer
+                    // (the final tap uses the output norm), not raw residuals.
+                    for (int tap = 0; tap < 5; ++tap) {
+                        if (b != df.target_layers[tap]) continue;
+                        const bool last = b + 1 == cfg_.num_blocks();
+                        auto* read = last ? g.d_readout_logit : impl_->blocks[b + 1].attn_conn.d_read_logit;
+                        auto* norm = last ? g.d_final_norm_w : impl_->blocks[b + 1].attn_norm;
+                        nc_wide_read_rmsnorm(g.d_streams, read, norm, df.d_ctx_tmp,
+                                             chunk, H, R, cfg_.norm_eps, g.stream);
+                        const size_t row = size_t(H) * sizeof(*df.d_ctx_tmp);
+                        NC_CUDA_CHECK(cudaMemcpy2DAsync(df.d_taps_chunk + tap * H, 5 * row,
+                                      df.d_ctx_tmp, row, row, chunk, cudaMemcpyDeviceToDevice, g.stream));
+                        break;
+                    }
+                }
+#endif
                 if (do_dump && done == 0 && (b <= 5 || b == cfg_.num_blocks() - 1)) {
                     char fn[256];
                     std::snprintf(fn, sizeof(fn), "%s/block_%02d_streams.bin", opts_.dump_taps_dir.c_str(), b);
@@ -7683,6 +7848,12 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
         cur_pos_ += chunk;
         auto& gl = impl_->gpus[(size_t)(n_gpus - 1)];
         NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
+#ifdef NEMOCHONK_FULL
+        if (impl_->dflash2.loaded && !impl_->record_gdp_hist) {
+            impl_->dflash2.ingest(chunk, cur_pos_ - chunk, gl.stream);
+            NC_CUDA_CHECK(cudaGetLastError());
+        }
+#endif
         uint8_t* head_q8 = (chunk <= 6 && is_last_chunk && (!token_ids || !impl_->mtp.loaded) &&
                             nc_qtype_is_kquant(gl.output_w.qtype)) ? gl.d_act_q8 : nullptr;
 #ifdef NC_ADA
@@ -7694,6 +7865,16 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
             nc_wide_read_rmsnorm(gl.d_streams + (size_t)s0 * R * H, gl.d_readout_logit,
                                  gl.d_final_norm_w, gl.d_final_h,
                                  tn, H, R, cfg_.norm_eps, gl.stream, cfg_.is_gguf, head_q8);
+#ifdef NEMOCHONK_FULL
+            if (impl_->dmtp5.loaded && !impl_->record_gdp_hist) {
+                // One slice (max_chunk <= Tsub). Pair each token after the first
+                // with the target hidden state *preceding* it.
+                if (had_prev && !impl_->dmtp5_forward(gl, cfg_, token_ids + done,
+                    gl.d_saved_last_h, 1, nullptr, true, err)) return false;
+                if (tn > 1 && !impl_->dmtp5_forward(gl, cfg_, token_ids + done + 1,
+                    gl.d_final_h, tn - 1, nullptr, true, err)) return false;
+            }
+#endif
             if (token_ids && impl_->mtp.loaded) {
                 if (s0 == 0 && (done > 0 || had_prev) && impl_->mtp.pos < opts_.max_ctx) {
                     impl_->run_mtp_step(gl, cfg_, token_ids[done], gl.d_saved_last_h,
@@ -7744,6 +7925,11 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
         done += chunk;
         for (int ci = 0; ci < chunk; ++ci) {
             active_tokens_.push_back(token_ids ? token_ids[done - chunk + ci] : -1);
+        }
+        if (progress_cb && !progress_cb(done, T)) {
+            NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
+            err = "prefill interrupted";
+            return false;
         }
 
         if (is_last_chunk) {
@@ -7814,6 +8000,56 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
     return true;
 }
 
+#ifdef NEMOCHONK_FULL
+#include "nc_dmtp5_propose.inc"
+
+bool NcEngine::draft_dflash2(int last_token, int depth, std::vector<int>& ids, std::string& err) {
+    auto& df = impl_->dflash2;
+    auto& gl = impl_->gpus.back();
+    if (df.kv_len != cur_pos_) { err = "DFlash2: stale tap cache"; return false; }
+    if (!impl_->df_prompt) impl_->df_prompt = cur_pos_;
+    if (opts_.df_copy_first) {
+        ids = nc_full::copy_first(active_tokens_, last_token, impl_->df_prompt, depth, cfg_.vocab_size);
+        if (!ids.empty()) {
+            ++stats_.copy_first_steps;
+            return true;
+        }
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const int H = cfg_.dim;
+    int block[16];
+    block[0] = last_token;
+    std::fill(block + 1, block + 16, df.mask_token_id);
+    impl_->stage_token_embeddings(block, 16, H, cfg_.vocab_size, impl_->h_emb_stage);
+    NC_CUDA_CHECK(cudaMemcpyAsync(df.d_x, impl_->h_emb_stage, size_t(16) * H * 2,
+                                  cudaMemcpyHostToDevice, gl.stream));
+    df.set_pos(cur_pos_, gl.stream);
+    df.draft_body(gl.stream);
+    nc_linear_f32(gl.cublas, df.d_h_out + H, gl.output_w, gl.d_logits, depth,
+                  gl.d_fp8_deq, gl.stream, nullptr, gl.d_act_q8, gl.fp8_deq_elems);
+    df.gemm_bf16(df.sel_hproj, df.d_h_out + H, df.d_sel_g, df.selector_rank, depth, H, gl.stream);
+    k_df2_top32_tail<<<depth, 1024, 0, gl.stream>>>(
+        gl.d_logits, cfg_.vocab_size, df.d_cand_ids, df.d_cand_vals, df.d_tail_ml);
+    k_df2_bilinear_select<<<1, 1024, 0, gl.stream>>>(
+        last_token, depth, cfg_.vocab_size, df.selector_rank, df.d_cand_ids, df.d_cand_vals,
+        df.d_tail_ml, df.d_sel_g, df.sel_pred, df.sel_succ, gl.d_argmax_id, df.d_prob);
+    NC_CUDA_CHECK(cudaGetLastError());
+    float probs[5]{};
+    ids.resize(depth);
+    NC_CUDA_CHECK(cudaMemcpyAsync(ids.data(), gl.d_argmax_id, depth * sizeof(int32_t),
+                                  cudaMemcpyDeviceToHost, gl.stream));
+    if (opts_.df_adaptive)
+        NC_CUDA_CHECK(cudaMemcpyAsync(probs, df.d_prob, depth * sizeof(float), cudaMemcpyDeviceToHost, gl.stream));
+    NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
+    if (opts_.df_adaptive) {
+        impl_->df_cost.observe_draft(std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count());
+        ids.resize(impl_->df_cost.choose(probs, depth));
+    }
+    return true;
+}
+#endif
+
 bool NcEngine::step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err,
                                const NcDraftConsumer& consume) {
     return step_mtp_impl(last_token, depth, nullptr, nullptr, out_tokens, err, consume);
@@ -7849,7 +8085,11 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* 
             }
         }
     }
-#ifdef NC_ADA
+#ifdef NEMOCHONK_FULL
+    const bool neural = nc_full::allow_draft(impl_->dflash2.loaded || impl_->dmtp5.loaded,
+                                             sp != nullptr, hist_ok && cur_pos_ > 0, req_depth);
+    if (!neural && (!hist_ok || !impl_->mtp.loaded || req_depth <= 0) && !have_lookup) {
+#elif defined(NC_ADA)
     if ((!hist_ok || !impl_->mtp.loaded || req_depth <= 0) && !have_lookup) {
 #else
     if ((!impl_->mtp.loaded || req_depth <= 0) && !have_lookup) {
@@ -7889,6 +8129,18 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* 
         }
     }
 
+#ifdef NEMOCHONK_FULL
+    if (neural) {
+        if (impl_->dflash2.loaded) {
+            if (!draft_dflash2(last_token, req_depth, draft_ids, err)) return false;
+        } else {
+            if (impl_->dmtp5.pos != cur_pos_ - 1) { err = "DMTP-5: stale draft cache"; return false; }
+            if (!draft_dmtp5(last_token, req_depth, draft_ids, err)) return false;
+        }
+        for (int id : draft_ids)
+            if (id < 0 || id >= cfg_.vocab_size) { err = "invalid neural proposal"; return false; }
+    } else
+#endif
     if (!used_lookup) {
 #ifdef NC_ADA
         if (!hist_ok || !impl_->mtp.loaded || req_depth <= 0) {
@@ -7941,6 +8193,10 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* 
     const int Vlen = (int)verify_in.size();
 
     // Pass out_greedy_id=nullptr to skip redundant lm_head read inside forward_tokens!
+#ifdef NEMOCHONK_FULL
+    const auto verify_start = opts_.df_adaptive ? std::chrono::steady_clock::now()
+                                                 : std::chrono::steady_clock::time_point{};
+#endif
     impl_->defer_final_sync = true;   // the lm_head + argmax below go on the same stream and end in one sync
     bool ok = forward_tokens(verify_in.data(), Vlen, false, nullptr, nullptr, err);
     impl_->defer_final_sync = false;
@@ -7967,6 +8223,10 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* 
         NC_CUDA_CHECK(cudaMemcpyAsync(target_ids.data(), gl.d_argmax_id, (size_t)Vlen * sizeof(int32_t), cudaMemcpyDeviceToHost, gl.stream));
         NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
 
+#ifdef NEMOCHONK_FULL
+        if (opts_.df_adaptive) impl_->df_cost.observe_verify(Vlen,
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - verify_start).count());
+#endif
         accepted = nc_spec_verify_greedy(draft_ids, target_ids, out_tokens, consume);
     } else {
         // Speculative sampling instead of greedy verification (nc_sampling.hpp). Logit rows are copied one at a time,
@@ -7998,7 +8258,7 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* 
         stats_.mtp_drafted += (uint64_t)draft_ids.size();
         stats_.mtp_accepted += (uint64_t)accepted;
         stats_.mtp_steps += 1;
-        if (opts_.mtp_adaptive && depth > 1 && !draft_ids.empty()) {
+        if (impl_->mtp.loaded && opts_.mtp_adaptive && depth > 1 && !draft_ids.empty()) {
             const double step_acc = (double)accepted / (double)draft_ids.size();
             impl_->mtp_accept_ema = 0.80 * impl_->mtp_accept_ema + 0.20 * step_acc;
             if (impl_->mtp_accept_ema >= 0.65) {
@@ -8091,6 +8351,18 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* 
             }
         }
     }
+#ifdef NEMOCHONK_FULL
+    // Never ingest rejected suffixes into a wrapping ring. A consumer stop
+    // leaves the last published token pending, just like ordinary verification.
+    if (neural && impl_->dflash2.loaded) {
+        impl_->dflash2.ingest(accepted + 1, saved_pos, gl.stream);
+        NC_CUDA_CHECK(cudaGetLastError());
+    } else if (neural && accepted > 0) {
+        // Pass 1 already committed the boundary (last_token, saved_last_h).
+        if (!impl_->dmtp5_forward(gl, cfg_, draft_ids.data(), gl.d_final_h,
+                                   accepted, nullptr, true, err)) return false;
+    }
+#endif
     return true;
 }
 

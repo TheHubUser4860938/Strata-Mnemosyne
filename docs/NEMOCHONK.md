@@ -135,6 +135,88 @@ GPU. This requires a longer context, one CUDA GPU, elastic KV, BF16 or
 Q8_0 KV and host VMM support. Unsupported configurations fail at startup.
 Unset it or use `0` to disable it. This does not enable native KV staging.
 
+### Private Nano integration build
+
+`NEMOCHONK_FULL` is off by default. It requires the Linux Ada build
+above. Use a separate build directory. Do not mix its objects with
+the ordinary build.
+
+```sh
+cmake -S engine/src/nemochonk -B build/nano-full -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 \
+  -DNEMOCHONK_ADA=ON -DNEMOCHONK_FULL=ON
+cmake --build build/nano-full
+ctest --test-dir build/nano-full --output-on-failure
+```
+
+**Native greedy drafting.** Start with one GPU, Nano 95B-A7B
+safetensors and text. The examples assume a clean environment, a
+matching local drafter and enough VRAM for both models. Adjust the
+expert allowance for your card.
+
+```sh
+DF15_Q4=body build/nano-full/strata-nemochonk --serve \
+  --model "$NANO" --gpus 1 --ctx 32768 --kv q8_0 --chunk 2048 \
+  --vram-experts-gb 6.5 --vram-reserve-gb 1.9 --expert-profile off \
+  --elastic 0 --cuda-graph 0 --lookup 0 --mtp 0 --mtp-depth 5 \
+  --dflash2 "$NANO_CODE" --df-adaptive --df-copy-first
+```
+
+- For DFlash2 BF16, omit `DF15_Q4=body`. For Q8, replace it with
+  `DF14_Q8=body`. Do not combine them. These convert selected **draft**
+  weights, not the target. Use the Nano Code drafter with its candidate
+  selector. The target checks every proposal.
+- `--df-adaptive` uses draft probabilities and measured draft and
+  verification times to pick zero to five proposals. Omit the flag
+  for fixed depth. `--df-copy-first` requires depth five. It tries to
+  copy five tokens when complete matches of the last eight tokens in
+  the prompt agree. Otherwise it runs DFlash2.
+- For native DMTP-5, remove the DFlash2 flags and its environment
+  settings. Use `--dmtp5 "$DMTP_PACK" --dmtp5-head "$DMTP_HEAD"`
+  instead. The `.strata` block and matching 32K head sidecars are
+  separate from the target. This is not `ncx --spec`.
+- With either drafter, positive temperature uses ordinary target
+  sampling. Check `draft=`, `steps=`, `copy_first=`, `accepted=` and
+  `proposed=` on pipe stderr. No sampled neural speculation is enabled.
+  An exact append can reuse live state; a rewind starts over.
+- Neural drafting requires a chunk of 33–2048, depth 1–5 and a context
+  of at most 1,048,576. It cannot run with peer GPUs, vision, MTP,
+  lookup, RAM parking, disk sessions, target weight/index conversions,
+  PP8, graphs, elastic or host-backed KV. Do not combine all switches
+  into one command.
+
+**Explicit disk sessions.** Create a dedicated directory with mode
+`0700`. Start the native text pipe with `--serve --snapshot-dir DIR
+--snapshot-mib 1024`. Use one GPU, the same immutable target and
+settings, no drafters, no vision, no RAM parking and no target
+conversions. After a `GEN` completes, send one command per line:
+
+```text
+SAVE branch_a
+RESTORE branch_a
+ERASE branch_a
+```
+
+Wait for `SAVED`, `RESTORED` or `ERASED` before continuing. `SERR`
+indicates failure. A slot is 1–64 ASCII letters, digits, `_` or `-`.
+The quota covers stored `.bin` files. Replacing a slot needs temporary
+space for the new copy. A snapshot records the processed prefix, not
+the pending last output token or a sampler's RNG. Send the full next
+prompt and check `RESUME`. Files contain private, unencrypted state.
+The checksum detects corruption and a changed model path, not modified
+weights at the same path. Never import untrusted files. This is not
+automatic spill from the RAM cache.
+
+**HTTP.** In the full build, streaming completions send SSE headers and
+a `: keepalive` comment before prefill. At prefill chunk boundaries
+the server checks for disconnects and sends another comment if at least
+five seconds have passed. This is not a five-second deadline inside a
+single long chunk. After the headers, a prefill error is an SSE error,
+not a second HTTP status.
+
+For rollback, stop the process and use a separate `NEMOCHONK_FULL=OFF`
+build without the extra flags. These experiments are not release presets.
+
 ## Architecture Coverage
 
 | Component | Nano-95B | Flash-422B | Native Strata Implementation |

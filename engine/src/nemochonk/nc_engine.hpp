@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <random>
 #include <string>
@@ -39,6 +40,16 @@ struct NcEngineOpts {
     bool shortcut_overlap = true;       // overlap CPU cold experts with GPU mixer + shared + hot experts
     bool load_mtp = false;              // load mtp_layers.0 + mtp_linear for speculative drafting
     std::string mtp_dir;                // optional Safetensors dir supplying MTP head for GGUF models
+#ifdef NEMOCHONK_FULL
+    std::string dflash2_dir, dmtp5_path, dmtp5_head_dir;
+    bool df_adaptive = false;
+    bool df_copy_first = false;
+    std::string snapshot_dir;
+    size_t snapshot_budget = 0;
+    bool neural_draft() const { return !dflash2_dir.empty() || !dmtp5_path.empty(); }
+#else
+    bool neural_draft() const { return false; }
+#endif
     int mtp_depth = 3;                  // 1..5 draft steps when load_mtp=true
     int cuda_graph = -1;                // --cuda-graph 0|1, -1 = read STRATA_NC_CUDA_GRAPH (default off): replay each GDP block's
                                         // decode / verify segment (T <= 6) as one CUDA graph instead of ~20 launches
@@ -57,9 +68,16 @@ struct NcEngineOpts {
     std::string mmproj_path;            // --mmproj PATH: optional GGUF Pixtral vision projector
     std::string dump_taps_dir;          // optional directory to dump FP32 layer taps for parity checks
     bool quiet = false;
+    bool draft_enabled(bool mtp_loaded, float temperature) const {
+        if (neural_draft()) return temperature <= 0;
+        return (mtp_loaded || lookup_min_match > 0) && (temperature <= 0 || mtp_sample);
+    }
 };
 
 struct NcStats {
+#ifdef NEMOCHONK_FULL
+    uint64_t copy_first_steps = 0;
+#endif
     uint64_t total_expert_lookups = 0;
     uint64_t vram_expert_hits = 0;
     uint64_t peer_expert_hits = 0;
@@ -104,6 +122,9 @@ struct NcStats {
 #endif
 
     void reset() {
+#ifdef NEMOCHONK_FULL
+        copy_first_steps = 0;
+#endif
         total_expert_lookups = vram_expert_hits = peer_expert_hits = cpu_expert_misses = lru_promotions = 0;
         mtp_drafted = mtp_accepted = mtp_steps = 0;
         lookup_drafted = lookup_accepted = lookup_steps = 0;
@@ -339,6 +360,10 @@ public:
     // RAM-only snapshots are not session files and must never be spilled.
     bool capture_ram(ram_cache::Snapshot& out, size_t budget, std::string& err);
     bool restore_ram(const ram_cache::Snapshot& snapshot, std::string& err);
+#ifdef NEMOCHONK_FULL
+    bool save_session(std::vector<uint8_t>& out, std::string& err);
+    bool restore_session(const std::vector<uint8_t>& data, std::string& err);
+#endif
     const std::vector<int>& active_tokens() const { return active_tokens_; }
 
     // Process a batch of tokens (prefill chunk or single decode token).
@@ -348,12 +373,13 @@ public:
                         bool need_full_logits,
                         std::vector<float>* out_last_logits,
                         int* out_greedy_id,
-                        std::string& err);
+                        std::string& err, const std::function<bool(int, int)>& progress_cb = {});
 
     // GPU-side sampling path (eliminates 1 MiB/token D2H logits copy when temp > 0).
     bool forward_and_sample(const int* token_ids, int T,
                             float temp, float top_p, float min_p, int top_k,
-                            uint64_t rng_seed, int* out_id, std::string& err);
+                            uint64_t rng_seed, int* out_id, std::string& err,
+                            const std::function<bool(int, int)>& progress_cb = {});
 
     // Process a batch of pre-projected BF16 embeddings (T * config().dim uint16_t elements, e.g. from
     // an external vision projector) without touching the token embedding table.
@@ -361,7 +387,7 @@ public:
                                  bool need_full_logits,
                                  std::vector<float>* out_last_logits,
                                  int* out_greedy_id,
-                                 std::string& err);
+                                 std::string& err, const std::function<bool(int, int)>& progress_cb = {});
 
     bool has_mmproj() const;
     bool encode_image_file(const std::string& path, std::vector<uint16_t>& out_bf16,
@@ -409,7 +435,11 @@ private:
                             bool need_full_logits,
                             std::vector<float>* out_last_logits,
                             int* out_greedy_id,
-                            std::string& err);
+                            std::string& err, const std::function<bool(int, int)>& progress_cb);
+#ifdef NEMOCHONK_FULL
+    bool draft_dmtp5(int last_token, int depth, std::vector<int>& ids, std::string& err);
+    bool draft_dflash2(int last_token, int depth, std::vector<int>& ids, std::string& err);
+#endif
 
     struct Impl;
     std::unique_ptr<Impl> impl_;
