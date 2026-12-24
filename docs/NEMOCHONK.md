@@ -230,8 +230,11 @@ With `STRATA_NC_PROFILE=1`, check `edit_pp8` swaps, `k23` prefill
 tiles and rows, and nonzero `shared_checkpoints` followed by an
 actual cache restore. A short fresh request cannot exercise all three.
 PP8 and K23 missed prior numerical checks. Those checks do not score
-answers. A small graded comparison found no paired answer loss.
-That does not establish general equivalence or a speedup.
+answers. On the Ada build, one 14-question greedy check produced
+identical answers (8/14) with the defaults and with all three switches
+off (RTX 4090, CUDA 13.5 Release, Nano Derisked safetensors, 74 expert
+slots per layer). K23 did not run on these short prompts. This check
+does not establish general equivalence or a speedup.
 
 ## Architecture Coverage
 
