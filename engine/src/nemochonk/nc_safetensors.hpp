@@ -55,6 +55,14 @@ struct SafetensorsDir {
     }
 
     bool open(const std::string& model_dir, std::string& err) {
+        return open_impl(model_dir, err, false);
+    }
+    bool open_strict(const std::string& model_dir, std::string& err) {
+        return open_impl(model_dir, err, true);
+    }
+
+private:
+    bool open_impl(const std::string& model_dir, std::string& err, bool strict) {
         close();
         dir = model_dir;
         namespace fs = std::filesystem;
@@ -93,7 +101,7 @@ struct SafetensorsDir {
             strata::image::StFile st;
             std::string serr;
             try {
-                serr = strata::image::st_read_header(shard_paths[s], st);
+                serr = strata::image::st_read_header_impl(shard_paths[s], st, strict);
             } catch (const std::exception& ex) {
                 serr = std::string("malformed safetensors header: ") + ex.what();
             }
@@ -143,12 +151,17 @@ struct SafetensorsDir {
                 loc.shape = kv.second.shape;
                 loc.abs_offset = st.data_start + kv.second.begin;
                 loc.nbytes = kv.second.end - kv.second.begin;
-                tensors.emplace(kv.first, std::move(loc));
+                if (!tensors.emplace(kv.first, std::move(loc)).second && strict) {
+                    err = "duplicate safetensors tensor across shards: " + kv.first;
+                    close();
+                    return false;
+                }
             }
         }
         return true;
     }
 
+public:
     const TensorLoc* find(const std::string& name) const {
         auto it = tensors.find(name);
         return it == tensors.end() ? nullptr : &it->second;
