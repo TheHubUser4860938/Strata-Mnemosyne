@@ -217,6 +217,9 @@ int run_info(const std::string& model_dir) {
 static void report_dispatch(const char* phase, const NcStats& st) {
     const char* profile = std::getenv("STRATA_NC_PROFILE");
     if (!profile || std::strcmp(profile, "1") != 0) return;
+    if (st.k23_tiles)
+        std::fprintf(stderr, "[nc] k23 phase=%s tiles=%llu rows=%llu\n", phase,
+                     (unsigned long long)st.k23_tiles, (unsigned long long)st.k23_rows);
     std::fprintf(stderr, "[nc] dispatch phase=%s mapped_packets=%llu cold_first=%llu cpu_waits=%llu mapped_adds=%llu\n",
                  phase, (unsigned long long)st.mapped_packets, (unsigned long long)st.cold_first_batches,
                  (unsigned long long)st.cpu_stream_waits, (unsigned long long)st.mapped_adds);
@@ -313,6 +316,11 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
         bool captured = false;
         if (pos > 0 && pos >= opts.conv_cache_min_tokens) {
             captured = eng.capture_ram(outgoing, conv_budget, why);
+#ifdef NC_ADA
+            const char* profile = std::getenv("STRATA_NC_PROFILE");
+            if (captured && profile && std::strcmp(profile, "1") == 0)
+                std::fprintf(stderr, "[nc] ram capture tokens=%d shared_checkpoints=%zu\n", pos, outgoing.ref_count());
+#endif
             if (!captured) std::fprintf(stderr, "strata serve: conversation cache: skip parking (%s)\n", why.c_str());
         }
         const size_t hit = ram.restore(ids, [&](const ram_cache::Snapshot& s) {

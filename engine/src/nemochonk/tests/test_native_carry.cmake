@@ -24,8 +24,43 @@ foreach(feature EDIT_PP8 RAM_CACHE SM89_DENSE_Q8 SM89_DENSE_Q8_HEAD SM89_GDP_Q8 
   expect(0 env STRATA_NC_${feature})
 endforeach()
 
+# The experiment must not overwrite the frozen carry profile.
+set(carry "${manifest}")
+execute_process(COMMAND "${CMAKE_COMMAND}" -DENGINE=fixture -DTRIO=ON -P "${script}"
+                WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${work}/native-trio.json" manifest)
+file(READ "${work}/native-carry.json" unchanged)
+if(NOT unchanged STREQUAL carry)
+  message(FATAL_ERROR "trio overwrote carry")
+endif()
+foreach(feature EDIT_PP8 RAM_CACHE K23)
+  expect(1 env STRATA_NC_${feature})
+endforeach()
+string(JSON expected SET "${carry}" env STRATA_NC_K23 "\"1\"")
+foreach(feature EDIT_PP8 RAM_CACHE)
+  string(JSON expected SET "${expected}" env STRATA_NC_${feature} "\"1\"")
+endforeach()
+string(JSON length LENGTH "${carry}" argv_template)
+math(EXPR last "${length} - 2")
+foreach(i RANGE ${last})
+  string(JSON arg GET "${carry}" argv_template ${i})
+  if(arg STREQUAL "--conversation-cache-mib")
+    math(EXPR index "${i} + 1")
+    string(JSON expected SET "${expected}" argv_template ${index} "\"512\"")
+  endif()
+endforeach()
+string(JSON same EQUAL "${manifest}" "${expected}")
+if(NOT same OR NOT DEFINED index)
+  message(FATAL_ERROR "trio differs from expected carry + PP8, K23 and G14")
+endif()
+
 # A failed rebuild must not leave a usable manifest for a different seed.
 set(ENV{NC_PROFILE_SEED_SHA256} "invalid")
+execute_process(COMMAND "${CMAKE_COMMAND}" -DENGINE=fixture -DTRIO=ON -P "${script}"
+                WORKING_DIRECTORY "${work}" ERROR_QUIET RESULT_VARIABLE rc)
+if(rc EQUAL 0 OR EXISTS "${work}/native-trio.json")
+  message(FATAL_ERROR "invalid seed accepted or stale trio retained")
+endif()
 execute_process(COMMAND "${CMAKE_COMMAND}" -DENGINE=fixture -P "${script}"
                 WORKING_DIRECTORY "${work}" ERROR_QUIET RESULT_VARIABLE rc)
 if(rc EQUAL 0 OR EXISTS "${work}/native-carry.json")

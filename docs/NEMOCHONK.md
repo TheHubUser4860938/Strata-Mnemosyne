@@ -206,6 +206,25 @@ The combined settings remain unqualified. This target does not replace
 the fixed comparison tiers. Omit the target and start without the
 profile to return to the ordinary branch configuration.
 
+### Optional three-feature diagnostic (native Nano, Ada only)
+
+With the same verified seed, build `nc_native_trio` instead to write
+`native-trio.json`. This separate profile enables PP8, a 512 MiB
+two-slot RAM cache with shared checkpoints (G14), and
+`STRATA_NC_K23=1`. K23 splits index selection across GPU blocks only
+on eligible fast prefill tiles ending beyond 524,288 tokens and at or
+below 1,048,576. It uses the existing attention scratch on one GPU.
+Short tiles, insufficient space, graph capture, MTP and other
+unsupported configurations keep the original selector. Unset the
+variable or set it to `0` and restart to disable K23.
+
+With `STRATA_NC_PROFILE=1`, check `edit_pp8` swaps, `k23` prefill
+tiles and rows, and nonzero `shared_checkpoints` followed by an
+actual cache restore. A short fresh request cannot exercise all three.
+PP8 and K23 missed prior numerical checks. Those checks do not score
+answers. This profile is for comparisons only, not a qualified default.
+It does not change `native-carry.json` or enable disk spill.
+
 ## Architecture Coverage
 
 | Component | Nano-95B | Flash-422B | Native Strata Implementation |

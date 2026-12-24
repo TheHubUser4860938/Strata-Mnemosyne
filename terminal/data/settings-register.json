@@ -56959,6 +56959,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_NC_K23",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 2876,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/NEMOCHONK.md:214"
+   ],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "nemochonk",
+   "note": "Experimental, off by default. Only 1 enables split selection on eligible single-GPU Ada native Nano fast prefill tiles ending beyond 524288 tokens. Prior numerical checks failed. Unset and restart to restore the original selector.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_NC_KV_STAGE",
    "backends": [
     "cuda"

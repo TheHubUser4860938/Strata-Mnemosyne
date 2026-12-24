@@ -124,6 +124,7 @@ if(NEMOCHONK_ADA)
   endif()
   # The core, its executables and ncx must agree on the shared kernel ABI.
   target_compile_definitions(nemochonk_core PUBLIC NC_ADA=1)
+  target_sources(nemochonk_core PRIVATE nc_k23.cu)
 endif()
 target_include_directories(nemochonk_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
@@ -230,6 +231,12 @@ if(_nc_standalone AND NEMOCHONK_ADA AND CMAKE_BUILD_TYPE STREQUAL "Release" AND 
     DEPENDS strata-nemochonk
     BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/native-carry.json"
     VERBATIM)
+  add_custom_target(nc_native_trio
+    COMMAND "${CMAKE_COMMAND}" "-DENGINE=$<TARGET_FILE:strata-nemochonk>" -DTRIO=ON
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/profiles/native-carry.cmake"
+    DEPENDS strata-nemochonk
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/native-trio.json"
+    VERBATIM)
 endif()
 
 add_executable(nc_unit_test nc_unit_test.cpp)
@@ -257,6 +264,8 @@ if(_nc_standalone OR STRATA_BUILD_TESTS)
   add_executable(nc_ram_cache_test tests/test_ram_cache.cpp)
   add_test(NAME nc_ram_cache COMMAND nc_ram_cache_test)
   if(NEMOCHONK_ADA)
+    add_executable(nc_k23_test tests/test_k23.cpp)
+    add_test(NAME nc_k23 COMMAND nc_k23_test)
     add_executable(nc_sm89_toggles_test tests/test_sm89_toggles.cpp)
     foreach(_case defaults limits fast0 fast_false fast_prefix vram_empty vram_garbage
         vram_partial vram_valid vram_zero fp8gemm_1 fp8gemm_2 fp8gemm_3

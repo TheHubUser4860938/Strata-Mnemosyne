@@ -3,6 +3,7 @@
 // MXFP4 + Strata S4_K/S3_K/S2_K routed experts, GDP, DSA MQA, Wide Residual, MTP).
 #include "nc_engine.hpp"
 #ifdef NC_ADA
+#include "nc_k23.hpp"
 #include "nc_edit_pp8.hpp"
 #include "nc_ram_cache.hpp"
 #include "nc_toggles.cuh" // Phase 8: frozen toggle table
@@ -567,6 +568,7 @@ struct GpuCtx {
     float*         d_idx_scores = nullptr;
 #ifdef NC_ADA
     size_t         d_idx_scores_elems = 0;   // float elements (fast-indexer tile fit)
+    size_t         d_attn_split_o_elems = 0; // same-stream staging space before attention
     NcKvStage      kv_stage_scratch;         // empty template; aliases routed MoE scratch
     bool           kv_stage_reported = false;
 #endif  // NC_ADA
@@ -2787,7 +2789,8 @@ struct NcEngine::Impl {
 #ifdef NC_ADA
     void run_dsa_mixer(GpuCtx& g, const DsaWeights& d, DsaCache& c, const NcConfig& cfg,
                        const __nv_bfloat16* x_in, __nv_bfloat16* x_out, int pos_start, int T,
-                       const uint8_t* x_q8_pre = nullptr, NcKvStage* stage = nullptr) {
+                       const uint8_t* x_q8_pre = nullptr, NcKvStage* stage = nullptr,
+                       NcStats* dispatch = nullptr) {
 #else
     cudaError_t run_dsa_mixer(GpuCtx& g, const DsaWeights& d, DsaCache& c, const NcConfig& cfg,
                        const __nv_bfloat16* x_in, __nv_bfloat16* x_out, int pos_start, int T,
@@ -2870,6 +2873,11 @@ struct NcEngine::Impl {
             // the library indexer (internal selection). STRATA_NC_IDX_FAST=0 disables the fast path.
             static const bool idx_fast = []() { const char* e = std::getenv("STRATA_NC_IDX_FAST"); return !e || std::atoi(e) != 0; }();
             const int max_kv_all = pos_start + T;
+            static const bool split = k23::enabled(std::getenv("STRATA_NC_K23"));
+            const bool try_split = split && dispatch && !is_gguf && !mtp.loaded &&
+                gpus.size() == 1 && !peer.active() && !capturing && g.sm_version == 89 &&
+                cfg.num_experts == 512 && cfg.num_experts_per_tok == 10 &&
+                cfg.num_moe_layers == 28 && cfg.expert_latent_dim == 768;
             int dyn_tile = 64;
             if (idx_fast && g.d_idx_scores_elems > 0 && max_kv_all > 0) {
                 const size_t fit = g.d_idx_scores_elems / (size_t)max_kv_all;
@@ -2884,8 +2892,18 @@ struct NcEngine::Impl {
                                                c.idx_k_cache, g.d_idx_scores,
                                                pos_start + t0, tc, cfg.dsa_n_heads, cfg.dsa_head_dim, g.sm_version, g.stream);
                 if (did_fast) {
-                    nc_topk_det_fast(g.d_idx_scores, pos_start + t0 + tc,
-                                     g.d_idx_topk + (size_t)t0 * cfg.dsa_topk, pos_start + t0, tc, cfg.dsa_topk, g.stream);
+                    const int pos = pos_start + t0, end = pos + tc;
+                    auto* out = g.d_idx_topk + (size_t)t0 * cfg.dsa_topk;
+                    // Attention writes this buffer later on the same stream. No alias
+                    // with scores, output indices or the KV staging scratch.
+                    if (try_split && k23::fits(end, tc, cfg.dsa_topk, g.d_idx_scores_elems, g.d_attn_split_o_elems) &&
+                        nc_topk_split(g.d_idx_scores, end, out, pos, tc, cfg.dsa_topk,
+                                      reinterpret_cast<uint32_t*>(g.d_attn_split_o), g.d_attn_split_o_elems, g.stream)) {
+                        ++dispatch->k23_tiles;
+                        dispatch->k23_rows += tc;
+                    } else {
+                        nc_topk_det_fast(g.d_idx_scores, end, out, pos, tc, cfg.dsa_topk, g.stream);
+                    }
                 } else {
                     nc_dsa_indexer_topk(g.d_idx_q + (size_t)t0 * idx_q_stride,
                                         p_iw + (size_t)t0 * idx_w_dim,
@@ -5376,7 +5394,8 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!(g.d_idx_topk_scratch = g.dev_alloc<uint32_t>((size_t)2052 + 4096 + (size_t)opts.max_ctx, err))) return false;
         if (!(g.d_idx_topk         = g.dev_alloc<int32_t>((size_t)Tsub * cfg_.dsa_topk, err))) return false;
         const size_t max_split_slots = std::max<size_t>((size_t)Tsub, 256u); // Phase 4: headroom for retuned split counts
-        if (!(g.d_attn_split_o  = g.dev_alloc<float>(max_split_slots * cfg_.n_heads * cfg_.head_dim, err))) return false;
+        g.d_attn_split_o_elems = max_split_slots * cfg_.n_heads * cfg_.head_dim;
+        if (!(g.d_attn_split_o  = g.dev_alloc<float>(g.d_attn_split_o_elems, err))) return false;
         if (!(g.d_attn_split_ml = g.dev_alloc<float>(max_split_slots * cfg_.n_heads * 2, err))) return false;
 
         if (!(g.d_dense_inter   = g.dev_alloc<__nv_bfloat16>((size_t)Tsub * cfg_.hidden_dim, err))) return false;
@@ -7529,7 +7548,7 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
                                              cfg_, g.d_normed, g.d_mixer_out, tn, attn_q8);
                     } else {
                         impl_->run_dsa_mixer(g, bw.dsa, impl_->dsa_caches[(size_t)spec.dsa_idx],
-                                             cfg_, g.d_normed, g.d_mixer_out, cur_pos_ + s0, tn, attn_q8, &kv_stage);
+                                             cfg_, g.d_normed, g.d_mixer_out, cur_pos_ + s0, tn, attn_q8, &kv_stage, &stats_);
                     }
                     impl_->prof_mark(g, spec.mixer == MixerKind::GDP ? Impl::PROF_GDP : Impl::PROF_DSA, false, g.stream);
 

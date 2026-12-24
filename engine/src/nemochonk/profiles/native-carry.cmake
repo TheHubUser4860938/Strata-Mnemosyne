@@ -2,7 +2,17 @@ cmake_minimum_required(VERSION 3.24)
 
 # Do not read or package the user's expert history. Bind a pre-verified
 # digest to this particular executable; a launch needs a disposable copy.
-set(output "${CMAKE_CURRENT_BINARY_DIR}/native-carry.json")
+if(TRIO)
+  set(output "${CMAKE_CURRENT_BINARY_DIR}/native-trio.json")
+  set(experiment 1)
+  set(cache_mib 512)
+  set(selector "    \"STRATA_NC_K23\": \"1\",\n")
+else()
+  set(output "${CMAKE_CURRENT_BINARY_DIR}/native-carry.json")
+  set(experiment 0)
+  set(cache_mib 0)
+  set(selector "")
+endif()
 file(REMOVE "${output}")
 set(seed "$ENV{NC_PROFILE_SEED_SHA256}")
 string(LENGTH "${seed}" length)

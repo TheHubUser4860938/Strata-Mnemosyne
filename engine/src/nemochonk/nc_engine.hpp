@@ -79,6 +79,8 @@ struct NcStats {
     uint64_t cold_first_batches = 0;
     uint64_t cpu_stream_waits = 0;
     uint64_t mapped_adds = 0;
+    uint64_t k23_tiles = 0;
+    uint64_t k23_rows = 0;
     // Part C-measure: cold-expert paths split by destination + dispatch timings.
     uint64_t pcie_expert_lookups = 0;  // tokens routed to PCIe cold staging
     uint64_t pcie_cold_bytes = 0;      // expert weight bytes streamed H2D (cold staging)
@@ -110,6 +112,7 @@ struct NcStats {
         elastic_borrows = elastic_returns = 0;
 #ifdef NC_ADA
         mapped_packets = cold_first_batches = cpu_stream_waits = mapped_adds = 0;
+        k23_tiles = k23_rows = 0;
         pcie_expert_lookups = pcie_cold_bytes = cold_experts = cold_tokens = 0;
         pcie_wall_ms = t_router_wait_ms = t_bucket_ms = t_cold_ms = t_h2d_groups_ms = 0.0;
         t_router_lat_ms = t_cpu_wait_ms = t_pre_dispatch_ms = t_final_sync_ms = 0.0;

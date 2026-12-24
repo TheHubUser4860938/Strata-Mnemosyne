@@ -7,7 +7,7 @@
     "--kv-resident", "32768", "--chunk", "32768", "--mtp", "0",
     "--lookup", "3", "--cpu-threads", "7", "--vram-reserve-gb", "1.9",
     "--expert-profile", "{profile}", "--cuda-graph", "1", "--promote", "6",
-    "--elastic", "0", "--conversation-cache-mib", "0",
+    "--elastic", "0", "--conversation-cache-mib", "@cache_mib@",
     "--conversation-cache-slots", "2", "--conversation-cache-min-tokens", "16",
     "--vram-experts-gb", "8.0621337890625"
   ],
@@ -29,7 +29,7 @@
     "STRATA_NC_SM89_DENSE_Q8_HEAD": "0",
     "STRATA_NC_SM89_GDP_Q8": "0",
     "STRATA_NC_SM89_IDX_FP8": "0",
-    "STRATA_NC_EDIT_PP8": "0",
-    "STRATA_NC_RAM_CACHE": "0"
+@selector@    "STRATA_NC_EDIT_PP8": "@experiment@",
+    "STRATA_NC_RAM_CACHE": "@experiment@"
   }
 }
