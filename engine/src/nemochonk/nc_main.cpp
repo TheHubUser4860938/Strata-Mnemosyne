@@ -11,6 +11,9 @@
 #include "nc_tekken.hpp"
 #include "nc_http_server.hpp"
 #include "nc_sampling.hpp"
+#ifdef NEMOCHONK_FULL
+#include "nc_snapshot_store.hpp"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -151,6 +154,14 @@ void print_usage() {
         "  --mtp-dir PATH         External Safetensors dir or GGUF file supplying MTP head\n"
         "  --mtp-gguf PATH        Alias for --mtp-dir when supplying an MTP GGUF file\n"
         "  --mtp-depth K          MTP draft depth 1..5 (default: 3)\n"
+#ifdef NEMOCHONK_FULL
+        "  --dflash2 DIR|off      Local Nano Code drafter (default: auto, Q4 body; off disables discovery)\n"
+        "  --df-adaptive          Pick DFlash2 depth using measured draft and verify times\n"
+        "  --df-copy-first        Try an unambiguous 8-token prompt match first (depth 5)\n"
+        "  --dmtp5 PACK           Native DMTP-5 .strata drafter; --dmtp5-head DIR for the 32K sidecars\n"
+        "                         Neural proposals are greedy-only. Use --chunk 2048 --mtp-depth 5 --cuda-graph 0.\n"
+        "  --snapshot-dir DIR --snapshot-mib N  Private 0700 directory for --serve SAVE/RESTORE/ERASE slots\n"
+#endif
         "  --mtp-adaptive 0|1     Dynamically adapt MTP depth to acceptance EMA (default: 1)\n"
         "  --cuda-graph 0|1       Decode / verify (T <= 6): replay each GDP block's segment as one CUDA graph instead of\n"
         "                         ~20 kernel launches (default 0, or STRATA_NC_CUDA_GRAPH=1); a segment that cannot be\n"
@@ -220,6 +231,16 @@ int run_info(const std::string& model_dir) {
 }
 
 int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
+#ifdef NEMOCHONK_FULL
+    nc_full::SnapshotStore disk;
+    if (opts.snapshot_budget) {
+        std::string reason;
+        if (!disk.open(opts.snapshot_dir, opts.snapshot_budget, reason)) {
+            std::fprintf(stderr, "ERROR: %s\n", reason.c_str());
+            return 1;
+        }
+    }
+#endif
     const auto& cfg = eng.config();
     const auto& pl  = eng.placement();
     const int total_gpu_experts = pl.total_vram_experts + pl.total_peer_experts;
@@ -452,6 +473,32 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
         if (line.empty()) continue;
         if (line == "QUIT" || line == "EXIT") break;
 
+#ifdef NEMOCHONK_FULL
+        const auto sep = line.find(' ');
+        const std::string action = line.substr(0, sep);
+        if (opts.snapshot_budget && (action == "SAVE" || action == "RESTORE" || action == "ERASE")) {
+            const auto start = std::chrono::steady_clock::now();
+            const auto slot = sep == std::string::npos ? "" : line.substr(sep + 1);
+            std::string reason;
+            std::vector<uint8_t> bytes;
+            bool ok = false;
+            try {
+                if (action == "SAVE") ok = eng.save_session(bytes, reason) && disk.save(slot, bytes, reason);
+                else if (action == "RESTORE") ok = disk.load(slot, bytes, reason) && eng.restore_session(bytes, reason);
+                else ok = disk.erase(slot, reason);
+            } catch (const std::bad_alloc&) {
+                reason = "snapshot allocation failed";
+            }
+            if (!ok) std::printf("SERR storage 0 %s\n", reason.c_str());
+            else {
+                const double ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - start).count();
+                std::printf("%sD %d %zu %.2f\n", action.c_str(), eng.cur_pos(), bytes.size(), ms);
+            }
+            std::fflush(stdout);
+            continue;
+        }
+#endif
         if (line.rfind("SAVE ", 0) == 0 || line.rfind("RESTORE ", 0) == 0) {
             const bool is_save = line.rfind("SAVE ", 0) == 0;
             std::string path = line.substr(is_save ? 5 : 8);
@@ -929,8 +976,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                     finish = "stopped";
                     break;
                 }
-                if ((eng.dmtp5_loaded() && temp <= 0.0f) ||
-                    ((pl.mtp_loaded || opts.lookup_min_match > 0) && (temp <= 0.0f || opts.mtp_sample))) {
+                if ((eng.dmtp5_loaded() && temp <= 0.0f) || opts.draft_enabled(pl.mtp_loaded, temp)) {
                     std::vector<int> step_toks;
                     const bool step_ok = (eng.dmtp5_loaded() && temp <= 0.0f)
                         ? eng.step_dmtp5_greedy(next_id, step_toks, err, consume)
@@ -961,6 +1007,14 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                 eng.save_prefix_checkpoint();
             }
             const auto& st = eng.stats();
+#ifdef NEMOCHONK_FULL
+            if (opts.neural_draft()) {
+                std::fprintf(stderr, "[nc] draft=%s steps=%llu copy_first=%llu accepted=%llu proposed=%llu\n",
+                             temp > 0 ? "target-only" : (!opts.dflash2_dir.empty() ? "dflash2" : "dmtp5"),
+                             (unsigned long long)st.mtp_steps, (unsigned long long)st.copy_first_steps,
+                             (unsigned long long)st.mtp_accepted, (unsigned long long)st.mtp_drafted);
+            }
+#endif
             std::printf("DONE %d %zu %.2f %.2f %s %llu %llu %d %llu %llu\n",
                         gen_cnt, effective_prompt_tokens, pp_ms, tg_ms, finish,
                         (unsigned long long)st.mtp_accepted,
@@ -1070,10 +1124,27 @@ int main(int argc, char** argv) {
         else if (a == "--mtp") opts.load_mtp = (std::atoi(nx().c_str()) != 0);
         else if (a == "--mtp-dir" || a == "--mtp-gguf") { opts.mtp_dir = nx(); opts.load_mtp = true; }
         else if (a == "--dmtp5") opts.dmtp5_path = nx();
-        else if (a == "--dmtp5-head-dir") opts.dmtp5_head_dir = nx();
+        else if (a == "--dmtp5-head" || a == "--dmtp5-head-dir") opts.dmtp5_head_dir = nx();
         else if (a == "--dmtp5-info") dmtp5_info_path = nx();
         else if (a == "--dmtp5-selftest") dmtp5_selftest_path = nx();
         else if (a == "--mtp-depth") opts.mtp_depth = std::atoi(nx().c_str());
+#ifdef NEMOCHONK_FULL
+        else if (a == "--dflash2") opts.dflash2_dir = nx();
+        else if (a == "--df-adaptive") opts.df_adaptive = true;
+        else if (a == "--df-copy-first") opts.df_copy_first = true;
+        else if (a == "--snapshot-dir") opts.snapshot_dir = nx();
+        else if (a == "--snapshot-mib") {
+            const auto text = nx();
+            size_t mib = 0;
+            const auto end = text.data() + text.size();
+            const auto parsed = std::from_chars(text.data(), end, mib);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || !mib || mib > (SIZE_MAX >> 20)) {
+                std::fprintf(stderr, "--snapshot-mib needs a positive integer\n");
+                return 2;
+            }
+            opts.snapshot_budget = mib << 20;
+        }
+#endif
         else if (a == "--mtp-adaptive") opts.mtp_adaptive = (std::atoi(nx().c_str()) != 0);
         else if (a == "--cuda-graph") opts.cuda_graph = (std::atoi(nx().c_str()) != 0) ? 1 : 0;
         else if (a == "--mtp-sample") opts.mtp_sample = (std::atoi(nx().c_str()) != 0);
@@ -1282,6 +1353,13 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (do_info) return run_info(opts.model_dir);
+#ifdef NEMOCHONK_FULL
+    if ((!opts.snapshot_dir.empty() || opts.snapshot_budget) &&
+        (opts.snapshot_dir.empty() || !opts.snapshot_budget || !do_serve || http_port > 0)) {
+        std::fprintf(stderr, "disk snapshots require --serve --snapshot-dir DIR --snapshot-mib N\n");
+        return 2;
+    }
+#endif
 
     if (num_gpus_flag > 0 && !explicit_gpu_ids) {
         opts.gpu_ids.clear();
@@ -1344,7 +1422,8 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (do_serve) return run_serve(eng, eng.options());
+    opts = eng.options(); // Use the resolved drafter and cache on every front end.
+    if (do_serve) return run_serve(eng, opts);
     if (http_port > 0) {
         http_cfg.port = http_port;
         http_cfg.default_reasoning_effort = reasoning_effort;
@@ -1443,7 +1522,7 @@ int main(int argc, char** argv) {
                         }
                         generated += (int)step_toks.size();
                         next_id = step_toks.back();
-                    } else if (opts.load_mtp || opts.lookup_min_match > 0) {
+                    } else if (opts.draft_enabled(opts.load_mtp, 0)) {
                         std::vector<int> step_toks;
                         if (!eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)) {
                             std::fprintf(stderr, "BENCH ERROR (mtp): %s\n", err.c_str());
@@ -1466,8 +1545,12 @@ int main(int argc, char** argv) {
                 const auto& st = eng.stats();
                 double hit_pct = st.total_expert_lookups > 0
                     ? (100.0 * (double)(st.vram_expert_hits + st.peer_expert_hits) / (double)st.total_expert_lookups) : 0.0;
-                const char* mode_lbl = eng.dmtp5_loaded() ? "DMTP5"
-                                     : (opts.load_mtp && opts.lookup_min_match > 0) ? "MTP+Lookup"
+                const char* mode_lbl =
+#ifdef NEMOCHONK_FULL
+                                     !opts.dflash2_dir.empty() ? "DFlash2" :
+#endif
+                                     eng.dmtp5_loaded() ? "DMTP5" :
+                                     (opts.load_mtp && opts.lookup_min_match > 0) ? "MTP+Lookup"
                                      : (opts.load_mtp ? "MTP" : (opts.lookup_min_match > 0 ? "Lookup" : "Base"));
                 std::printf("| %s | %d | %d | %d | %.2f | %.2f | %.1f%% | %llu |\n",
                             mode_lbl,
@@ -1626,8 +1709,7 @@ int main(int argc, char** argv) {
         if (next_id == TekkenTokenizer::ID_EOS) break;
         if (gen_cnt >= gen_n) break;
 
-        if ((eng.dmtp5_loaded() && temp <= 0.0f) ||
-            ((opts.load_mtp || opts.lookup_min_match > 0) && (temp <= 0.0f || opts.mtp_sample))) {
+        if ((eng.dmtp5_loaded() && temp <= 0.0f) || opts.draft_enabled(opts.load_mtp, temp)) {
             std::vector<int> step_toks;
             const bool step_ok = (eng.dmtp5_loaded() && temp <= 0.0f)
                 ? eng.step_dmtp5_greedy(next_id, step_toks, err)

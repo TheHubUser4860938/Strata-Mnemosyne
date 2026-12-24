@@ -128,6 +128,20 @@ if(NOT NEMOCHONK_HIP AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _nc_is_x86
   target_sources(nemochonk_core PRIVATE nc_k23.cu)
   target_compile_definitions(nemochonk_core PRIVATE NC_K23=1)
 endif()
+set(_nc_full_default OFF)
+if(NOT NEMOCHONK_HIP AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND _nc_is_x86 AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.6
+   AND CMAKE_CUDA_ARCHITECTURES MATCHES "^89(-real)?$")
+  set(_nc_full_default ON)
+endif()
+option(NEMOCHONK_FULL "Native Ada Nano drafting and explicit snapshot slots" ${_nc_full_default})
+if(NEMOCHONK_FULL)
+  if(NOT _nc_full_default)
+    message(FATAL_ERROR "NEMOCHONK_FULL requires Linux x86-64, CUDA 12.6+ and -DCMAKE_CUDA_ARCHITECTURES=89")
+  endif()
+  target_compile_definitions(nemochonk_core PUBLIC NEMOCHONK_FULL=1)
+  target_link_libraries(nemochonk_core PRIVATE ncx_zstd)
+endif()
 target_include_directories(nemochonk_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${_engine_root}/include
@@ -232,6 +246,15 @@ if(_nc_standalone)
   enable_testing()
 endif()
 if(_nc_standalone OR STRATA_BUILD_TESTS)
+  if(NEMOCHONK_FULL)
+    foreach(_test draft store http_keepalive)
+      add_executable(nc_full_${_test}_test tests/test_full_${_test}.cpp)
+      add_test(NAME nc_full_${_test} COMMAND nc_full_${_test}_test)
+    endforeach()
+    target_link_libraries(nc_full_draft_test PRIVATE nemochonk_core)
+    target_link_libraries(nc_full_http_keepalive_test PRIVATE nemochonk_core)
+  endif()
+
   add_test(NAME nc_unit_test COMMAND nc_unit_test)
   add_executable(test_edit_pp8 tests/test_edit_pp8.cpp)
   add_test(NAME test_edit_pp8 COMMAND test_edit_pp8)

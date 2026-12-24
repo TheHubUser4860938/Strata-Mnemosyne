@@ -446,6 +446,38 @@ static inline bool sock_peer_closed(nc_sock_t fd) {
 #endif
 }
 
+// SSE keepalive comment line: sent immediately after the early SSE headers and
+// then every 5s during a long prefill (see prefill_keepalive_tick).
+static inline bool send_sse_keepalive(nc_sock_t fd) {
+    return send_str(fd, ": keepalive\n\n");
+}
+
+// True once 5s have passed since the previous keepalive (or the early headers).
+inline bool nc_http_keepalive_due(std::chrono::steady_clock::time_point last_keepalive,
+                                  std::chrono::steady_clock::time_point now) {
+    return now - last_keepalive >= std::chrono::seconds(5);
+}
+
+// One prefill-progress beat: abort (return false, client_alive=false) if the
+// peer has gone; for streams, emit a keepalive when one is due. `now` is taken
+// as a parameter so the cadence/disconnect logic is testable without a clock.
+static inline bool prefill_keepalive_tick(nc_sock_t fd, bool stream, bool& client_alive,
+                                          std::chrono::steady_clock::time_point& last_keepalive,
+                                          std::chrono::steady_clock::time_point now) {
+    if (sock_peer_closed(fd)) {
+        client_alive = false;
+        return false;
+    }
+    if (!stream) return true;
+    if (!nc_http_keepalive_due(last_keepalive, now)) return true;
+    last_keepalive = now;
+    if (!send_sse_keepalive(fd)) {
+        client_alive = false;
+        return false;
+    }
+    return true;
+}
+
 static inline bool is_loopback_host(const std::string& host) {
     if (host == "localhost" || host == "::1") return true;
     if (host.empty() || host == "0.0.0.0") return false;
@@ -973,9 +1005,8 @@ inline int run_openai_http_server(NcEngine& eng,
                 "Cache-Control: no-cache\r\n"
                 "X-Accel-Buffering: no\r\n" +
                 cors_hdrs +
-                "Connection: close\r\n\r\n"
-                ": keepalive\n\n";
-            client_alive = send_str(cli, sse_hdr);
+                "Connection: close\r\n\r\n";
+            client_alive = send_str(cli, sse_hdr) && send_sse_keepalive(cli);
             if (!client_alive) {
                 nc_close_sock(cli);
                 continue;
@@ -983,20 +1014,7 @@ inline int run_openai_http_server(NcEngine& eng,
         }
 
         auto prefill_progress = [&](int /*done*/, int /*tot*/) -> bool {
-            if (sock_peer_closed(cli)) {
-                client_alive = false;
-                return false;
-            }
-            if (!stream) return true;
-            auto now = std::chrono::steady_clock::now();
-            if (now - last_keepalive >= std::chrono::seconds(5)) {
-                last_keepalive = now;
-                if (!send_str(cli, ": keepalive\n\n")) {
-                    client_alive = false;
-                    return false;
-                }
-            }
-            return true;
+            return prefill_keepalive_tick(cli, stream, client_alive, last_keepalive, std::chrono::steady_clock::now());
         };
 
         // Save a prefix checkpoint at the deepest turn boundary ([/INST] or EOS) before the tail so
@@ -1274,7 +1292,7 @@ inline int run_openai_http_server(NcEngine& eng,
         };
         while (client_alive && gen_cnt < max_tokens) {
             if (!consume_token(next_id)) break;
-            if ((pl.mtp_loaded || opts.lookup_min_match > 0) && (temp <= 0.0f || opts.mtp_sample)) {
+            if (opts.draft_enabled(pl.mtp_loaded, temp)) {
                 std::vector<int> step_toks;
                 const bool step_ok = temp <= 0.0f
                     ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err, consume_draft)

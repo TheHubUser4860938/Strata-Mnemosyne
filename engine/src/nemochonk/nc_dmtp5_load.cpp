@@ -36,8 +36,18 @@ bool tensor_f32(const ncx::Pack& pk, const char* name, const uint8_t tab[256][8]
     if (!t) { err = std::string("missing tensor ") + name; return false; }
     // Total numel: rank-3 adapter tensors ([4,64,6144] etc.) must not truncate to shape[0]*shape.back().
     size_t numel = 1;
-    for (int d : t->shape) numel *= (size_t)std::max(d, 0);
-    if (t->shape.empty()) numel = 1;
+    for (int64_t d : t->shape) {
+        if (d <= 0 || size_t(d) > (size_t(3072) * 6144) / numel) {
+            err = std::string("invalid DMTP-5 extent: ") + name; return false;
+        }
+        numel *= size_t(d);
+    }
+    if ((t->code != ncx::C_BF16 && t->code != ncx::C_F32 && t->code != ncx::C_S8_K) ||
+        (t->code == ncx::C_S8_K && numel % 256) || (t->fwht && numel % 128) ||
+        dmtp5::encoded_matrix_bytes(1, numel, t->code) != t->bytes ||
+        t->off > pk.size || t->bytes > pk.size - t->off) {
+        err = std::string("invalid DMTP-5 payload: ") + name; return false;
+    }
     out.assign(numel, 0.0f);
     if (!dmtp5::dequant_matrix(pk.ptr(*t), 1, numel, (uint8_t)t->code, out.data(), tab)) {
         err = std::string("dequant failed for ") + name;
@@ -68,8 +78,9 @@ bool get_lin(const ncx::Pack& pk, const char* name, const uint8_t tab[256][8],
              Dmtp5HostWeights::Lin& out, std::string& err) {
     const ncx::Tensor* t = pk.find(name);
     if (!t) { err = std::string("missing tensor ") + name; return false; }
-    out.rows = t->shape.size() >= 2 ? (int)t->shape[0] : 1;
-    out.cols = t->shape.empty() ? 1 : (int)t->shape.back();
+    if (t->shape.size() != 2) { err = std::string("not a matrix: ") + name; return false; }
+    out.rows = (int)t->shape[0];
+    out.cols = (int)t->shape[1];
     return get_bf16(pk, name, tab, out.w, err);
 }
 
@@ -137,9 +148,33 @@ bool load_dmtp5_host(const std::string& shard_path, const std::string& head_dir,
         out.conf_w = std::move(cw);
         std::vector<float> cb;
         if (!tensor_f32(pk, "dmtp5.conf_head.bias", tab, cb, err)) return false;
-        out.conf_b = cb.empty() ? 0.0f : cb[0];
+        if (cb.size() != 1) { err = "DMTP-5: invalid confidence bias"; return false; }
+        out.conf_b = cb[0];
+    }
+    auto matrix = [](const Dmtp5HostWeights::Lin& m, int rows, int cols) {
+        return m.rows == rows && m.cols == cols;
+    };
+    if (out.norm_e.size() != 3072 || out.norm_h.size() != 3072 || out.norm_out.size() != 3072 ||
+        out.attn_norm.size() != 3072 || out.ffn_norm.size() != 3072 || out.sc_norm.size() != 3072 ||
+        out.qn_w.size() != 3072 || out.qn_b.size() != 3072 || out.kn_w.size() != 128 || out.kn_b.size() != 128 ||
+        out.router_bias.size() != 512 || out.slot_pos.size() != 4*3072 || out.lora_A.size() != 256*6144 ||
+        out.lora_B.size() != 256*3072 || out.w_tree.size() != 256*3072 || out.conf_w.size() != 3072 ||
+        !matrix(out.linear,3072,6144) || !matrix(out.wq,4096,3072) || !matrix(out.wo,3072,4096) ||
+        !matrix(out.wk,256,3072) || !matrix(out.wv,256,3072) || !matrix(out.down,768,3072) ||
+        !matrix(out.up,3072,768) || !matrix(out.sh_w1,4096,3072) || !matrix(out.sh_w2,3072,4096) ||
+        !matrix(out.gate,512,3072) || !matrix(out.idx_wq_b,512,3072) || !matrix(out.idx_wk,128,3072) ||
+        !matrix(out.idx_wp,4,3072)) {
+        err = "DMTP-5: incompatible Nano layout"; return false;
     }
     if (pk.experts.size() != 512) { err = "dmtp5: expected 512 experts"; return false; }
+    for (const auto& x : pk.experts) {
+        auto supported = [](unsigned c) { return c == ncx::C_MXFP4 || c == ncx::C_S2_E8P; };
+        if (!supported(x.c1) || !supported(x.c2) || x.off > pk.size || x.bytes > pk.size - x.off ||
+            x.w2off > x.bytes || x.w2off != dmtp5::encoded_matrix_bytes(kExpW1R,kExpW1C,x.c1) ||
+            x.bytes - x.w2off != dmtp5::encoded_matrix_bytes(kExpW2R,kExpW2C,x.c2)) {
+            err = "DMTP-5: unsupported expert payload"; return false;
+        }
+    }
 
     // --- Sec4 experts: dequant (S2_E8P/MXFP4, FWHT-inverse where flagged) -> MXFP4 slab.
     out.slab.assign(pk.experts.size() * kExpSlabBytes, 0);
@@ -191,6 +226,10 @@ bool load_dmtp5_host(const std::string& shard_path, const std::string& head_dir,
         if (idf.size() != 32768 * 4) { err = "draft32k_ids size mismatch"; return false; }
         out.ids32k.assign(32768, 0);
         std::memcpy(out.ids32k.data(), idf.data(), idf.size());
+        if (slabf.size() != dmtp5::encoded_matrix_bytes(32768, 3072, ncx::C_MXFP4) ||
+            std::any_of(out.ids32k.begin(), out.ids32k.end(), [](int id) { return id < 0 || id >= 262144; })) {
+            err = "invalid draft head size or token index"; return false;
+        }
         std::vector<float> hf((size_t)32768 * 3072);
         if (!dmtp5::dequant_matrix(slabf.data(), 32768, 3072, ncx::C_MXFP4, hf.data(), tab)) {
             err = "draft head dequant failed";
