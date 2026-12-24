@@ -55,6 +55,15 @@ SAMPLES = ["hello world", " the world in the world", "hell", "hello hello hello"
 
 
 class SyntheticTekken(unittest.TestCase):
+    def test_tiktoken_does_not_guess_ranks_for_other_tables(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = NT.convert_tekken(synthetic_tekken(), td)
+            self.assertIs(type(NT.load_dir(td)), ST.Tokenizer)
+            cfg["nemochonk_tiktoken"] = True
+            (Path(td) / "tokenizer.json").write_text(json.dumps(cfg), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "native.*Tekken"):
+                NT.load_dir(td)
+
     def test_tables_ids_names_types_and_merges(self):
         d = synthetic_tekken()
         tokens, merges, types = NT.tekken_tables(d)
@@ -207,6 +216,42 @@ class RealTekken(unittest.TestCase):
 
     def test_the_sizes(self):
         self.assertEqual((len(self.tokens), len(self.merges)), (262144, 260888))
+
+    def test_tiktoken_keeps_control_spans_marks_and_continuity(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = NT._write_dir(Path(td), self.tokens, self.merges, self.types, "", "test", 1, 2, 11)
+            ref = NT.load_dir(td)
+            cfg["nemochonk_tiktoken"] = True
+            (Path(td) / "tokenizer.json").write_text(json.dumps(cfg), encoding="utf-8")
+            tok = NT.load_dir(td)
+            self.assertEqual(type(tok).__name__, "NemoChonkTiktoken")
+            for text in TT.CORPUS + TT._more_texts() + ["111", '    "', "<SPECIAL_20>"]:
+                self.assertEqual(tok.encode_marked(text, True), ref.encode_marked(text, True))
+            text = "<s>[INST]hello [INST] 1234567[/INST]"
+            plain = [(text.index("[INST]", 5), text.index(" 123"))]
+            ids, marks = tok.encode_marked(text, True, plain)
+            self.assertEqual((ids, marks), ref.encode_marked(text, True, plain))
+            self.assertEqual(ids.count(3), 1)
+            self.assertEqual(tok.decode(ids), text)
+            prompts = ST.PromptEncoder(tok)
+            self.assertEqual(prompts.encode(text, plain), ids)
+            suffix = "[INST]next[/INST]"
+            self.assertEqual(prompts.encode(text + suffix, plain), ref.encode(text + suffix, True, plain))
+            self.assertGreater(prompts.last_reused, 0)
+            if hasattr(ST, "ContinuityCache"):   # memory-core fork only: this base has PromptEncoder but no ContinuityCache
+                cache = ST.ContinuityCache(tok)
+                cache.register(text, ids)
+                generated = tok.encode("1") * 3 + [2]
+                cache.record_generated(cache.entry_for(ids), generated, base_ids=ids)
+                self.assertEqual(cache.encode(text + "111</s>" + suffix), ids + generated + ref.encode(suffix, True))
+            self.assertFalse(tok._piece_ids)  # the Python ordinary-piece path never ran
+
+            # Old caches can have exactly the right vocab and the wrong pairs.
+            changed = self.merges.copy()
+            changed[:2] = reversed(changed[:2])
+            (Path(td) / "merges.txt").write_text("\n".join(changed), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "native.*Tekken"):
+                NT.load_dir(td)
 
     @unittest.skipUnless(REAL_HF, "the pack's tokenizer.json is not here")
     def test_the_packs_own_tokenizer_json_merge_for_merge(self):

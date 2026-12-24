@@ -783,6 +783,8 @@ class ConvCacheLog:
     SKIP = re.compile(r"conversation cache: (?:skip parking \((.*)\)|allocation failed; skip parking)")
     REASONS = (("gave no memory back", "ram_no_progress"), ("physical RAM admission", "ram_floor"),
                ("RAM floor after capture", "ram_after_capture"), ("exceeds available budget", "budget"),
+               ("snapshot larger than cache budget", "budget"), ("snapshot capacity exceeds cache budget", "budget"),
+               ("session snapshot: out of memory", "alloc"), ("snapshot allocation failed", "alloc"),
                ("below the", "short"), ("stage CUDA", "estimate"))
     READ_MAX = 1 << 20                                  # at most the last MiB of new lines per read
     # 0.2.25: strata-inkling's own words (ink_serve.h): a conversation parked in host RAM (--slot-cache-mib) and put back, one dropped when the budget is full, and the disk layer
@@ -12008,9 +12010,11 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         except (OSError, ValueError):
             pass
         try:
-            tok = ST.Tokenizer(tokens, merges, types, tcfg.get("pre") or "qwen35", tcfg.get("special_ids") or None, normalizer=tcfg.get("normalizer"))
-        except ST.UnknownPreTokenizer as e:             # a model with its own splitting rule: stop here, never split with another's
+            tok = ST.from_converted_tables(tokens, merges, types, tcfg)
+        except ValueError as e:                         # never silently substitute another tokenizer
             ap.error(f"the model's tokenizer ({tpath}): {e}")
+        if isinstance(tok, ST.NemoChonkTiktoken):
+            print("[strata] Nano tokenizer: Rust tiktoken (Tekken v15)", flush=True)
     if a.engine == "strata" and not cfg.get("arch") and arch_from_tokenizer(None, tcfg.get("pre")):
         cfg["arch"] = arch_from_tokenizer(None, tcfg.get("pre"))
         print(f"[strata] inferred model family {cfg['arch']} from the tokenizer; "

@@ -544,6 +544,42 @@ class Tokenizer:
         return b"".join(self.token_bytes(i) for i in ids).decode("utf-8", errors=errors)
 
 
+class NemoChonkTiktoken(Tokenizer):
+    """Nano Tekken v15: Rust handles ordinary spans only. Strata still owns controls, marks and decoding."""
+
+    def __init__(self, tokens, merges, types, pre, special_ids, normalizer):
+        import hashlib
+
+        # The older Nano export has the same token strings but different merge pairs.
+        # Pin the parsed native tables, not the directory name or JSON file formatting.
+        tables = json.dumps([tokens, merges, types], ensure_ascii=False, separators=(",", ":"))
+        digest = hashlib.sha256(tables.encode("utf-8")).hexdigest()
+        if pre != "nemochonk" or normalizer or digest != "6c69f3ad7c20084e42158c17e0b97e18428665afc0964ab9255afe4fffdd4eea":
+            raise ValueError("nemochonk_tiktoken requires the native Nano Tekken v15 tables; regenerate with convert_tekken")
+        try:
+            import tiktoken
+        except ImportError as exc:
+            raise ValueError("install tiktoken==0.14.0 in the server environment or disable nemochonk_tiktoken") from exc
+
+        # No Python pair index needed. IDs 0..999 include reserved placeholders,
+        # not just the literals marked CONTROL. Adding 1000 preserves rank order.
+        super().__init__(tokens, [], types, pre, special_ids)
+        ranks = {bytes(UNICODE_TO_BYTE[ch] for ch in tokens[i]): i for i in range(1000, len(tokens))}
+        self._encoding = tiktoken.Encoding("nemochonk-v15", pat_str=NEMOCHONK_PATTERN, mergeable_ranks=ranks, special_tokens={})
+
+    def _encode_plain(self, text: str) -> list[int]:
+        return self._encoding.encode_ordinary(text)
+
+
+def from_converted_tables(tokens, merges, types, cfg, default_pre="qwen35") -> Tokenizer:
+    """Use the same backend for serve and the converted Nano directory reader."""
+    opt_in = cfg.get("nemochonk_tiktoken")
+    if opt_in is not None and opt_in is not True and opt_in is not False:
+        raise ValueError("nemochonk_tiktoken must be true or false")
+    cls = NemoChonkTiktoken if opt_in is True else Tokenizer
+    return cls(tokens, merges, types, cfg.get("pre") or default_pre, cfg.get("special_ids") or None, normalizer=cfg.get("normalizer"))
+
+
 # ------------------------------------------------------------------ incremental prompts (#567)
 def common_prefix_len(a: str, b: str) -> int:
     """Length of the longest common prefix, by slices (C speed) rather than a loop over characters."""

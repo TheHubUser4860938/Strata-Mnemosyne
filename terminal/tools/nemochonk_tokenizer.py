@@ -275,7 +275,7 @@ def load_dir(directory):
     merges = [m for m in (d / "merges.txt").read_text(encoding="utf-8").split("\n") if m]       # (a blank line is no merge)
     types = json.loads((d / "token_type.json").read_text())
     cfg = json.loads((d / "tokenizer.json").read_text(encoding="utf-8"))
-    return ST.Tokenizer(tokens, merges, types, cfg.get("pre") or PRE, cfg.get("special_ids") or None, normalizer=cfg.get("normalizer"))
+    return ST.from_converted_tables(tokens, merges, types, cfg, default_pre=PRE)
 
 
 def main(argv=None) -> int:

@@ -312,6 +312,20 @@ class ConversationCacheCard(unittest.TestCase):
                 f.write(self.SKIPS[1])
             self.assertEqual(c.poll(str(log), start)["refused"], {"budget": 1})   # the engine started again
 
+    def test_nemochonk_snapshot_refusals(self):
+        import tempfile
+        from serve.server import ConvCacheLog
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "strata.log"
+            log.write_text(
+                "[nc-reuse] snapshot pos=4960 bytes=173932500 budget=167772160 action=skip\n"
+                "strata serve: conversation cache: skip parking (snapshot larger than cache budget)\n"
+                "strata serve: conversation cache: skip parking (snapshot capacity exceeds cache budget)\n"
+                "strata serve: conversation cache: skip parking (session snapshot: out of memory)\n"
+                "strata serve: conversation cache: skip parking (snapshot allocation failed)\n",
+                encoding="utf-8")
+            self.assertEqual(ConvCacheLog().poll(str(log), 0)["refused"], {"budget": 2, "alloc": 2})
+
     def test_prometheus_counts_the_cache(self):
         tok = ByteTokenizer()
         engine = MockEngine(tok, "Hello.", max_context=4096)
