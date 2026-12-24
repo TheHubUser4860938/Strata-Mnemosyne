@@ -105,8 +105,10 @@ bool load_dmtp5_host(const std::string& shard_path, const std::string& head_dir,
         std::memcpy(tab, tb.data(), sizeof(tab));
     }
     ncx::Pack pk;
-    if (!pk.open(shard_path, err)) { err = "dmtp5 pack open: " + err; return false; }
-    if (pk.is_gguf) { err = "DMTP-5 needs a .strata shard"; return false; }
+    if (!pk.open_strata(shard_path, err)) {
+        err = pk.is_gguf ? "DMTP-5 needs a .strata shard" : "dmtp5 pack open: " + err;
+        return false;
+    }
     if (!pk.read_sec1(err)) { err = "dmtp5 pack read_sec1: " + err; return false; }
 
     const std::string P = "mtp_layers.0.";

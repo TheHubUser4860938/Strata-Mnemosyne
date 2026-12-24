@@ -127,6 +127,8 @@ struct Pack {
     uint64_t s5_x_off = 0;
 
     bool open(const std::string& p, std::string& err);
+    // Draft shards must not enter the generic GGUF reader.
+    bool open_strata(const std::string& p, std::string& err);
     void close();
     ~Pack() { close(); }
     const Tensor* find(const std::string& name) const {
@@ -150,6 +152,8 @@ struct Pack {
     bool pread_expert(const Expert& x, void* dst) const;
     const Expert& expert(int moe_slot, int e) const { return experts[(size_t)moe_slot * (size_t)n_experts + (size_t)e]; }
     bool open_gguf(std::string& err);
+private:
+    bool open_impl(const std::string& p, std::string& err, bool strata_only);
 };
 
 }  // namespace ncx

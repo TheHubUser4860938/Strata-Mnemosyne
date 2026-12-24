@@ -311,6 +311,14 @@ static bool fits_span(uint64_t off, uint64_t bytes, uint64_t capacity) {
 }
 
 bool Pack::open(const std::string& p, std::string& err) {
+    return open_impl(p, err, false);
+}
+
+bool Pack::open_strata(const std::string& p, std::string& err) {
+    return open_impl(p, err, true);
+}
+
+bool Pack::open_impl(const std::string& p, std::string& err, bool strata_only) {
     close();
     path = p;
 #if defined(_WIN32)
@@ -339,9 +347,17 @@ bool Pack::open(const std::string& p, std::string& err) {
     posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
 #endif
     if (size >= 32 && std::memcmp(map, "GGUF", 4) == 0) {
+        if (strata_only) {
+            is_gguf = true;
+            err = "not a .strata file";
+            return false;
+        }
         return open_gguf(err);
     }
-    if (size < 16384 || std::memcmp(map, "STRATA\0\1", 8) != 0) { err = "not a .strata or .gguf file"; return false; }
+    if (size < 16384 || std::memcmp(map, "STRATA\0\1", 8) != 0) {
+        err = strata_only ? "not a .strata file" : "not a .strata or .gguf file";
+        return false;
+    }
     profile = rd16(map + 12);
     const int nsec = rd16(map + 14);
     if (nsec != 6 || rd64(map + 0x10) >= 4096) { err = "unexpected section table (nsec=" + std::to_string(nsec) + ")"; return false; }
