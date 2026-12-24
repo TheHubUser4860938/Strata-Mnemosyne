@@ -41,7 +41,10 @@ Additional platform and topology compatibility:
 
 The Linux **Ada build** (`NEMOCHONK_ADA=ON`) enables PP8, K23 and
 G14 automatically for Nano safetensors on one sm_89 GPU without a
-peer, elastic experts, MTP or a vision projector. This is a fork
+peer, elastic experts, MTP, a neural drafter, disk slots or a vision
+projector. With local Nano Code weights, compatible runs instead use
+[Q4 drafting](#native-nano-full-local-q4-drafting-and-disk-slots).
+Use `--dflash2 off` to keep the three defaults. This is a fork
 preference, not a release recommendation. The comparison build
 (`OFF`), other models and `ncx` do not inherit these defaults.
 
@@ -235,6 +238,99 @@ identical answers (8/14) with the defaults and with all three switches
 off (RTX 4090, CUDA 13.5 Release, Nano Derisked safetensors, 74 expert
 slots per layer). K23 did not run on these short prompts. This check
 does not establish general equivalence or a speedup.
+
+## Native Nano Full: local Q4 drafting and disk slots
+
+Fresh Linux Ada builds enable `NEMOCHONK_FULL` by default when
+`NEMOCHONK_ADA=ON`. For an existing build cache, enable it explicitly.
+Use a separate build directory. These are fork defaults, not a claim
+of faster inference or general answer parity.
+
+```sh
+cmake -S engine/src/nemochonk -B build/nano-full -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 \
+  -DNEMOCHONK_ADA=ON -DNEMOCHONK_FULL=ON
+cmake --build build/nano-full
+ctest --test-dir build/nano-full --output-on-failure
+```
+
+**Native greedy drafting.** Start with one GPU, Nano 95B-A7B
+safetensors and text. The examples assume a clean environment, a
+matching local drafter and enough VRAM for both models. Adjust the
+expert allowance for your card.
+
+```sh
+build/nano-full/strata-nemochonk --serve \
+  --model "$NANO" --gpus 1 --ctx 32768 --kv q8_0 --chunk 2048 \
+  --vram-experts-gb 6.5 --vram-reserve-gb 1.9 --expert-profile off \
+  --elastic 0 --cuda-graph 0 --lookup 0 --mtp 0 --mtp-depth 5
+```
+
+- The native engine first looks in
+  `${STRATA_DATA_DIR:-$HOME/Strata-data}/dflash2/nano-code-c3c0150-q4`
+  for `model.safetensors`, then in `nano-code-c3c0150` beside it.
+  It loads the packed Q4 body directly or converts the original BF16
+  weights at load time. It does not download anything. Use `--dflash2 DIR`
+  to choose a directory or `--dflash2 off` to disable discovery.
+  Missing auto-discovered weights or incompatible settings leave the
+  normal path in place. A bad file or incompatible explicit request fails.
+- Q4 covers 35 draft matrices. The selector, K/V and input projection
+  stay BF16. The target is unchanged and verifies the proposals. Packed
+  files replace each selected weight with a flat U8 tensor named
+  `<weight>.df15_q4_g64`: all signed nibble pairs (even low), then
+  little-endian FP32 scales, one per 64 weights. For BF16 or Q8 use
+  the original directory with `DF15_Q4=off` or `DF14_Q8=body`, not both.
+- `--df-adaptive` uses draft probabilities and measured draft and
+  verification times to pick zero to five proposals. Omit the flag
+  for fixed depth. `--df-copy-first` requires depth five. It tries to
+  copy five tokens when complete matches of the last eight tokens in
+  the prompt agree. Otherwise it runs DFlash2.
+- For native DMTP-5, remove the DFlash2 flags and its environment
+  settings. Use `--dmtp5 "$DMTP_PACK" --dmtp5-head "$DMTP_HEAD"`
+  instead. The `.strata` block and matching 32K head sidecars are
+  separate from the target. This is not `ncx --spec`.
+- With either drafter, positive temperature uses ordinary target
+  sampling. Check `draft=`, `steps=`, `copy_first=`, `accepted=` and
+  `proposed=` on pipe stderr. No sampled neural speculation is enabled.
+  An exact append can reuse live state; a rewind starts over.
+- Neural drafting requires an automatic chunk or 33–2048, depth 1–5 and a context
+  of at most 1,048,576. It cannot run with peer GPUs, vision, MTP,
+  lookup, RAM parking, disk sessions, target weight/index conversions,
+  PP8, graphs, elastic or host-backed KV. Automatic drafting takes
+  precedence over implicit PP8 and RAM parking, not explicit settings.
+  The 1M host-backed profile keeps its existing path.
+
+**Explicit disk sessions.** Create a dedicated directory with mode
+`0700`. Start the native text pipe with `--serve --snapshot-dir DIR
+--snapshot-mib 1024`. Use one GPU, the same immutable target and
+settings, no drafters, no vision, no RAM parking and no target
+conversions. After a `GEN` completes, send one command per line:
+
+```text
+SAVE branch_a
+RESTORE branch_a
+ERASE branch_a
+```
+
+Wait for `SAVED`, `RESTORED` or `ERASED` before continuing. `SERR`
+indicates failure. A slot is 1–64 ASCII letters, digits, `_` or `-`.
+The quota covers stored `.bin` files. Replacing a slot needs temporary
+space for the new copy. A snapshot records the processed prefix, not
+the pending last output token or a sampler's RNG. Send the full next
+prompt and check `RESUME`. Files contain private, unencrypted state.
+The checksum detects corruption and a changed model path, not modified
+weights at the same path. Never import untrusted files. This is not
+automatic spill from the RAM cache.
+
+**HTTP.** In the full build, streaming completions send SSE headers and
+a `: keepalive` comment before prefill. At prefill chunk boundaries
+the server checks for disconnects and sends another comment if at least
+five seconds have passed. This is not a five-second deadline inside a
+single long chunk. After the headers, a prefill error is an SSE error,
+not a second HTTP status.
+
+For rollback, stop the process and use a separate `NEMOCHONK_FULL=OFF`
+build without the extra flags. These experiments are not release presets.
 
 ## Architecture Coverage
 

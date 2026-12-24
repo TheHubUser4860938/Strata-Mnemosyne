@@ -7777,6 +7777,43 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_DATA_DIR",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_full_draft.hpp",
+     "line": 23,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [
+    {
+     "file": "engine/src/nemochonk/tests/test_full_draft.cpp",
+     "line": 45
+    }
+   ],
+   "engine_defaults": [],
+   "launch_files": [
+    "app/host/server/sandbox-layout.mjs"
+   ],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/NEMOCHONK.md:270"
+   ],
+   "status": "default",
+   "owner": "nemochonk",
+   "note": "Absolute data root for native Nano Code draft discovery. Otherwise use $HOME/Strata-data.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_DBG_CPU_GATE",
    "backends": [
     "cuda-hip"
@@ -56854,6 +56891,124 @@
    "status": "opt-in",
    "owner": "",
    "note": "NemoChonk engine (PR 10138 nc_engine.cu): 1 replays each GDP block in a CUDA graph; off by default; same as --cuda-graph 1.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_DF2_GLOBAL",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_dflash2.cuh",
+     "line": 1283,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "research",
+   "owner": "nemochonk",
+   "note": "Native Nano DFlash2: set 0 to restrict the long attention layer to the shorter window.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_DF2_Q8",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 5048,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/nemochonk/nc_dflash2.cuh",
+     "line": 1261,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "research",
+   "owner": "nemochonk",
+   "note": "Legacy Nano DFlash2 Q8 conversion from original weights. Do not combine with DF14_Q8 or DF15_Q4.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_DF2_SEL",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_dflash2.cuh",
+     "line": 1359,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "research",
+   "owner": "nemochonk",
+   "note": "Nano DFlash2 requires the candidate selector. Setting 0 prevents this chain from loading.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_DTP_DCUT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_dmtp5_block.inc",
+     "line": 78,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "research",
+   "owner": "nemochonk",
+   "note": "Native Nano DMTP-5 confidence cutoff for continuing a draft chain.",
    "retire_after": "",
    "retired_in": ""
   },
