@@ -220,6 +220,12 @@ static void report_dispatch(const char* phase, const NcStats& st) {
     std::fprintf(stderr, "[nc] dispatch phase=%s mapped_packets=%llu cold_first=%llu cpu_waits=%llu mapped_adds=%llu\n",
                  phase, (unsigned long long)st.mapped_packets, (unsigned long long)st.cold_first_batches,
                  (unsigned long long)st.cpu_stream_waits, (unsigned long long)st.mapped_adds);
+    // DONE reports MTP only. Keep lookup diagnostics out of the pipe protocol.
+    if (std::strcmp(phase, "tg") == 0) {
+        std::fprintf(stderr, "[nc] lookup steps=%llu accepted=%llu drafted=%llu promotions=%llu\n",
+                     (unsigned long long)st.lookup_steps, (unsigned long long)st.lookup_accepted,
+                     (unsigned long long)st.lookup_drafted, (unsigned long long)st.lru_promotions);
+    }
 }
 #endif
 

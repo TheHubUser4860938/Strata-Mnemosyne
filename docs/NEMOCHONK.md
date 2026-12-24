@@ -117,8 +117,10 @@ For native safetensors:
 - Set `STRATA_NC_PROFILE=1` for diagnostics only. On the `--serve` text
   pipe, `dispatch phase=pp` and `phase=tg` on stderr count mapped packets,
   first batches consumed from prefetch, stream waits and mapped adds.
-  These are submissions, not token counts. Zero means the path did not
-  run in that phase. Check PP8 and staged K/V separately. PP8 in the Ada
+  These are submissions, not token counts. The separate `lookup` line
+  reports steps, accepted and drafted tokens and LRU promotions during
+  generation. `DONE` still reports only MTP in its draft fields.
+  Check PP8 and staged K/V separately. PP8 in the Ada
   build also requires completed host registration and no spare slots.
   Keep profiling off for timing.
 - The Ada build leaves optional weight conversions off. `--kv q8_0`
@@ -134,6 +136,46 @@ the device and uses pinned host memory beyond it. The index stays on the
 GPU. This requires a longer context, one CUDA GPU, elastic KV, BF16 or
 Q8_0 KV and host VMM support. Unsupported configurations fail at startup.
 Unset it or use `0` to disable it. This does not enable native KV staging.
+
+### Cumulative native integration check (not a release preset)
+
+The standalone Linux sm_89 Release build above with `NEMOCHONK_ADA=ON`
+has a separate target for the 4090 / 9800X3D diagnostic configuration:
+
+```sh
+# First verify the original expert profile against the frozen input manifest.
+NC_PROFILE_SEED_SHA256="$verified_digest" cmake --build build/nano-ON --target nc_native_carry
+```
+
+This builds `strata-nemochonk` and writes `native-carry.json` in the
+build directory. It does not run, install or change defaults. The file
+binds the binary digest and the supplied seed digest, not model weights.
+Rebuild this target after relinking. The harness must verify both files
+and the native Nano safetensors separately, use a fresh writable **copy**
+of the seed for `{profile}`, and substitute `{image}` and `{model}` as
+single arguments. Use the listed environment in a clean process, not
+on top of other experiments. Never substitute `ncx` or a stock binary.
+
+* **Carried for integration:** native CPU AVX-512 and signed W1, PCIe
+  cold prefill, cold-first, small routing packets, CPU signal and mapped
+  results; saved expert placement, lookup 3, promotion threshold 6 and
+  GDP CUDA graphs. Synchronous registration is a setup control. Use
+  1,048,576 capacity, 32,768 initial/resident/chunk and staged Q8_0 KV
+  with the GPU index. This is not a claim that those many tokens fit
+  under a given VRAM cap. Keep the external memory guard.
+* **Available but held out:** PP8; RAM parking with shared checkpoints;
+  `ncx` host-tail KV. The earlier snapshot prefault result used a different
+  writer. Do not combine it with checkpoint sharing. Do not count graph
+  setup or a CPU dispatch label as proof of use. Check actual dispatch,
+  lookup and staging as described above.
+* **Not applied:** dense/head/GDP weight conversion, FP8 index, MTP,
+  alternative drafters, split selectors and sparse KV. Planar layout
+  does not enable conversion. The historical fixed-width Q8 decode
+  specialization is not a native-weight optimization in this profile.
+
+The combined settings remain unqualified. This target does not replace
+the fixed comparison tiers. Omit the target and start without the
+profile to return to the ordinary branch configuration.
 
 ## Architecture Coverage
 

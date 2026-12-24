@@ -221,6 +221,17 @@ if(COMMAND strata_utf8_manifest)
   strata_utf8_manifest(strata-nemochonk)
 endif()
 
+# Explicit diagnostic target only. Never change the executable defaults or
+# generate a stale profile when rebuilding with a different expert seed.
+if(_nc_standalone AND NEMOCHONK_ADA AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT CMAKE_CONFIGURATION_TYPES)
+  add_custom_target(nc_native_carry
+    COMMAND "${CMAKE_COMMAND}" "-DENGINE=$<TARGET_FILE:strata-nemochonk>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/profiles/native-carry.cmake"
+    DEPENDS strata-nemochonk
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/native-carry.json"
+    VERBATIM)
+endif()
+
 add_executable(nc_unit_test nc_unit_test.cpp)
 target_link_libraries(nc_unit_test PRIVATE nemochonk_core)
 if(_nc_target_cuda_archs)
@@ -233,6 +244,10 @@ if(_nc_standalone)
   enable_testing()
 endif()
 if(_nc_standalone OR STRATA_BUILD_TESTS)
+  if(TARGET nc_native_carry)
+    add_test(NAME nc_native_carry_profile COMMAND "${CMAKE_COMMAND}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_carry.cmake")
+  endif()
   add_executable(nc_edit_pp8_test tests/test_edit_pp8.cpp)
   add_test(NAME nc_edit_pp8 COMMAND nc_edit_pp8_test)
   add_executable(nc_spec_commit_test tests/test_spec_commit.cpp)

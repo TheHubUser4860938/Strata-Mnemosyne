@@ -1,0 +1,35 @@
+{
+  "engine_sha256": "@image@",
+  "seed_sha256": "@seed@",
+  "argv_template": [
+    "taskset", "-c", "0-7", "{image}", "--serve", "--model", "{model}",
+    "--ctx", "1048576", "--kv", "q8_0", "--kv-init", "32768",
+    "--kv-resident", "32768", "--chunk", "32768", "--mtp", "0",
+    "--lookup", "3", "--cpu-threads", "7", "--vram-reserve-gb", "1.9",
+    "--expert-profile", "{profile}", "--cuda-graph", "1", "--promote", "6",
+    "--elastic", "0", "--conversation-cache-mib", "0",
+    "--conversation-cache-slots", "2", "--conversation-cache-min-tokens", "16",
+    "--vram-experts-gb", "8.0621337890625"
+  ],
+  "env": {
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "STRATA_PCIE_COLD_PREFILL": "1",
+    "STRATA_NC_CPU_AVX512": "1",
+    "STRATA_NC_SIGNED_W1": "1",
+    "STRATA_NC_SM89_PIN": "sync",
+    "STRATA_NC_SM89_KCOPY": "1",
+    "STRATA_NC_CPU_SIGNAL": "1",
+    "STRATA_NC_CPU_ZEROCOPY": "1",
+    "STRATA_NC_SM89_COLD_FIRST": "1",
+    "STRATA_NC_KV_STAGE": "1",
+    "STRATA_NC_SM89_Q8_PLANAR": "1",
+    "STRATA_NC_SM89_DENSE_Q8": "0",
+    "STRATA_NC_SM89_DENSE_Q8_HEAD": "0",
+    "STRATA_NC_SM89_GDP_Q8": "0",
+    "STRATA_NC_SM89_IDX_FP8": "0",
+    "STRATA_NC_EDIT_PP8": "0",
+    "STRATA_NC_RAM_CACHE": "0"
+  }
+}
