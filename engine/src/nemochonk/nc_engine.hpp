@@ -51,9 +51,10 @@ struct NcEngineOpts {
     int lookup_max_t = 5;               // --lookup-max-t N: max suffix-lookup draft tokens (1..5)
     bool elastic = false;               // --elastic: CUDA VMM dynamic KV <-> experts borrowing
     int kv_init_tokens = 4096;          // --kv-init: initial mapped KV tokens when elastic=true
-    int64_t conv_cache_mib = 0;         // --conversation-cache-mib: RAM budget for parked conversation snapshots (0 = off)
-    int conv_cache_slots = 4;           // --conversation-cache-slots: parked snapshots kept
-    int conv_cache_min_tokens = 1024;   // --conversation-cache-min-tokens: shortest conversation worth parking
+    // -1 means omitted: resolve after the model and devices are known. Zero is explicit.
+    int64_t conv_cache_mib = -1;
+    int conv_cache_slots = -1;
+    int conv_cache_min_tokens = -1;
     int64_t conv_cache_spill_mib = 0;   // --conversation-cache-spill-mib: disk budget for evicted snapshots (0 = none)
     int kv_resident_tokens = 0;         // --kv-resident N (elastic only): K/V tokens [0,N) stay device-backed; beyond N they are host-backed pinned-RAM VMM chunks (streamed over PCIe), so VRAM keeps the experts. 0 = all device-backed. The DSA indexer K cache always stays device-backed.
     NcKvType kv_type = NcKvType::BF16;  // --kv: DSA K/V cache format (bf16 | q8_0 | q4_0)
@@ -76,6 +77,8 @@ struct NcStats {
     uint64_t lookup_steps = 0;
     uint64_t elastic_borrows = 0;
     uint64_t elastic_returns = 0;
+    uint64_t k23_tiles = 0;
+    uint64_t k23_rows = 0;
     // Part C-measure: cold-expert paths split by destination + dispatch timings.
     uint64_t pcie_expert_lookups = 0;  // tokens routed to PCIe cold staging
     uint64_t pcie_cold_bytes = 0;      // expert weight bytes streamed H2D (cold staging)
@@ -104,6 +107,7 @@ struct NcStats {
         mtp_drafted = mtp_accepted = mtp_steps = 0;
         lookup_drafted = lookup_accepted = lookup_steps = 0;
         elastic_borrows = elastic_returns = 0;
+        k23_tiles = k23_rows = 0;
         pcie_expert_lookups = pcie_cold_bytes = cold_experts = cold_tokens = 0;
         pcie_wall_ms = t_router_wait_ms = t_bucket_ms = t_cold_ms = t_h2d_groups_ms = 0.0;
         t_router_lat_ms = t_cpu_wait_ms = t_pre_dispatch_ms = t_final_sync_ms = 0.0;
@@ -132,6 +136,7 @@ struct NcPlacementSummary {
     bool peer_direct_signal = false;
     bool mtp_loaded = false;
     bool eprof_loaded = false;
+    bool ram_cache = false;
 };
 
 
@@ -392,10 +397,11 @@ public:
     bool dmtp5_loaded() const;
 
     const NcConfig& config() const { return cfg_; }
+    const NcEngineOpts& options() const { return opts_; }
     const NcPlacementSummary& placement() const { return placement_; }
     const NcStats& stats() const { return stats_; }
     void reset_stats() { stats_.reset(); }
-    // STRATA_NC_EDIT_PP8 (default off): fresh-prefill expert placement.
+    // STRATA_NC_EDIT_PP8: fresh-prefill expert placement on eligible Nano.
     // Only the native pipe text path in nc_main.cpp calls these, bracketed
     // around one complete prefill; every other entry point is a no-op.
     // edit_pp8_begin snapshots route counts for a fresh single chunk

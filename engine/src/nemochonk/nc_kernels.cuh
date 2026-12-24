@@ -283,6 +283,11 @@ bool nc_dsa_indexer_scores_fast(const __nv_bfloat16* q_idx, const __nv_bfloat16*
                                 const __nv_bfloat16* idx_k_cache, float* scores,
                                 int pos_start, int T, int idx_heads, int idx_dim, int sm_ver, cudaStream_t stream);
 void nc_topk_det_fast(const float* scores, int stride, int32_t* topk_out, int pos_start, int T, int topk, cudaStream_t stream);
+#ifdef NC_K23
+// False only before any work is enqueued; capacity is in 32-bit words.
+bool nc_topk_split(const float* scores, int stride, int32_t* out, int pos, int rows, int topk,
+                   uint32_t* work, size_t capacity, cudaStream_t stream);
+#endif
 bool nc_mqa_prefill_whole_row(const __nv_bfloat16* q, const __nv_bfloat16* k_cache, const __nv_bfloat16* v_cache,
                               const int32_t* sparse_idx, int topk, __nv_bfloat16* out,
                               int pos_start, int T, int n_heads, int head_dim, int sm_ver, cudaStream_t stream);

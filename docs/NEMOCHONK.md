@@ -12,6 +12,44 @@ Full `512 -> 256K` RTX 3090 (`PL 280W`) benchmark report: [2026-12-17-nemochonk-
 
 ---
 
+## Native Nano defaults on this fork
+
+On Linux x86-64 with CUDA 12.6 or newer, the native engine enables
+PP8, K23 and G14 for Nano safetensors on one sm_89 GPU without a
+peer, elastic experts, MTP, DMTP-5 or a vision projector. No profile
+is required. Other models and `ncx` do not inherit these defaults.
+
+* `STRATA_NC_EDIT_PP8=0` disables PP8. After a fresh `--serve` text
+  prefill it can replace up to eight cached experts per layer based
+  on route counts. The prompt must fit one chunk and at most 32,768
+  tokens. It needs fixed expert slots, host copies and `--promote 3`
+  or `--promote 6`. Reused or interrupted prompts do not trigger swaps.
+* `STRATA_NC_K23=0` disables K23. It splits selection across GPU
+  blocks on eligible fast prefill tiles ending beyond 524,288 and
+  at or below 1,048,576 tokens. It reuses attention scratch on the
+  same stream. Short tiles, graph capture and insufficient scratch
+  keep the original selector.
+* `STRATA_NC_RAM_CACHE=0` disables G14. It parks inactive `--serve`
+  conversations in RAM and shares older checkpoints. The default
+  budget is 512 MiB, with two slots and a 16-token minimum. Explicit
+  `--conversation-cache-mib`, `--conversation-cache-slots` and
+  `--conversation-cache-min-tokens` take precedence. Elsewhere the
+  defaults remain 0 MiB, four slots and 1,024 tokens. A positive spill
+  budget uses the legacy path. Set `--conversation-cache-mib 0` to
+  prevent all parking, including legacy parking.
+
+Restart after changing settings. An unset switch inherits the build's
+policy. Of explicit switch values only `1` requests the feature.
+With `STRATA_NC_PROFILE=1`, check `edit_pp8` swaps, `k23` prefill
+tiles and rows, and nonzero `shared_checkpoints` followed by a restore.
+
+These are experimental fork defaults. PP8 and K23 missed prior
+numerical checks. In a Nano development comparison, PP8 changed
+the top token at two positions; 16 of 390 positions failed the
+top-token or KL check. These were not 390 graded answers. A small
+graded comparison on the Nano branch found no paired answer loss.
+That does not establish general equivalence or a speedup.
+
 ## Multi-GPU, Multi-SM CUDA & Cross-CPU Compatibility Matrix
 
 `strata-nemochonk` builds a unified 6-SM release fatbin matching Strata's conventions with **0 bytes stack, 0 bytes local memory, and 0 register spills across all 6 architectures**:

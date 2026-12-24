@@ -3,6 +3,7 @@
 // MXFP4 + Strata S4_K/S3_K/S2_K routed experts, GDP, DSA MQA, Wide Residual, MTP).
 #include "nc_engine.hpp"
 #include "nc_edit_pp8.hpp"
+#include "nc_k23.hpp"
 #include "nc_ram_cache.hpp"
 #include "nc_dmtp5_load.hpp"
 #include "nc_toggles.cuh" // Phase 8: frozen toggle table
@@ -617,6 +618,7 @@ struct GpuCtx {
     uint32_t*      d_idx_topk_scratch = nullptr;
     int32_t*       d_idx_topk = nullptr;
     float*         d_attn_split_o = nullptr;
+    size_t         d_attn_split_o_elems = 0; // same-stream staging space before attention
     float*         d_attn_split_ml = nullptr;
 
     __nv_bfloat16* d_dense_inter = nullptr;
@@ -953,6 +955,8 @@ struct NcEngine::Impl {
     bool defer_final_sync = false;  // MTP verify: forward_tokens leaves the last stream sync to the caller
     // STRATA_NC_EDIT_PP8 route-count snapshot taken by edit_pp8_begin.
     std::vector<std::vector<uint64_t>> edit_pp8_before;
+    bool edit_pp8_enabled = false;
+    bool k23_enabled = false;
     bool edit_pp8_armed = false;
 
     // Run `body` (work enqueued on g.stream only, no host waits) as a CUDA graph keyed by `key`: captured on first
@@ -2697,7 +2701,8 @@ struct NcEngine::Impl {
 
     void run_dsa_mixer(GpuCtx& g, const DsaWeights& d, DsaCache& c, const NcConfig& cfg,
                        const __nv_bfloat16* x_in, __nv_bfloat16* x_out, int pos_start, int T,
-                       const uint8_t* x_q8_pre = nullptr, NcKvStage* stage = nullptr) {
+                       const uint8_t* x_q8_pre = nullptr, NcKvStage* stage = nullptr,
+                       NcStats* dispatch = nullptr) {
         const int q_dim     = cfg.n_heads * cfg.head_dim;
         const int kv_dim    = cfg.n_kv_heads * cfg.head_dim;
         const int idx_k_dim = cfg.dsa_head_dim;
@@ -2786,8 +2791,21 @@ struct NcEngine::Impl {
                                                c.idx_k_cache, g.d_idx_scores,
                                                pos_start + t0, tc, cfg.dsa_n_heads, cfg.dsa_head_dim, g.sm_version, g.stream);
                 if (did_fast) {
-                    nc_topk_det_fast(g.d_idx_scores, pos_start + t0 + tc,
-                                     g.d_idx_topk + (size_t)t0 * cfg.dsa_topk, pos_start + t0, tc, cfg.dsa_topk, g.stream);
+                    const int pos = pos_start + t0, end = pos + tc;
+                    auto* out = g.d_idx_topk + (size_t)t0 * cfg.dsa_topk;
+#ifdef NC_K23
+                    // Attention reuses this scratch later on the same stream.
+                    // Drafter calls never receive a dispatch counter.
+                    if (k23_enabled && dispatch && !capturing &&
+                        k23::fits(end, tc, cfg.dsa_topk, g.d_idx_scores_elems, g.d_attn_split_o_elems) &&
+                        nc_topk_split(g.d_idx_scores, end, out, pos, tc, cfg.dsa_topk,
+                                      reinterpret_cast<uint32_t*>(g.d_attn_split_o), g.d_attn_split_o_elems, g.stream)) {
+                        ++dispatch->k23_tiles;
+                        dispatch->k23_rows += tc;
+                        continue;
+                    }
+#endif
+                    nc_topk_det_fast(g.d_idx_scores, end, out, pos, tc, cfg.dsa_topk, g.stream);
                 } else {
                     nc_dsa_indexer_topk(g.d_idx_q + (size_t)t0 * idx_q_stride,
                                         p_iw + (size_t)t0 * idx_w_dim,
@@ -5120,7 +5138,8 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!(g.d_idx_topk_scratch = g.dev_alloc<uint32_t>((size_t)2052 + 4096 + (size_t)opts.max_ctx, err))) return false;
         if (!(g.d_idx_topk         = g.dev_alloc<int32_t>((size_t)Tsub * cfg_.dsa_topk, err))) return false;
         const size_t max_split_slots = std::max<size_t>((size_t)Tsub, 256u); // Phase 4: headroom for retuned split counts
-        if (!(g.d_attn_split_o  = g.dev_alloc<float>(max_split_slots * cfg_.n_heads * cfg_.head_dim, err))) return false;
+        g.d_attn_split_o_elems = max_split_slots * cfg_.n_heads * cfg_.head_dim;
+        if (!(g.d_attn_split_o  = g.dev_alloc<float>(g.d_attn_split_o_elems, err))) return false;
         if (!(g.d_attn_split_ml = g.dev_alloc<float>(max_split_slots * cfg_.n_heads * 2, err))) return false;
 
         if (!(g.d_dense_inter   = g.dev_alloc<__nv_bfloat16>((size_t)Tsub * cfg_.hidden_dim, err))) return false;
@@ -5910,6 +5929,19 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             return false;
         }
     }
+    const bool unsupported = impl_->is_gguf || impl_->mtp.loaded || impl_->dmtp5.loaded || has_mmproj();
+    bool nano_defaults = false;
+#ifdef NC_K23
+    nano_defaults = k23::native_ada(cfg_, impl_->gpus.front().sm_version, impl_->gpus.size(),
+                                    impl_->peer.active(), unsupported || opts.elastic);
+    impl_->k23_enabled = nano_defaults && k23::enabled(std::getenv("STRATA_NC_K23"));
+#endif
+    const char* pp8 = std::getenv("STRATA_NC_EDIT_PP8");
+    impl_->edit_pp8_enabled = edit_pp8::env_enabled(pp8, nano_defaults);
+    if (const char* warning = edit_pp8::quality_warning(pp8, nano_defaults))
+        std::fputs(warning, stderr);
+    placement_.ram_cache = ram_cache::resolve(opts_, std::getenv("STRATA_NC_RAM_CACHE"),
+                                              nano_defaults, unsupported);
     reset_state();
 
     impl_->apply_l2_persisting_window();
@@ -5968,7 +6000,7 @@ void NcEngine::edit_pp8_begin(int reused, int rows) {
     impl_->edit_pp8_before.clear();
     impl_->edit_pp8_armed = false;
     if (!edit_pp8::eligible(reused, rows, max_chunk())) return;
-    if (!edit_pp8::env_enabled(std::getenv("STRATA_NC_EDIT_PP8"))) return;
+    if (!impl_->edit_pp8_enabled) return;
     auto& x = *impl_;
     if (x.is_gguf || x.gpus.size() != 1 || x.peer.active() || x.capturing ||
         x.mtp.loaded || x.dmtp5.loaded)
@@ -5977,7 +6009,7 @@ void NcEngine::edit_pp8_begin(int reused, int rows) {
     auto& g = x.gpus.front();
     if (!g.elastic_moes.empty() || g.copy_stream == nullptr) return;
     const int experts = cfg_.num_experts;
-    // Keep this opt-in policy scoped to the validated Nano layout.
+    // Keep explicit overrides scoped to the validated Nano layout too.
     if (experts != 512 || cfg_.num_experts_per_tok != 10 ||
         cfg_.num_moe_layers != 28 || cfg_.expert_latent_dim != 768) return;
     std::vector<std::vector<uint64_t>> snapshot;
@@ -6969,7 +7001,7 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
                                              cfg_, g.d_normed, g.d_mixer_out, tn, attn_q8);
                     } else {
                         impl_->run_dsa_mixer(g, bw.dsa, impl_->dsa_caches[(size_t)spec.dsa_idx],
-                                             cfg_, g.d_normed, g.d_mixer_out, cur_pos_ + s0, tn, attn_q8, &kv_stage);
+                                             cfg_, g.d_normed, g.d_mixer_out, cur_pos_ + s0, tn, attn_q8, &kv_stage, &stats_);
                     }
                     impl_->prof_mark(g, spec.mixer == MixerKind::GDP ? Impl::PROF_GDP : Impl::PROF_DSA, false, g.stream);
 

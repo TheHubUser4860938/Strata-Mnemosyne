@@ -133,9 +133,9 @@ void print_usage() {
         "  --elastic 0|1          Enable CUDA VMM elastic KV <-> experts VRAM borrowing (default: 0)\n"
         "  --kv-init N            Initial mapped KV tokens when --elastic 1 (default: 4096)\n"
         "  --kv-resident N        KV streaming: first N tokens K/V stay device-resident, beyond N host-backed pinned RAM; combine with --elastic 1 to also borrow expert VRAM for the resident slice (default: 0 = all device)\n"
-        "  --conversation-cache-mib N  Park finished conversations (full state snapshot) in RAM up to N MiB (0 = off)\n"
-        "  --conversation-cache-slots N  Parked snapshots kept (default: 4)\n"
-        "  --conversation-cache-min-tokens N  Shortest conversation worth parking (default: 1024)\n"
+        "  --conversation-cache-mib N   RAM parking budget (eligible Ada Nano: 512, otherwise 0; 0 disables)\n"
+        "  --conversation-cache-slots N  Maximum parked snapshots (Ada Nano: 2, otherwise 4)\n"
+        "  --conversation-cache-min-tokens N  Minimum length to park (Ada Nano: 16, otherwise 1024)\n"
         "  --conversation-cache-spill-mib N  Disk budget for evicted snapshots beside the model (0 = none)\n"
         "  --kv bf16|q8_0|q4_0    DSA K/V cache quantization format (default: bf16)\n"
         "  --promote N            Dynamic LRU expert promotion threshold in decode (default: 3, 0 = off)\n"
@@ -303,9 +303,9 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
     size_t spill_bytes = 0;
     const size_t conv_budget = (size_t)std::max<int64_t>(0, opts.conv_cache_mib) * 1024 * 1024;
     const size_t spill_budget = (size_t)std::max<int64_t>(0, opts.conv_cache_spill_mib) * 1024 * 1024;
-    const bool ram_only = ram_cache::enabled(std::getenv("STRATA_NC_RAM_CACHE"), conv_budget,
-        opts.conv_cache_slots, opts.conv_cache_spill_mib,
-        cfg.is_gguf || pl.mtp_loaded || eng.dmtp5_loaded() || eng.has_mmproj());
+    const bool ram_only = pl.ram_cache;
+    const char* profile = std::getenv("STRATA_NC_PROFILE");
+    const bool report_dispatch = profile && std::strcmp(profile, "1") == 0;
     ram_cache::Ring ram(conv_budget, opts.conv_cache_slots);
     std::filesystem::path spill_dir;
     if (spill_budget > 0) {
@@ -352,6 +352,8 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
         bool captured = false;
         if (pos > 0 && pos >= opts.conv_cache_min_tokens) {
             captured = eng.capture_ram(outgoing, conv_budget, why);
+            if (captured && report_dispatch)
+                std::fprintf(stderr, "[nc] ram capture tokens=%d shared_checkpoints=%zu\n", pos, outgoing.ref_count());
             if (!captured) std::fprintf(stderr, "strata serve: conversation cache: skip parking (%s)\n", why.c_str());
         }
         const size_t hit = ram.restore(ids, [&](const ram_cache::Snapshot& s) {
@@ -804,7 +806,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
 
                 eng.reset_stats();
                 auto t0 = std::chrono::steady_clock::now();
-                eng.edit_pp8_begin(reused, delta);  // STRATA_NC_EDIT_PP8: no-op unless opted in
+                eng.edit_pp8_begin(reused, delta);
                 int off = 0;
                 while (off < delta) {
                     if (is_stopped()) {
@@ -858,6 +860,9 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                 if (prefill_err || stopped_prefill) eng.edit_pp8_cancel();
                 else eng.edit_pp8_finish(delta);
                 if (prefill_err) continue;
+                if (report_dispatch && eng.stats().k23_tiles)
+                    std::fprintf(stderr, "[nc] k23 phase=prefill tiles=%llu rows=%llu\n",
+                                 (unsigned long long)eng.stats().k23_tiles, (unsigned long long)eng.stats().k23_rows);
 
                 pp_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0).count();
@@ -1339,7 +1344,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (do_serve) return run_serve(eng, opts);
+    if (do_serve) return run_serve(eng, eng.options());
     if (http_port > 0) {
         http_cfg.port = http_port;
         http_cfg.default_reasoning_effort = reasoning_effort;

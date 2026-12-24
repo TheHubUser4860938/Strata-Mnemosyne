@@ -58554,7 +58554,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 5971,
+     "line": 5939,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -58567,15 +58567,17 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/NEMOCHONK.md:22"
+   ],
    "first_commit": "0191176732",
    "first_date": "2026-12-23",
    "since": null,
    "last_commit": "0191176732",
    "last_date": "2026-12-23",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "nemochonk",
-   "note": "NemoChonk native pipe: =1 (exact) swaps at most eight experts per MoE layer once after a fresh text prefill, using that prefill's route counts. Silent no-op outside the tested scope (reused prefix, more than 32,768 rows or the chunk, non-Nano/GGUF, more than one GPU or a peer GPU, elastic pools, a loaded MTP/DMTP-5 drafter, or a promote threshold other than 3 or 6). Unset or any other value is off.",
+   "note": "Experimental fork default for eligible native Ada Nano. Set 0 to disable rebalancing up to eight experts per layer after a fresh single-chunk text prefill of at most 32,768 rows. PP8 changed top predictions; general answer impact is unknown.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -58644,6 +58646,41 @@
    "status": "default",
    "owner": "nemochonk",
    "note": "NemoChonk DSA prefill: on by default; =0 disables the tiled indexer scoring and deterministic radix top-k fast path (the library indexer runs instead).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_K23",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 5937,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/NEMOCHONK.md:27"
+   ],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "rollback",
+   "owner": "nemochonk",
+   "note": "Experimental fork default on eligible native Ada Nano fast prefill tiles ending beyond 524288 and at most 1048576 tokens. Prior numerical checks failed. Set 0 and restart to restore the original selector.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -58759,8 +58796,8 @@
    ],
    "reads": [
     {
-     "file": "engine/src/nemochonk/nc_main.cpp",
-     "line": 306,
+     "file": "engine/src/nemochonk/nc_engine.cu",
+     "line": 5943,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -58773,15 +58810,17 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/NEMOCHONK.md:32"
+   ],
    "first_commit": "e2654a5c4d",
    "first_date": "2026-12-23",
    "since": null,
    "last_commit": "e2654a5c4d",
    "last_date": "2026-12-23",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "nemochonk",
-   "note": "NemoChonk native pipe: =1 (exact) parks and restores conversation state in a host-RAM snapshot ring instead of the default conversation-cache path. Only with a non-zero conversation-cache budget, slots above zero and no spill budget, and not for GGUF models or when an MTP/DMTP-5 drafter or mmproj is loaded. Unset or any other value is off.",
+   "note": "Set 0 to disable shared-checkpoint RAM parking. Eligible native Ada Nano defaults to 512 MiB, two slots and a 16-token minimum. Zero budget or slots disables parking. A separately requested positive budget can still use legacy parking; use --conversation-cache-mib 0 to disable both.",
    "retire_after": "",
    "retired_in": ""
   },

@@ -122,6 +122,12 @@ endif()
 
 list(APPEND _nc_core_srcs ${_engine_root}/src/spec/suffix_drafter.cpp)
 add_library(nemochonk_core STATIC ${_nc_core_srcs})
+if(NOT NEMOCHONK_HIP AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _nc_is_x86
+   AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.6)
+  # Runtime checks still require one sm_89 device and the native Nano layout.
+  target_sources(nemochonk_core PRIVATE nc_k23.cu)
+  target_compile_definitions(nemochonk_core PRIVATE NC_K23=1)
+endif()
 target_include_directories(nemochonk_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}
   ${_engine_root}/include
@@ -229,6 +235,8 @@ if(_nc_standalone OR STRATA_BUILD_TESTS)
   add_test(NAME nc_unit_test COMMAND nc_unit_test)
   add_executable(test_edit_pp8 tests/test_edit_pp8.cpp)
   add_test(NAME test_edit_pp8 COMMAND test_edit_pp8)
+  add_executable(test_k23 tests/test_k23.cpp)
+  add_test(NAME test_k23 COMMAND test_k23)
   add_executable(test_ram_cache tests/test_ram_cache.cpp)
   add_test(NAME test_ram_cache COMMAND test_ram_cache)
   add_executable(test_spec_commit tests/test_spec_commit.cpp)

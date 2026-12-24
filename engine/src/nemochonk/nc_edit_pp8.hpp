@@ -32,9 +32,17 @@ inline bool eligible(int reused, int rows, int chunk) {
     return reused == 0 && rows > 0 && rows <= chunk && rows <= kMaxRows;
 }
 
-// Explicit opt-in only: the variable must be exactly "1".
-inline bool env_enabled(const char* value) {
-    return value != nullptr && std::strcmp(value, "1") == 0;
+// Only an absent switch inherits the loaded model's policy.
+inline bool env_enabled(const char* value, bool default_on = false) {
+    return value ? std::strcmp(value, "1") == 0 : default_on;
+}
+
+inline const char* quality_warning(const char* value, bool default_on = false) {
+    return env_enabled(value, default_on)
+        ? "[nc] WARNING: experimental PP8 placement enabled for eligible prompts. "
+          "PP8 changed top predictions in testing. Its effect on answer quality is unknown. "
+          "Set STRATA_NC_EDIT_PP8=0 to disable it.\n"
+        : nullptr;
 }
 
 struct Swap {
