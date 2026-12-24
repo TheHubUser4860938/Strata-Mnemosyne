@@ -35,6 +35,14 @@ inline bool env_enabled(const char* value) {
     return value != nullptr && std::strcmp(value, "1") == 0;
 }
 
+inline const char* quality_warning(const char* value) {
+    return env_enabled(value)
+        ? "[nc] WARNING: STRATA_NC_EDIT_PP8=1 requests experimental placement. "
+          "PP8 changed top predictions in testing. Its effect on answer quality is unknown. "
+          "Unset STRATA_NC_EDIT_PP8 to disable it.\n"
+        : nullptr;
+}
+
 struct Swap {
     int slot = -1;
     int old_id = -1;

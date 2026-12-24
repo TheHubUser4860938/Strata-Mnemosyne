@@ -105,6 +105,14 @@ void test_env() {
     chk(!env_enabled("1 "), "env trailing-space off");
     chk(!env_enabled(" 1"), "env leading-space off");
     chk(env_enabled("1"), "env 1 on");
+    using strata::nemochonk::edit_pp8::quality_warning;
+    chk(!quality_warning(nullptr) && !quality_warning("0") && !quality_warning("true"),
+        "silent unless explicitly requested");
+    const char* warning = quality_warning("1");
+    chk(warning && std::strstr(warning, "STRATA_NC_EDIT_PP8") &&
+        std::strstr(warning, "experimental") && std::strstr(warning, "top predictions") &&
+        std::strstr(warning, "answer quality is unknown") && std::strstr(warning, "Unset"),
+        "explicit opt-in distinguishes prediction changes from unknown answer impact");
     chk(strata::nemochonk::edit_pp8::kMaxSwapsPerLayer == 8, "cap is 8 per layer");
     chk(strata::nemochonk::edit_pp8::kMaxRows == 32768, "tested row cap is 32768");
     using strata::nemochonk::edit_pp8::eligible;

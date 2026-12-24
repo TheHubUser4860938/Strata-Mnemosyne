@@ -4970,6 +4970,10 @@ NcHostLink nc_probe_host_link(int dev) {
 }
 
 bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
+#if !defined(STRATA_USE_HIP)
+    if (const char* warning = edit_pp8::quality_warning(std::getenv("STRATA_NC_EDIT_PP8")))
+        std::fputs(warning, stderr);
+#endif
 #ifdef NC_ADA
     nc_sm89_toggles_print(); // Phase 8: resolved toggle table, once per load
 #endif  // NC_ADA

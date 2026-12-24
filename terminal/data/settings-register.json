@@ -56888,7 +56888,7 @@
    "last_date": "2026-12-23",
    "status": "opt-in",
    "owner": "nemochonk",
-   "note": "Exactly 1 lets the native Nano text pipe rebalance up to eight fixed expert slots per layer after a fresh prefill that fits one chunk and at most 32,768 rows. Off by default.",
+   "note": "WARNING: experimental, off by default. PP8 changed top predictions in testing. Its effect on answer quality is unknown. No guaranteed speedup. Only 1 opts in to rebalancing up to eight fixed expert slots per layer after a fresh native Nano text prefill of one chunk and at most 32,768 rows.",
    "retire_after": "",
    "retired_in": ""
   },

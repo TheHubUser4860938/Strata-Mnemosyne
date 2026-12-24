@@ -48,7 +48,12 @@ three switches, omit `--kv-resident` and restart.
   widths, groups, W2 and unsupported CPUs keep the existing dispatch.
   The order of floating-point additions changes. The startup label
   `avx512-signed-w1` reports availability, not how often the path ran.
-- `STRATA_NC_EDIT_PP8=1` lets the `--serve` text pipe replace up to
+- **PP8 is experimental and off by default.** It changed top predictions
+  in testing. Its effect on answer quality is unknown.
+  The cumulative native profile keeps PP8 off. Only the exact value
+  `STRATA_NC_EDIT_PP8=1` opts in. Unset it or set it to `0` and restart
+  to disable it. [Quality and timing results](#pp8-quality-and-timing).
+  When enabled, the `--serve` text pipe can replace up to
   eight experts per layer after a fresh prompt. It uses the prompt's
   route counts. The prompt must fit one chunk and at most 32,768 tokens.
   Use Nano safetensors, one GPU, `--elastic 0`, `--mtp 0` and `--promote 3`
@@ -66,6 +71,28 @@ three switches, omit `--kv-resident` and restart.
   scratch before attention when the prefill has at least 128 rows and
   reaches host-backed pages. If the prefix does not fit, attention reads
   the original cache. The first staged read logs `KV staging` on stderr.
+
+### PP8 quality and timing
+
+**Numerical checks failed.** In a native Nano development comparison
+with a stricter W1 clamp, switching only PP8 on changed the top token
+at two positions. In total, 16 of 390 positions failed the top-token
+or KL check. Worst KL divergence was 0.02460 nats (required: below
+0.008 in both directions). The model weights were unchanged. These
+were next-token distributions on fixed text, not 390 graded answers.
+
+On a separate native build, PP8 on and off passed the same three of
+six short greedy tasks in both rounds. One wrong answer changed to
+another. Both settings passed the same nine sampled checks across
+three seeds. This small test does not establish general equivalence.
+
+**Historical timing only.** On an RTX 4090 and Ryzen 7 9800X3D with
+CUDA 13.5.79 Release sm_89, older builds saved 0.74% (R1, saved placement
+plus lookup) and 2.19% (R2, core settings) in median paired time to
+the last token across three edits. In A19 the configuration edit saved
+1.62%, but the first token took 37 ms longer. These gains depend on the
+workload and build. The current cumulative benefit is unknown. There
+is no guaranteed speedup.
 
 ### Experimental Nano builds on Linux
 
@@ -163,7 +190,9 @@ on top of other experiments. Never substitute `ncx` or a stock binary.
   1,048,576 capacity, 32,768 initial/resident/chunk and staged Q8_0 KV
   with the GPU index. This is not a claim that those many tokens fit
   under a given VRAM cap. Keep the external memory guard.
-* **Available but held out:** PP8; RAM parking with shared checkpoints;
+* **Experimental only, excluded for failed numerical checks:** PP8. Do not
+  enable it in the cumulative profile or stock comparisons.
+* **Available but held out:** RAM parking with shared checkpoints;
   `ncx` host-tail KV. The earlier snapshot prefault result used a different
   writer. Do not combine it with checkpoint sharing. Do not count graph
   setup or a CPU dispatch label as proof of use. Check actual dispatch,
