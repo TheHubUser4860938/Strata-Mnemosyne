@@ -12,6 +12,7 @@
 //   ncx dumptaps --model PACK --ids ... --taps DIR    streams after every block (first 24 tokens), float32
 #include "nc_kernels.cuh"
 #include "ncx_arch.hpp"
+#include "ncx_cache_trace.hpp"
 #include "ncx_cpu_expert.hpp"
 #include "ncx_kernels.hpp"
 #include "ncx_kvarena.hpp"

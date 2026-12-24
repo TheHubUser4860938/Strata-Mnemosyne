@@ -710,13 +710,14 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
         const double t0 = now_s();
         bool mtp_live = e.mtp.loaded && g_serve_spec && !has_new_img_tokens;  // the MTP cells are kept in step through this request
         bool have_prev = false;
+        size_t restored_bytes = 0;
         if (use_parked) {
             best_parked->used = ++park_clock;
             park_live(best_parked);
             if (!best_parked_ckpt->mtp_ok) mtp_live = false;
             have_prev = true;
             const double tr0 = now_s();
-            const size_t h2d_bytes = ncx_park_restore(e, *best_parked, *best_parked_ckpt);
+            restored_bytes = ncx_park_restore(e, *best_parked, *best_parked_ckpt);
             reused = (int)best_parked_ckpt->toks.size();
             live = best_parked_ckpt->toks;
             live_imgs = new_live_imgs;
@@ -735,7 +736,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                 cks.erase(cks.begin() + (long)v);
             }
             std::fprintf(stderr, "[ncx] conv-cache: restored %d tokens (%.1f MiB H2D) in %.1f ms\n",
-                         reused, h2d_bytes / 1048576.0, (now_s() - tr0) * 1000.0);
+                         reused, restored_bytes / 1048576.0, (now_s() - tr0) * 1000.0);
             std::printf("RESUME %d\n", reused);
         } else if (best) {
             if (conv_on && live.size() > best->toks.size() && (int)(live.size() - ncx_lcp(live, ids, live.size())) >= conv_min_tokens) park_live();
@@ -757,6 +758,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             live_prompt_len = 0;
             cks.clear();
         }
+        trace::park_restore(gen_no, conv_cache_mib, prefix_cache, use_parked, reused, restored_bytes);
         live.insert(live.end(), ids.begin() + reused, ids.end());
         if (mtp_live) e.mtp_begin_request(ids.data(), (int)ids.size());
         // ---- prefill ----
