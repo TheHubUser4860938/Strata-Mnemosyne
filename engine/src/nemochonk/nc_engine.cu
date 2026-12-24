@@ -7887,21 +7887,14 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
             }
 #endif
             if (token_ids && impl_->mtp.loaded) {
-                if (s0 == 0 && (done > 0 || had_prev) && impl_->mtp.pos < opts_.max_ctx) {
-                    impl_->run_mtp_step(gl, cfg_, token_ids[done], gl.d_saved_last_h,
-                                        nullptr, opts_.shortcut_overlap, 0, stats_);
-                }
-                const int batch_start = (s0 == 0) ? 1 : 0;
-                int cnt = tn - batch_start;
-                if (cnt > 0) {
-                    cnt = std::min(cnt, opts_.max_ctx - impl_->mtp.pos);
-                    if (cnt > 0) {
-                        impl_->run_mtp_batch(gl, cfg_, token_ids + done + s0 + batch_start,
-                                             gl.d_final_h + (size_t)batch_start * H,
-                                             cnt, nullptr, opts_.shortcut_overlap, 0, stats_,
-                                             false, s0 + batch_start);
-                    }
-                }
+                const int* ids = token_ids + done;
+                nc_draft_prefill_batches(ids, chunk, s0, tn, gl.d_final_h, had_prev ? gl.d_saved_last_h : nullptr,
+                    [&](const int* tokens, const __nv_bfloat16* prev_h, int count) {
+                        const int available = opts_.max_ctx - impl_->mtp.pos;
+                        if (available > 0)
+                            impl_->run_mtp_batch(gl, cfg_, tokens, prev_h, std::min(count, available),
+                                                 nullptr, opts_.shortcut_overlap, 0, stats_, false, (int)(tokens - ids));
+                    });
             }
             last_h = gl.d_final_h + (size_t)(tn - 1) * H;
         }

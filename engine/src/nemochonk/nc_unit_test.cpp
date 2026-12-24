@@ -2235,6 +2235,38 @@ static bool test_rollback_copy() {
     return ok;
 }
 
+// Each draft input must see the hidden row *before* its token. Changing
+// the trunk tile or chunk boundary must not change any pair, even at T=1.
+static bool test_draft_prefill_pairs() {
+    const int ids[] = {11, 12, 13, 14, 15, 16, 17};
+    const int hidden[] = {51, 52, 53, 54, 55, 56, 57};
+    const std::vector<std::pair<int, int>> expected = {
+        {12, 51}, {13, 52}, {14, 53}, {15, 54}, {16, 55}, {17, 56}};
+    for (int chunk : {1, 4, 7}) {
+        for (int tile : {1, 2, 3, 7}) {
+            std::vector<std::pair<int, int>> got;
+            for (int pos = 0; pos < 7; pos += chunk) {
+                const int n = std::min(chunk, 7 - pos);
+                for (int s = 0; s < n; s += tile) {
+                    const int rows = std::min(tile, n - s);
+                    nc_draft_prefill_batches(ids + pos, n, s, rows, hidden + pos + s,
+                        pos ? hidden + pos - 1 : nullptr,
+                        [&](const int* tokens, const int* prev, int count) {
+                            for (int i = 0; i < count; ++i) got.emplace_back(tokens[i], prev[i]);
+                        });
+                }
+            }
+            if (got != expected) {
+                std::printf("[FAIL] draft prefill predecessor pairs: chunk=%d tile=%d\n", chunk, tile);
+                return false;
+            }
+        }
+    }
+    std::printf("[PASS] draft prefill predecessor pairs across tile and chunk boundaries\n");
+    return true;
+}
+
+
 // MTP / --lookup drafts must fit one verify chunk (drafts + 1 <= max_chunk); --chunk 1 means plain decode.
 static bool test_max_verify_drafts() {
     const int cases[][3] = {   // requested, max_chunk, expected
@@ -3859,6 +3891,7 @@ int main() {
     ok &= test_tekken_available_tools_placement();
     ok &= test_http_json_escape_utf8();
     ok &= test_peer_link_decision();
+    ok &= test_draft_prefill_pairs();
     ok &= test_max_verify_drafts();
     ok &= test_rollback_copy();
     ok &= test_prefix_split_pos();

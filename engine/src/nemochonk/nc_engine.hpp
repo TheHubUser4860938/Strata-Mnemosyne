@@ -340,6 +340,17 @@ inline int nc_max_verify_drafts(int requested, int max_chunk) {
     return std::max(0, std::min(requested, max_chunk - 1));
 }
 
+// Both draft heads take (token[j+1], trunk_hidden[j]). Consume the last
+// hidden row of a tile with the first token of the next tile *before*
+// d_final_h is reused. Only the outer chunk boundary needs saved state.
+template<class Row, class Emit>
+inline void nc_draft_prefill_batches(const int* ids, int chunk, int start, int rows,
+                                     const Row* hidden, const Row* previous, Emit emit) {
+    if (start == 0 && previous) emit(ids, previous, 1);
+    const int count = std::min(rows, chunk - start - 1);
+    if (count > 0) emit(ids + start + 1, hidden, count);
+}
+
 class NcEngine {
 public:
     NcEngine();
