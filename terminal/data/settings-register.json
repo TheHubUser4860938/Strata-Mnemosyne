@@ -56865,7 +56865,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 4308,
+     "line": 6363,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -56879,16 +56879,16 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/NEMOCHONK.md:51"
+    "docs/NEMOCHONK.md:48"
    ],
    "first_commit": "3eafe86f55",
    "first_date": "2026-12-23",
    "since": null,
    "last_commit": "3eafe86f55",
    "last_date": "2026-12-23",
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "nemochonk",
-   "note": "WARNING: experimental, off by default. PP8 changed top predictions in testing. Its effect on answer quality is unknown. No guaranteed speedup. Only 1 opts in to rebalancing up to eight fixed expert slots per layer after a fresh native Nano text prefill of one chunk and at most 32,768 rows.",
+   "note": "Experimental fork default for eligible native Ada Nano. Set 0 to disable rebalancing up to eight experts per layer after a fresh single-chunk text prefill of at most 32,768 rows. PP8 changed top predictions; general answer impact is unknown.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -56966,7 +56966,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 2876,
+     "line": 6360,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -56980,16 +56980,16 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/NEMOCHONK.md:214"
+    "docs/NEMOCHONK.md:49"
    ],
    "first_commit": null,
    "first_date": null,
    "since": null,
    "last_commit": null,
    "last_date": null,
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "nemochonk",
-   "note": "Experimental, off by default. Only 1 enables split selection on eligible single-GPU Ada native Nano fast prefill tiles ending beyond 524288 tokens. Prior numerical checks failed. Unset and restart to restore the original selector.",
+   "note": "Experimental fork default on eligible native Ada Nano fast prefill tiles ending beyond 524288 and at most 1048576 tokens. Prior numerical checks failed. Set 0 and restart to restore the original selector.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -57116,13 +57116,7 @@
    "reads": [
     {
      "file": "engine/src/nemochonk/nc_engine.cu",
-     "line": 6733,
-     "backend": "cuda-hip",
-     "fn": "getenv"
-    },
-    {
-     "file": "engine/src/nemochonk/nc_main.cpp",
-     "line": 299,
+     "line": 6368,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -57136,16 +57130,16 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/NEMOCHONK.md:101"
+    "docs/NEMOCHONK.md:49"
    ],
    "first_commit": null,
    "first_date": null,
    "since": null,
    "last_commit": null,
    "last_date": null,
-   "status": "opt-in",
+   "status": "rollback",
    "owner": "nemochonk",
-   "note": "1 enables bounded, process-local RAM snapshots in the text pipe with a positive conversation-cache budget and slot count. No GGUF, MTP, vision projector or disk spill.",
+   "note": "Set 0 to disable shared-checkpoint RAM parking. Eligible native Ada Nano defaults to 512 MiB, two slots and a 16-token minimum. Zero budget or slots disables parking. No GGUF, MTP, vision projector or disk spill.",
    "retire_after": "",
    "retired_in": ""
   },

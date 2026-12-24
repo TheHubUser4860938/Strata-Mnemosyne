@@ -105,14 +105,18 @@ void test_env() {
     chk(!env_enabled("1 "), "env trailing-space off");
     chk(!env_enabled(" 1"), "env leading-space off");
     chk(env_enabled("1"), "env 1 on");
+    chk(env_enabled(nullptr, true), "eligible Nano default on");
+    for (const char* v : {"0", "", "01", "true", "1 "})
+        chk(!env_enabled(v, true), "an explicit opt-out or malformed switch must not enable PP8");
     using strata::nemochonk::edit_pp8::quality_warning;
     chk(!quality_warning(nullptr) && !quality_warning("0") && !quality_warning("true"),
         "silent unless explicitly requested");
     const char* warning = quality_warning("1");
     chk(warning && std::strstr(warning, "STRATA_NC_EDIT_PP8") &&
         std::strstr(warning, "experimental") && std::strstr(warning, "top predictions") &&
-        std::strstr(warning, "answer quality is unknown") && std::strstr(warning, "Unset"),
+        std::strstr(warning, "answer quality is unknown") && std::strstr(warning, "STRATA_NC_EDIT_PP8=0"),
         "explicit opt-in distinguishes prediction changes from unknown answer impact");
+    chk(quality_warning(nullptr, true) && !quality_warning("0", true), "default warning and opt-out");
     chk(strata::nemochonk::edit_pp8::kMaxSwapsPerLayer == 8, "cap is 8 per layer");
     chk(strata::nemochonk::edit_pp8::kMaxRows == 32768, "tested row cap is 32768");
     using strata::nemochonk::edit_pp8::eligible;

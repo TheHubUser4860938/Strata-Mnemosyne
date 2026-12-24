@@ -37,22 +37,30 @@ Additional platform and topology compatibility:
 
 ---
 
-## Optional Nano paths in the native CUDA engine
+## Native Nano defaults on this fork
 
-These options are off by default. Set an environment switch to exactly
-`1` before starting the engine. To return to the default path, unset the
-three switches, omit `--kv-resident` and restart.
+The Linux **Ada build** (`NEMOCHONK_ADA=ON`) enables PP8, K23 and
+G14 automatically for Nano safetensors on one sm_89 GPU without a
+peer, elastic experts, MTP or a vision projector. This is a fork
+preference, not a release recommendation. The comparison build
+(`OFF`), other models and `ncx` do not inherit these defaults.
+
+To turn them off, start a fresh process with `STRATA_NC_EDIT_PP8=0`,
+`STRATA_NC_K23=0` and `STRATA_NC_RAM_CACHE=0`. Set
+`--conversation-cache-mib 0` to disable parking. Remove or edit any
+profile that sets these options. An unset switch inherits the build's
+policy. Of explicit switch values only `1` requests the feature.
+
+Other options, including signed W1 and KV staging, remain separate.
 
 - `STRATA_NC_SIGNED_W1=1` uses an AVX-512 lookup for four MXFP4 W1 rows
   at a time when a CPU expert has one token and input width 768. Other
   widths, groups, W2 and unsupported CPUs keep the existing dispatch.
   The order of floating-point additions changes. The startup label
   `avx512-signed-w1` reports availability, not how often the path ran.
-- **PP8 is experimental and off by default.** It changed top predictions
-  in testing. Its effect on answer quality is unknown.
-  The cumulative native profile keeps PP8 off. Only the exact value
-  `STRATA_NC_EDIT_PP8=1` opts in. Unset it or set it to `0` and restart
-  to disable it. [Quality and timing results](#pp8-quality-and-timing).
+- **PP8 is experimental.** It changed top predictions in testing.
+  Its general effect on answer quality is unknown.
+  [Quality and timing results](#pp8-quality-and-timing).
   When enabled, the `--serve` text pipe can replace up to
   eight experts per layer after a fresh prompt. It uses the prompt's
   route counts. The prompt must fit one chunk and at most 32,768 tokens.
@@ -125,12 +133,14 @@ For native safetensors:
   as F, BW, VL and DQ. Unsupported CPUs keep the existing fallback.
   Separately, `STRATA_NC_SM89_THREAD_PIN=1` asks Linux to pin each CPU
   expert worker to a logical CPU. It works with either build.
-- `STRATA_NC_RAM_CACHE=1` and `--conversation-cache-mib N` with a
-  positive budget let the text pipe keep inactive prefixes in process
-  memory. `--conversation-cache-slots` defaults to 4 and
-  `--conversation-cache-min-tokens` to 1024. No disk spill, service or
-  persistent memory is involved. Omit the switch or set the budget to 0
-  to disable it. MTP, GGUF and a loaded vision projector exclude it.
+- G14 lets the `--serve` text pipe park inactive conversations in
+  process RAM and share older checkpoints. The Ada Nano default is
+  512 MiB, two slots and a 16-token minimum. Explicit
+  `--conversation-cache-mib`, `--conversation-cache-slots` and
+  `--conversation-cache-min-tokens` take precedence. Zero budget or
+  zero slots disables parking. Elsewhere the defaults remain 0 MiB,
+  four slots and 1,024 tokens. No disk spill. MTP, GGUF and a loaded
+  vision projector exclude this path.
 - In the Ada build, `STRATA_NC_SM89_COLD_FIRST=1` queues the first cold
   expert copy before hot work when PCIe cold prefill is active.
   `STRATA_NC_SM89_KCOPY=1` maps small routing packets.
@@ -190,15 +200,14 @@ on top of other experiments. Never substitute `ncx` or a stock binary.
   1,048,576 capacity, 32,768 initial/resident/chunk and staged Q8_0 KV
   with the GPU index. This is not a claim that those many tokens fit
   under a given VRAM cap. Keep the external memory guard.
-* **Experimental only, excluded for failed numerical checks:** PP8. Do not
-  enable it in the cumulative profile or stock comparisons.
-* **Available but held out:** RAM parking with shared checkpoints;
-  `ncx` host-tail KV. The earlier snapshot prefault result used a different
+* **Included on this fork:** PP8, K23 and G14. Keep them out of stock
+  comparisons. Set all three switches explicitly when comparing profiles.
+* **Held out:** `ncx` host-tail KV. The earlier snapshot prefault result used a different
   writer. Do not combine it with checkpoint sharing. Do not count graph
   setup or a CPU dispatch label as proof of use. Check actual dispatch,
   lookup and staging as described above.
 * **Not applied:** dense/head/GDP weight conversion, FP8 index, MTP,
-  alternative drafters, split selectors and sparse KV. Planar layout
+  alternative drafters and sparse KV. Planar layout
   does not enable conversion. The historical fixed-width Q8 decode
   specialization is not a native-weight optimization in this profile.
 
@@ -206,24 +215,23 @@ The combined settings remain unqualified. This target does not replace
 the fixed comparison tiers. Omit the target and start without the
 profile to return to the ordinary branch configuration.
 
-### Optional three-feature diagnostic (native Nano, Ada only)
+### Checking the three defaults
 
-With the same verified seed, build `nc_native_trio` instead to write
-`native-trio.json`. This separate profile enables PP8, a 512 MiB
-two-slot RAM cache with shared checkpoints (G14), and
-`STRATA_NC_K23=1`. K23 splits index selection across GPU blocks only
+With the same binary and seed, `nc_native_trio` writes the same
+settings to `native-trio.json` as `nc_native_carry` writes to
+`native-carry.json`. Neither target is required for automatic use.
+K23 splits index selection across GPU blocks only
 on eligible fast prefill tiles ending beyond 524,288 tokens and at or
 below 1,048,576. It uses the existing attention scratch on one GPU.
 Short tiles, insufficient space, graph capture, MTP and other
-unsupported configurations keep the original selector. Unset the
-variable or set it to `0` and restart to disable K23.
+unsupported configurations keep the original selector.
 
 With `STRATA_NC_PROFILE=1`, check `edit_pp8` swaps, `k23` prefill
 tiles and rows, and nonzero `shared_checkpoints` followed by an
 actual cache restore. A short fresh request cannot exercise all three.
 PP8 and K23 missed prior numerical checks. Those checks do not score
-answers. This profile is for comparisons only, not a qualified default.
-It does not change `native-carry.json` or enable disk spill.
+answers. A small graded comparison found no paired answer loss.
+That does not establish general equivalence or a speedup.
 
 ## Architecture Coverage
 

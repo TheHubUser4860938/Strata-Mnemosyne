@@ -940,7 +940,9 @@ struct NcEngine::Impl {
     bool defer_final_sync = false;  // MTP verify: forward_tokens leaves the last stream sync to the caller
     // STRATA_NC_EDIT_PP8 route-count snapshot taken by edit_pp8_begin.
     std::vector<std::vector<uint64_t>> edit_pp8_before;
+    bool edit_pp8_enabled = false;
 #ifdef NC_ADA
+    bool k23_enabled = false;
     bool edit_pp8_armed = false;
 #endif  // NC_ADA
 
@@ -2873,11 +2875,7 @@ struct NcEngine::Impl {
             // the library indexer (internal selection). STRATA_NC_IDX_FAST=0 disables the fast path.
             static const bool idx_fast = []() { const char* e = std::getenv("STRATA_NC_IDX_FAST"); return !e || std::atoi(e) != 0; }();
             const int max_kv_all = pos_start + T;
-            static const bool split = k23::enabled(std::getenv("STRATA_NC_K23"));
-            const bool try_split = split && dispatch && !is_gguf && !mtp.loaded &&
-                gpus.size() == 1 && !peer.active() && !capturing && g.sm_version == 89 &&
-                cfg.num_experts == 512 && cfg.num_experts_per_tok == 10 &&
-                cfg.num_moe_layers == 28 && cfg.expert_latent_dim == 768;
+            const bool try_split = k23_enabled && dispatch && !capturing;
             int dyn_tile = 64;
             if (idx_fast && g.d_idx_scores_elems > 0 && max_kv_all > 0) {
                 const size_t fit = g.d_idx_scores_elems / (size_t)max_kv_all;
@@ -4988,10 +4986,6 @@ NcHostLink nc_probe_host_link(int dev) {
 }
 
 bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
-#if !defined(STRATA_USE_HIP)
-    if (const char* warning = edit_pp8::quality_warning(std::getenv("STRATA_NC_EDIT_PP8")))
-        std::fputs(warning, stderr);
-#endif
 #ifdef NC_ADA
     nc_sm89_toggles_print(); // Phase 8: resolved toggle table, once per load
 #endif  // NC_ADA
@@ -6358,6 +6352,21 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             return false;
         }
     }
+    const bool unsupported = impl_->is_gguf || impl_->mtp.loaded || has_mmproj();
+    bool nano_defaults = false;
+#ifdef NC_ADA
+    nano_defaults = k23::native_ada(cfg_, impl_->gpus.front().sm_version, impl_->gpus.size(),
+                                    impl_->peer.active(), unsupported || opts.elastic);
+    impl_->k23_enabled = nano_defaults && k23::enabled(std::getenv("STRATA_NC_K23"));
+#endif
+#if !defined(STRATA_USE_HIP)
+    const char* pp8 = std::getenv("STRATA_NC_EDIT_PP8");
+    impl_->edit_pp8_enabled = edit_pp8::env_enabled(pp8, nano_defaults);
+    if (const char* warning = edit_pp8::quality_warning(pp8, nano_defaults))
+        std::fputs(warning, stderr);
+#endif
+    placement_.ram_cache = ram_cache::resolve(opts_, std::getenv("STRATA_NC_RAM_CACHE"),
+                                              nano_defaults, unsupported);
     reset_state();
 
 #ifdef NC_ADA
@@ -6430,7 +6439,7 @@ void NcEngine::edit_pp8_begin(int reused, int rows) {
     impl_->edit_pp8_before.clear();
     impl_->edit_pp8_armed = false;
     if (!edit_pp8::eligible(reused, rows, max_chunk())) return;
-    if (!edit_pp8::env_enabled(std::getenv("STRATA_NC_EDIT_PP8"))) return;
+    if (!impl_->edit_pp8_enabled) return;
     auto& x = *impl_;
     if (x.is_gguf || x.gpus.size() != 1 || x.peer.active() || x.capturing ||
         x.mtp.loaded)
@@ -6439,7 +6448,7 @@ void NcEngine::edit_pp8_begin(int reused, int rows) {
     auto& g = x.gpus.front();
     if (!g.elastic_moes.empty() || g.copy_stream == nullptr) return;
     const int experts = cfg_.num_experts;
-    // Keep this opt-in policy scoped to the validated Nano layout.
+    // Keep explicit overrides scoped to the validated Nano layout too.
     if (experts != 512 || cfg_.num_experts_per_tok != 10 ||
         cfg_.num_moe_layers != 28 || cfg_.expert_latent_dim != 768) return;
     std::vector<std::vector<uint64_t>> snapshot;
@@ -6508,7 +6517,7 @@ void NcEngine::edit_pp8_begin(int reused, int rows) {
     edit_pp8_cancel();
 #if !defined(STRATA_USE_HIP)
     if (!edit_pp8::eligible(reused, rows, max_chunk())) return;
-    if (!edit_pp8::env_enabled(std::getenv("STRATA_NC_EDIT_PP8"))) return;
+    if (!impl_->edit_pp8_enabled) return;
     auto& x = *impl_;
     if (cur_pos_ != 0 || x.is_gguf || x.gpus.size() != 1 || x.peer.active() ||
         x.capturing || x.mtp.loaded || opts_.elastic)
@@ -6753,10 +6762,7 @@ bool NcEngine::save_prefix_checkpoint() {
             return true;
         }
     }
-    const bool park = ram_cache::enabled(std::getenv("STRATA_NC_RAM_CACHE"),
-        opts_.conv_cache_mib, opts_.conv_cache_slots, opts_.conv_cache_spill_mib,
-        cfg_.is_gguf || impl_->mtp.loaded || has_mmproj());
-    if (impl_->checkpoints.size() >= (park ? Impl::kMaxCheckpoints : 4)) {
+    if (impl_->checkpoints.size() >= (placement_.ram_cache ? Impl::kMaxCheckpoints : 4)) {
         impl_->checkpoints.erase(impl_->checkpoints.begin());
     }
     impl_->checkpoints.push_back(std::move(cp));

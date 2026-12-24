@@ -5,8 +5,17 @@
 
 namespace strata::nemochonk::k23 {
 
+// The three fork defaults share the same device and model scope. Resolve
+// after loading the actual model, not from the requested model name.
+template<class Config>
+inline bool native_ada(const Config& cfg, int sm, size_t devices, bool peer, bool unsupported) {
+    return !unsupported && devices == 1 && !peer && sm == 89 &&
+           cfg.num_experts == 512 && cfg.num_experts_per_tok == 10 &&
+           cfg.num_moe_layers == 28 && cfg.expert_latent_dim == 768;
+}
+
 inline bool enabled(const char* value) {
-    return value && value[0] == '1' && value[1] == '\0';
+    return !value || (value[0] == '1' && value[1] == '\0');
 }
 
 inline bool aligned(const void* scores, const void* out, const void* work) {

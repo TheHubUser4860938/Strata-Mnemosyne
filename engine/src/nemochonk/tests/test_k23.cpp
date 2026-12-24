@@ -27,6 +27,14 @@ int main() {
     if (!aligned(data, data, data) || aligned(nullptr, data, data) ||
         aligned(data + 1, data, data) || aligned(data, data + 2, data) ||
         aligned(data, data, data + 3)) return 1;
-    if (enabled(nullptr) || enabled("0") || enabled("11") || !enabled("1")) return 2;
+    if (!enabled(nullptr) || enabled("0") || enabled("") || enabled("11") || !enabled("1")) return 2;
+    struct Layout {
+        int num_experts = 512, num_experts_per_tok = 10, num_moe_layers = 28, expert_latent_dim = 768;
+    } nano;
+    if (!native_ada(nano, 89, 1, false, false) || native_ada(nano, 86, 1, false, false) ||
+        native_ada(nano, 89, 2, false, false) || native_ada(nano, 89, 1, true, false) ||
+        native_ada(nano, 89, 1, false, true)) return 3;
+    nano.num_moe_layers = 40;
+    if (native_ada(nano, 89, 1, false, false)) return 4;
     return 0;
 }

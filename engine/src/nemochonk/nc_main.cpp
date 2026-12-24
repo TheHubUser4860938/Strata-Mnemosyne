@@ -126,9 +126,9 @@ void print_usage() {
         "  --vram-reserve-gb F    VRAM headroom per GPU in GiB (default: 0.375)\n"
         "  --elastic 0|1          Enable CUDA VMM elastic KV <-> experts VRAM borrowing (default: 0)\n"
         "  --kv-init N            Initial mapped KV tokens with --elastic or --kv-resident (default: 4096)\n"
-        "  --conversation-cache-mib N   RAM parking budget with STRATA_NC_RAM_CACHE=1 (default: 0, off)\n"
-        "  --conversation-cache-slots N  Maximum parked snapshots (default: 4)\n"
-        "  --conversation-cache-min-tokens N  Minimum length to park (default: 1024)\n"
+        "  --conversation-cache-mib N   RAM parking budget (eligible Ada Nano: 512, otherwise 0; 0 disables)\n"
+        "  --conversation-cache-slots N  Maximum parked snapshots (Ada Nano: 2, otherwise 4)\n"
+        "  --conversation-cache-min-tokens N  Minimum length to park (Ada Nano: 16, otherwise 1024)\n"
         "  --kv-resident N        Nano Q8_0 on one CUDA GPU: keep N tokens of K/V in VRAM, rounded up to pages;\n"
         "                         use pinned RAM beyond that. Index stays in VRAM (default: 0 = all VRAM).\n"
         "  --kv bf16|q8_0|q4_0    DSA K/V cache quantization format (default: bf16)\n"
@@ -305,9 +305,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
 
     const size_t conv_budget = (size_t)std::max<int64_t>(0, opts.conv_cache_mib) * 1024 * 1024;
     const size_t spill_budget = (size_t)std::max<int64_t>(0, opts.conv_cache_spill_mib) * 1024 * 1024;
-    const bool ram_only = ram_cache::enabled(std::getenv("STRATA_NC_RAM_CACHE"), conv_budget,
-        opts.conv_cache_slots, opts.conv_cache_spill_mib,
-        cfg.is_gguf || pl.mtp_loaded || eng.has_mmproj());
+    const bool ram_only = pl.ram_cache;
     ram_cache::Ring ram(conv_budget, opts.conv_cache_slots);
     auto switch_ram = [&](const std::vector<int>& ids) {
         std::string why;
@@ -629,7 +627,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
 
                 eng.reset_stats();
                 auto t0 = std::chrono::steady_clock::now();
-                eng.edit_pp8_begin(reused, delta);  // STRATA_NC_EDIT_PP8: no-op unless opted in
+                eng.edit_pp8_begin(reused, delta);
                 int off = 0;
                 while (off < delta) {
                     if (is_stopped()) {
@@ -967,7 +965,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (do_serve) return run_serve(eng, opts);
+    if (do_serve) return run_serve(eng, eng.options());
     if (http_port > 0) {
         http_cfg.port = http_port;
         http_cfg.default_reasoning_effort = reasoning_effort;

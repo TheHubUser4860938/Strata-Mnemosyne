@@ -47,9 +47,10 @@ struct NcEngineOpts {
     int lookup_min_match = 0;           // --lookup N: suffix-lookup min match (0 = off, 3 = recommended)
     int lookup_max_t = 5;               // --lookup-max-t N: max suffix-lookup draft tokens (1..5)
     bool elastic = false;               // --elastic: CUDA VMM dynamic KV <-> experts borrowing
-    int64_t conv_cache_mib = 0;         // --conversation-cache-mib: RAM budget for parked conversation snapshots (0 = off)
-    int conv_cache_slots = 4;           // --conversation-cache-slots: parked snapshots kept
-    int conv_cache_min_tokens = 1024;   // --conversation-cache-min-tokens: shortest conversation worth parking
+    // -1 means omitted: resolve after the model and devices are known. Zero is explicit.
+    int64_t conv_cache_mib = -1;
+    int conv_cache_slots = -1;
+    int conv_cache_min_tokens = -1;
     int64_t conv_cache_spill_mib = 0;   // --conversation-cache-spill-mib: disk budget for evicted snapshots (0 = none)
     int kv_init_tokens = 4096;          // --kv-init: initial mapped KV tokens with VMM
     int kv_resident_tokens = 0;         // --kv-resident: device prefix before pinned host K/V; 0 = all device
@@ -142,6 +143,7 @@ struct NcPlacementSummary {
     bool peer_direct_signal = false;
     bool mtp_loaded = false;
     bool eprof_loaded = false;
+    bool ram_cache = false;
 };
 
 
@@ -388,6 +390,7 @@ public:
                          std::vector<int>& out_tokens, std::string& err, const NcDraftConsumer& consume = {});
 
     const NcConfig& config() const { return cfg_; }
+    const NcEngineOpts& options() const { return opts_; }
     const NcPlacementSummary& placement() const { return placement_; }
     const NcStats& stats() const { return stats_; }
     void reset_stats() { stats_.reset(); }

@@ -10,7 +10,7 @@ debugging and are kept in `terminal/data/settings-register.json`.
 A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`
 puts it in the model's run configuration.
 
-## Switches you can turn on (812)
+## Switches you can turn on (810)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -486,9 +486,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_NC_CPU_SIGNAL` | on / off | NVIDIA | [NEMOCHONK.md](NEMOCHONK.md) |
 | `STRATA_NC_CPU_ZEROCOPY` | on / off | NVIDIA | [NEMOCHONK.md](NEMOCHONK.md) |
 | `STRATA_NC_CUDA_GRAPH` | number | NVIDIA and AMD | - |
-| `STRATA_NC_EDIT_PP8` | on / off | NVIDIA | [NEMOCHONK.md](NEMOCHONK.md) |
 | `STRATA_NC_KV_STAGE` | on / off | NVIDIA | [NEMOCHONK.md](NEMOCHONK.md) |
-| `STRATA_NC_RAM_CACHE` | on / off | NVIDIA and AMD | [NEMOCHONK.md](NEMOCHONK.md) |
 | `STRATA_NC_SIGNED_W1` | on / off | NVIDIA | [NEMOCHONK.md](NEMOCHONK.md) |
 | `STRATA_NC_SM89_COLD_FIRST` | on / off | NVIDIA | [NEMOCHONK.md](NEMOCHONK.md) |
 | `STRATA_NC_SM89_CPU_ZEROCOPY` | on / off | NVIDIA | [NEMOCHONK.md](NEMOCHONK.md) |
@@ -829,7 +827,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_XTX_Q4` | on / off | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_ZERO_COPY_COMBINE` | number | NVIDIA and AMD | - |
 
-## Switches that go back to earlier behaviour (311)
+## Switches that go back to earlier behaviour (314)
 
 These behaviours are on by default. Setting the switch returns the earlier behaviour; the notes in the register say which
 version made it the default.
@@ -1016,6 +1014,9 @@ version made it the default.
 | `STRATA_MTP_BATCH_F16` | on / off | NVIDIA and AMD, Intel Arc | v0.2.16 | - |
 | `STRATA_MTP_BATCH_RING` | on / off | NVIDIA and AMD, Intel Arc | v0.2.16 | - |
 | `STRATA_NAN_GUARD` | number | NVIDIA and AMD | v0.2.16 | [DETAILS.md](DETAILS.md) |
+| `STRATA_NC_EDIT_PP8` | on / off | NVIDIA | - | [NEMOCHONK.md](NEMOCHONK.md) |
+| `STRATA_NC_K23` | on / off | NVIDIA | - | [NEMOCHONK.md](NEMOCHONK.md) |
+| `STRATA_NC_RAM_CACHE` | on / off | NVIDIA and AMD | - | [NEMOCHONK.md](NEMOCHONK.md) |
 | `STRATA_NO_DOT_X4` | on / off | CPU | v0.2.20 | - |
 | `STRATA_NO_IQ512` | on / off | CPU | v0.2.16 | - |
 | `STRATA_NO_KQ512` | on / off | CPU | v0.2.17 | [DETAILS.md](DETAILS.md) |

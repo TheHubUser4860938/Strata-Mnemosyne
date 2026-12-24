@@ -104,6 +104,34 @@ static void check_refs() {
 }
 
 int main() {
+    struct Options {
+        int64_t conv_cache_mib = -1;
+        int conv_cache_slots = -1, conv_cache_min_tokens = -1;
+        int64_t conv_cache_spill_mib = 0;
+    };
+    Options opts;
+    check(resolve(opts, nullptr, true, false) && opts.conv_cache_mib == 512 &&
+          opts.conv_cache_slots == 2 && opts.conv_cache_min_tokens == 16, "Nano sharing defaults");
+    for (const char* flag : {"0", "", "true", "11"}) {
+        opts = {};
+        check(!resolve(opts, flag, true, false) && opts.conv_cache_mib == 0, "do not enable legacy parking");
+    }
+    opts = {};
+    check(!resolve(opts, nullptr, false, false) && opts.conv_cache_mib == 0 &&
+          opts.conv_cache_slots == 4 && opts.conv_cache_min_tokens == 1024, "non-Ada defaults");
+    opts = {};
+    check(!resolve(opts, "1", true, true) && opts.conv_cache_mib == 0, "unsupported cannot auto-park");
+    opts = {0, 2, 0};
+    check(!resolve(opts, nullptr, true, false) && !opts.conv_cache_mib, "explicit zero budget");
+    opts = {-1, 0, 0};
+    check(!resolve(opts, nullptr, true, false) && !opts.conv_cache_slots, "explicit zero slots");
+    opts = {777, 5, 0};
+    check(resolve(opts, nullptr, true, false) && opts.conv_cache_mib == 777 &&
+          opts.conv_cache_slots == 5 && opts.conv_cache_min_tokens == 0, "preserve overrides");
+    opts = {777, 5, 0, 128};
+    check(!resolve(opts, nullptr, true, false) && opts.conv_cache_mib == 777, "preserve spill path");
+    opts = {777};
+    check(resolve(opts, "1", false, false) && opts.conv_cache_slots == 4, "explicit legacy opt-in");
     check_preflight();
     check_refs();
     check(enabled("1", 10, 1, 0, false), "enabled only with RAM");
