@@ -305,6 +305,11 @@ void Pack::close() {
 #endif
 }
 
+// Validate each span in its own section before adding the section base.
+static bool fits_span(uint64_t off, uint64_t bytes, uint64_t capacity) {
+    return off <= capacity && bytes <= capacity - off;
+}
+
 bool Pack::open(const std::string& p, std::string& err) {
     close();
     path = p;
@@ -344,7 +349,7 @@ bool Pack::open(const std::string& p, std::string& err) {
         const uint8_t* e = map + 0x20 + 64 * i;
         sec_off[i] = rd64(e);
         sec_len[i] = rd64(e + 8);
-        if (sec_off[i] + sec_len[i] > size) { err = "section " + std::to_string(i) + " beyond end of file"; return false; }
+        if (!fits_span(sec_off[i], sec_len[i], size)) { err = "section " + std::to_string(i) + " beyond end of file"; return false; }
     }
     // Section 0: zstd manifest (+ skippable padding frame)
     {
@@ -374,10 +379,14 @@ bool Pack::open(const std::string& p, std::string& err) {
             if (const Json* v = j.get("format")) t.fmt = v->str;
             t.code = code_from_name(t.fmt);
             if (const Json* v = j.get("shape")) for (auto& d : v->arr) t.shape.push_back(d.i64());
-            if (const Json* v = j.get("offset")) t.off = sec_off[1] + (uint64_t)v->i64();
+            const Json* offset = j.get("offset");
+            if (offset) t.off = (uint64_t)offset->i64();
             if (const Json* v = j.get("bytes")) t.bytes = (uint64_t)v->i64();
             if (const Json* v = j.get("fwht128")) t.fwht = v->b;
-            if (t.off + t.bytes > size) { err = "tensor " + t.name + " beyond end of file"; return false; }
+            if (!offset || !fits_span(t.off, t.bytes, sec_len[1])) {
+                err = "tensor " + t.name + " outside Section 1"; return false;
+            }
+            t.off += sec_off[1];
             index[t.name] = (int)tensors.size();
             tensors.push_back(std::move(t));
         }
@@ -395,16 +404,19 @@ bool Pack::open(const std::string& p, std::string& err) {
             Expert& x = experts[i];
             x.c1 = r[2]; x.c2 = r[3];
             x.flags = rd16(r + 6);
-            x.off = sec_off[4] + rd64(r + 8);
+            const uint64_t offset = rd64(r + 8);
             x.bytes = rd32(r + 0x10);
             x.w2off = rd32(r + 0x14);
+            if (!fits_span(offset, x.bytes, sec_len[4]) || x.w2off > x.bytes) {
+                err = "invalid expert slab in Section 4"; return false;
+            }
+            x.off = sec_off[4] + offset;
             x.w2_file_off = x.off + x.w2off;
             x.w1_raw_bytes = x.w2off;
             x.w2_raw_bytes = x.bytes - x.w2off;
             x.lid = rd32(r + 0x18);
             uint32_t pb = rd32(r + 0x1C);
             std::memcpy(&x.p_hit, &pb, 4);
-            if (x.off + x.bytes > sec_off[4] + sec_len[4]) { err = "expert slab beyond Section 4"; return false; }
         }
     }
     // nc-vast: the routing prior used for the residency order is the Section 2 blob `strp_prior_f32` (float32 [moe layers x experts],
@@ -421,7 +433,7 @@ bool Pack::open(const std::string& p, std::string& err) {
             const Json* of = item.get("offset");
             const Json* by = item.get("bytes");
             const uint64_t o = of ? (uint64_t)of->i64() : 0, nb = by ? (uint64_t)by->i64() : 0;
-            if (nb != need || o + nb > sec_len[2]) return;
+            if (nb != need || !fits_span(o, nb, sec_len[2])) return;
             for (size_t i = 0; i < experts.size(); ++i) {
                 uint32_t pb = rd32(map + sec_off[2] + o + i * 4);
                 std::memcpy(&experts[i].p_hit, &pb, 4);
