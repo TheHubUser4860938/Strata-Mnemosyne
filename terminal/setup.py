@@ -8996,14 +8996,44 @@ def source_version() -> str:
     return m.group(1) if m else "0"
 
 
-def binary_engine_version(exe) -> str | None:
-    """The version compiled into an engine binary (the `engine=X.Y.Z` line it prints at start; 0.1.13 and newer carry
-    it), read from the file without running it.  None: unreadable, or a binary without it."""
+def _version_tuple(version) -> tuple:
+    """(0, 1, 93) for a strict 3/4-number version string (stripped); () otherwise, so bad stamps fall through."""
+    s = str(version or "").strip()
+    return tuple(int(x) for x in s.split(".")) if re.fullmatch(r"\d+\.\d+\.\d+(?:\.\d+)?", s) else ()
+
+
+def _engine_stem(exe) -> str:
+    """Lowercased program name without .exe, splitting on both separators."""
+    name = str(exe or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _resolve_component_exe(value, cfg=None) -> Path | None:
+    """Probe-resolve a component reference to its binary, or None (EngineMissing/ComponentProblem: RuntimeError/ValueError)."""
     try:
-        m = re.search(rb"engine=(\d+\.\d+\.\d+(?:\.\d+)?)\n", Path(exe).read_bytes())
+        got = engine_component.expand(value, cfg, full=False)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return Path(got) if got else None
+
+
+def binary_engine_version(exe, *, legacy=False) -> str | None:
+    """Version in the binary without running it: `engine=<v>` or a literal `<program> <v>`; None if absent/unreadable."""
+    stem = _engine_stem(exe)
+    ver = rb"(\d+\.\d+\.\d+(?:\.\d+)?)"
+    patterns = [rb"engine=" + ver + rb"\n"]
+    if stem and stem != "strata":
+        patterns.append(re.escape(stem.encode()) + rb" " + ver + rb"(?![0-9.])")
+    try:
+        data = Path(exe).read_bytes()
     except OSError:
         return None
-    return m.group(1).decode() if m else None
+    for pat in patterns:
+        m = re.search(pat, data)
+        if m:
+            return m.group(1).decode()
+    # Only the generic binary used to ship without a version before 0.1.13.
+    return "0.1.12" if legacy and stem == "strata" else None
 
 
 def stale_binary(exe) -> bool:
@@ -9015,37 +9045,57 @@ def stale_binary(exe) -> bool:
 
 
 def engine_version(exe: Path) -> tuple:
-    """The version in the engine folder's BUILD.json, or else the one compiled into the binary.  A locally compiled
-    engine is not necessarily the source's version: when compiling a `git pull` fails, the previous engine is kept
-    (issue #49)."""
-    try:
-        meta = json.loads((Path(exe).parent / "BUILD.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        meta = {}
-    v = str(meta.get("version") or "")
-    if not v:                                          # the version compiled into the binary: 0.1.13 and newer
-        try:                                           # carry it, so a binary without it is older
-            m = re.search(rb"engine=(\d+\.\d+\.\d+(?:\.\d+)?)\n", Path(exe).read_bytes())
-            v = m.group(1).decode() if m else "0.1.12"
-        except OSError:
-            v = "0"
-    return tuple(int(x) for x in v.split(".")[:4] if x.isdigit())
+    """That exe's own version: BUILD.json, else engine-component.json, else the binary. () = unknown."""
+    text = str(exe or "")
+    if engine_component.is_reference(text):      # str() first: a Path("component:...") must not fall back to ./BUILD.json
+        resolved = _resolve_component_exe(text)
+        return engine_version(resolved) if resolved is not None else ()
+    if not text.strip() or text == ".":
+        return ()
+    exe = Path(text)
+    for record in ("BUILD.json", "engine-component.json"):
+        try:
+            meta = json.loads((exe.parent / record).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict):
+            continue
+        v = _version_tuple(meta.get("version"))
+        if v:
+            return v
+    return _version_tuple(binary_engine_version(exe, legacy=True))
+
+
+def _sycl_engine_version(cfg: dict) -> tuple:
+    """#4544: stamp (engine-sycl/BUILD.json) if valid, else the launcher's binary (STRATA_SYCL_BIN). () = unknown."""
+    stamped = _version_tuple(engine_version_of(ROOT / "engine-sycl"))
+    if stamped:
+        return stamped
+    env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
+    rel = env.get("STRATA_SYCL_BIN") or os.environ.get("STRATA_SYCL_BIN") or "build-sycl-aot/strata"
+    binary = ROOT / rel
+    return engine_version(binary) if binary.is_file() else ()
 
 
 def config_engine_version(cfg: dict) -> tuple:
-    """#4544: the version of the engine a run config starts.  On an Intel (SYCL) install the config's exe is the launcher script
-    sycl/serve/strata-sycl.sh, which carries no version (engine_version read it as 0.1.12 and every --update ended with "the engine
-    was NOT updated"): the folder setup_intel.py stamps (engine-sycl/BUILD.json) says it, else the binary the launcher runs
-    (STRATA_SYCL_BIN from the config's env or this environment, default build-sycl-aot/strata).  Nothing readable: () = unknown."""
-    exe = Path(str(cfg.get("exe") or ""))
-    if cfg.get("backend") != "sycl" and exe.name != "strata-sycl.sh":
-        return engine_version(exe)
-    stamped = engine_version_of(ROOT / "engine-sycl")
-    if stamped != "?":
-        return tuple(int(x) for x in stamped.split(".")[:4] if x.isdigit())
-    rel = (cfg.get("env") or {}).get("STRATA_SYCL_BIN") or os.environ.get("STRATA_SYCL_BIN") or "build-sycl-aot/strata"
-    binary = ROOT / rel
-    return engine_version(binary) if binary.is_file() else ()
+    """Version of the engine this config starts, from that engine itself (component references resolve to their
+    own package; a SYCL launcher script reads `_sycl_engine_version`, #4544). () = unknown."""
+    if not isinstance(cfg, dict):
+        return ()
+    exe_text = cfg.get("exe")
+    if not isinstance(exe_text, str) or not exe_text.strip():
+        return ()
+    backend = cfg.get("backend") if isinstance(cfg.get("backend"), str) else None
+    if engine_component.is_reference(exe_text):
+        resolved = _resolve_component_exe(exe_text, cfg)
+        return engine_version(resolved) if resolved is not None else ()
+    exe = Path(exe_text)
+    if _engine_stem(exe_text) == "strata-sycl.sh" or (backend == "sycl" and exe.suffix.lower() in (".sh", ".bat", ".cmd")):
+        return _sycl_engine_version(cfg)
+    ver = engine_version(exe)
+    if ver or backend != "sycl":
+        return ver
+    return _sycl_engine_version(cfg)
 
 
 def is_wsl() -> bool:
@@ -9214,7 +9264,7 @@ def upgrade_config(cfg_path: Path, cfg: dict) -> dict:
     KV streaming is dropped: its RAM copy must be pinned, and the driver pins only about 1 GB there."""
     a = cfg.get("args", [])
     changed = False
-    ver = engine_version(cfg["exe"]) if "--prefill" in a else (0, 0, 0)
+    ver = config_engine_version(cfg) if "--prefill" in a else (0, 0, 0)
     if "--prefill" in a and a[a.index("--prefill") + 1] == "2048" and ver >= (0, 1, 13):
         a[a.index("--prefill") + 1] = "auto"
         changed = True
@@ -9596,18 +9646,56 @@ def update_install(have: list, a) -> int:
                  f"or `strata models reset {cfg_path.stem[len('strata-'):]}` to start it from the current defaults")
         else:
             ok(f"{cfg.get('model_name', cfg_path.stem)}: up to date")
-    ver = config_engine_version(json.loads(have[0].read_text(encoding="utf-8-sig")))
+    # Judge the configs as left on disk by the refresh above, deduping probes per exe/backend/env. The generic
+    # engine (the one update_installed_engine manages) carries the verdict; a known-stale shape engine gets its
+    # own model-specific warning instead of the generic/internet one.
+    managed_versions, shape_versions, cache = [], {}, {}
+    for cfg_path in have:
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(cfg, dict):
+            continue
+        env = cfg.get("env") if isinstance(cfg.get("env"), dict) else {}
+        exe = cfg.get("exe") if isinstance(cfg.get("exe"), str) else ""
+        devices = engine_component.cuda_devices_of_config(cfg) if engine_component.is_reference(exe) else None
+        key = (exe, str(cfg.get("backend")), str(env.get("STRATA_SYCL_BIN")), tuple(devices or ()))
+        if key not in cache:
+            cache[key] = config_engine_version(cfg)
+        ver = cache[key]
+        if not any(ver):
+            continue
+        if engine_component.is_reference(exe):
+            comp, prog = engine_component.split_reference(exe)
+            managed = comp in ("", engine_component.COMPONENT_ID) and prog in ("", "strata")
+        else:
+            managed = _engine_stem(exe) in ("strata", "strata-sycl.sh")
+        if managed:
+            managed_versions.append(ver)
+        else:
+            label = str(cfg.get("model_name") or cfg_path.stem[len("strata-"):])
+            shape_versions[label, exe] = ver
+    oldest = min(managed_versions, default=())
+    stale_managed = oldest if oldest and oldest < MIN_ENGINE else None
     say()
     start = "START-HERE.bat" if WIN else "./setup.sh"
-    if any(ver) and tuple(ver) < MIN_ENGINE:             # #3653: the engine step failed above; "updated" would be untrue
-        warn(f"Strata's files are updated, but the engine was NOT: it is still {'.'.join(map(str, ver))} and this Strata wants "
+    for (label, _), ver in shape_versions.items():
+        if ver >= MIN_ENGINE:
+            continue
+        warn(f"{label}: its engine is version {'.'.join(map(str, ver))}, but this Strata wants "
+             f"{'.'.join(map(str, MIN_ENGINE))} or newer. Run {start} again for this model to fetch its own engine"
+             + ("; the Strata engine itself is up to date." if managed_versions and stale_managed is None else "."))
+    if stale_managed is not None:             # #3653: the engine step failed above; "updated" would be untrue
+        warn(f"Strata's files are updated, but the engine was NOT: it is still {'.'.join(map(str, stale_managed))} and this Strata wants "
              f"{'.'.join(map(str, MIN_ENGINE))} or newer. The model still starts with the old engine.")
         say(f"  Next step: check the internet connection (and that the model window is closed), then run {'START-HERE.bat --update' if WIN else './setup.sh --update'} again; "
             "the line above this one says why the engine was not fetched.")
         return 0
     for live_port in live_local_servers(have):
         warn(f"A Strata server is still running on 127.0.0.1:{live_port} using the previous version — restart it to apply this update.")
-    ok("Strata is updated" + (f" (engine {'.'.join(map(str, ver))})" if any(ver) else "") +
+    report = oldest or min((v for v in shape_versions.values() if v >= MIN_ENGINE), default=())
+    ok("Strata is updated" + (f" (engine {'.'.join(map(str, report))})" if any(report) else "") +
        f". Start the model with {start} when you want it.")
     return 0
 

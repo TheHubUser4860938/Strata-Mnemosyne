@@ -862,7 +862,7 @@ int main(int argc, char** argv) {
             return argv[++i];
         };
         if (a == "--help" || a == "-h") { print_usage(); return 0; }
-        else if (a == "--version") { std::printf("strata-nemochonk %s\n", NEMOCHONK_VERSION); return 0; }
+        else if (a == "--version") { std::puts("strata-nemochonk " NEMOCHONK_VERSION); return 0; }
         else if (a == "--info") do_info = true;
         else if (a == "--bench") do_bench = true;
         else if (a == "--serve") do_serve = true;

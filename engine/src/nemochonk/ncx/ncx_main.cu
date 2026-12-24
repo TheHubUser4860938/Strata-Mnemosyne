@@ -5237,9 +5237,9 @@ int main(int argc, char** argv) {
     // strata-nemochonk compatible entry points: --version, --info FILE [--kv], --serve (flags in any order)
     if (std::string(argv[1]) == "--version" || std::string(argv[1]) == "-v") {
 #if defined(STRATA_USE_HIP)
-        std::printf("strata-nemochonk %s (ncx runtime, NemoChonk .strata v3.1, HIP)\n", NCX_VERSION);
+        std::puts("strata-nemochonk " NCX_VERSION " (ncx runtime, NemoChonk .strata v3.1, HIP)");
 #else
-        std::printf("strata-nemochonk %s (ncx runtime, NemoChonk .strata v3.1, CUDA)\n", NCX_VERSION);
+        std::puts("strata-nemochonk " NCX_VERSION " (ncx runtime, NemoChonk .strata v3.1, CUDA)");
 #endif
         return 0;
     }
