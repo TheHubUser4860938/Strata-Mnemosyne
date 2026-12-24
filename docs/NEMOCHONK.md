@@ -46,9 +46,15 @@ tiles and rows, and nonzero `shared_checkpoints` followed by a restore.
 These are experimental fork defaults. PP8 and K23 missed prior
 numerical checks. In a Nano development comparison, PP8 changed
 the top token at two positions; 16 of 390 positions failed the
-top-token or KL check. These were not 390 graded answers. A small
-graded comparison on the Nano branch found no paired answer loss.
-That does not establish general equivalence or a speedup.
+top-token or KL check. These were not 390 graded answers.
+
+On this branch, one 14-question greedy check scored 8/14 with the
+defaults and 9/14 with all three switches off (RTX 4090, CUDA 13.5
+Release, Nano Derisked safetensors, 74 expert slots per layer). Only
+MMLU-Pro 8155 changed. The key accepts H, but J has the same maximum
+cardinality. The raw scores above use the key as written. K23 did
+not run on these short prompts. This check does not establish general
+equivalence or a speedup.
 
 ## Multi-GPU, Multi-SM CUDA & Cross-CPU Compatibility Matrix
 
