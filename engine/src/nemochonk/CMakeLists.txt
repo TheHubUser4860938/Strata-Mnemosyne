@@ -330,6 +330,17 @@ target_compile_definitions(ncx_zstd PRIVATE ZSTD_DISABLE_ASM=1)
 add_library(ncx_pack STATIC ncx/ncx_pack.cpp)
 target_link_libraries(ncx_pack PRIVATE ncx_zstd Threads::Threads)
 
+if(NOT NEMOCHONK_HIP)
+  # Host storage inspection only. Neither runtime depends on this target.
+  add_library(nc_weight_plan STATIC EXCLUDE_FROM_ALL nc_load_plan.cpp)
+  target_include_directories(nc_weight_plan PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_features(nc_weight_plan PUBLIC cxx_std_17)
+  target_link_libraries(nc_weight_plan PRIVATE ncx_pack)
+  if(NEMOCHONK_ADA)
+    target_compile_definitions(nc_weight_plan PUBLIC NC_ADA=1)
+  endif()
+endif()
+
 add_executable(ncx ncx/ncx_main.cu ncx/ncx_peer.cu ncx/ncx_kernels.cu ncx/ncx_vision.cu ncx/ncx_vision_cpu.cpp ncx/ncx_vision_img.cpp)
 target_include_directories(ncx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ncx ${_engine_root}/third_party/stb)
 target_link_libraries(ncx PRIVATE nemochonk_core ncx_pack)
