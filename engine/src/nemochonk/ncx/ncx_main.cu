@@ -5123,11 +5123,11 @@ int cmd_s5check(const std::string& model) {
     ncx::Pack pk;
     std::string err;
     if (!pk.open(model, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    if (pk.s5.empty()) { std::printf("no Section 5 records\n"); return 1; }
     CK(cudaSetDevice(0));
     uint8_t* d_e8p = nullptr;
     CK(cudaMalloc(&d_e8p, 2048));
     if (pk.have_e8p) CK(cudaMemcpy(d_e8p, pk.e8p, 2048, cudaMemcpyHostToDevice));
-    if (pk.s5.empty()) { std::printf("no Section 5 records\n"); return 1; }
     const float* x = (const float*)(pk.s5_blob + pk.s5_x_off);
     int bad = 0;
     for (auto& r : pk.s5) {
@@ -5173,6 +5173,7 @@ int cmd_s5check(const std::string& model) {
         cudaFree(d_enc);
         cudaFree(d_out);
     }
+    cudaFree(d_e8p);
     std::printf("s5check: %s\n", bad ? "FAIL" : "PASS");
     return bad ? 1 : 0;
 }
