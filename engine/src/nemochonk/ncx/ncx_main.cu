@@ -5128,7 +5128,8 @@ int cmd_s5check(const std::string& model) {
     uint8_t* d_e8p = nullptr;
     CK(cudaMalloc(&d_e8p, 2048));
     if (pk.have_e8p) CK(cudaMemcpy(d_e8p, pk.e8p, 2048, cudaMemcpyHostToDevice));
-    const float* x = (const float*)(pk.s5_blob + pk.s5_x_off);
+    // The variable-length JSON header need not end on a scalar boundary.
+    const uint8_t* x = pk.s5_blob + pk.s5_x_off;
     int bad = 0;
     for (auto& r : pk.s5) {
         const int n = r.n_elems;
@@ -5140,11 +5141,12 @@ int cmd_s5check(const std::string& model) {
         ncx::launch_decode_f32(r.code_id, d_enc, 1, n, false, d_e8p, d_out, 0);
         std::vector<float> dec((size_t)n);
         CK(cudaMemcpy(dec.data(), d_out, (size_t)n * 4, cudaMemcpyDeviceToHost));
-        const uint16_t* ref16 = (const uint16_t*)(pk.s5_blob + r.dec_off);
+        const uint8_t* ref16 = pk.s5_blob + r.dec_off;
         double maxd = 0, maxref = 0;
         for (int i = 0; i < n; ++i) {
             // fp16 -> float
-            uint16_t h = ref16[i];
+            uint16_t h;
+            std::memcpy(&h, ref16 + (size_t)i * sizeof(h), sizeof(h));
             uint32_t sgn = (h & 0x8000u) << 16, e = (h >> 10) & 31, m = h & 1023, bits;
             if (e == 0) { float f = std::ldexp((float)m, -24); std::memcpy(&bits, &f, 4); bits |= sgn; }
             else bits = sgn | ((e + 112) << 23) | (m << 13);
@@ -5154,7 +5156,8 @@ int cmd_s5check(const std::string& model) {
             maxref = std::max(maxref, (double)std::fabs(rf));
         }
         double dot = 0, doth = 0;
-        std::vector<float> xh(x, x + n);
+        std::vector<float> xh((size_t)n);
+        std::memcpy(xh.data(), x, xh.size() * sizeof(float));
         for (int cb2 = 0; cb2 < n; cb2 += 128) {
             for (int len = 1; len < 128; len <<= 1)
                 for (int i = 0; i < 128; i += 2 * len)
@@ -5165,7 +5168,12 @@ int cmd_s5check(const std::string& model) {
                     }
             for (int i = 0; i < 128; ++i) xh[cb2 + i] *= 0.08838834764831845f;
         }
-        for (int i = 0; i < n; ++i) { dot += (double)dec[(size_t)i] * x[i]; doth += (double)dec[(size_t)i] * xh[(size_t)i]; }
+        for (int i = 0; i < n; ++i) {
+            float xi;
+            std::memcpy(&xi, x + (size_t)i * sizeof(xi), sizeof(xi));
+            dot += (double)dec[(size_t)i] * xi;
+            doth += (double)dec[(size_t)i] * xh[(size_t)i];
+        }
         const bool ok = maxd <= 2e-3 * std::max(1.0, maxref) && std::fabs(dot - r.dot_f32) < 5e-3 && std::fabs(doth - r.dot_fwht) < 5e-3;
         std::printf("%-7s code=%d n=%d max|dec-ref16|=%.3e (max|ref|=%.3f) dot=%.5f (want %.5f) dot_fwht=%.5f (want %.5f) %s\n", r.code.c_str(),
                     r.code_id, n, maxd, maxref, dot, r.dot_f32, doth, r.dot_fwht, ok ? "OK" : "MISMATCH");
