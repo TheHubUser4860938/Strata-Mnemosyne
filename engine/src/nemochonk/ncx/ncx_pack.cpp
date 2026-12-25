@@ -35,6 +35,7 @@ struct P {
     const char* s;
     const char* e;
     std::string err;
+    bool finite_only = false;
     void ws() { while (s < e && (*s == ' ' || *s == '\n' || *s == '\r' || *s == '\t')) ++s; }
     bool fail(const char* m) { if (err.empty()) err = m; return false; }
     bool lit(const char* w) {
@@ -119,12 +120,14 @@ struct P {
         if (lit("true")) { j.type = Json::Bool; j.b = true; return true; }
         if (lit("false")) { j.type = Json::Bool; j.b = false; return true; }
         if (lit("null")) { j.type = Json::Null; return true; }
-        if (lit("NaN")) { j.type = Json::Num; j.num = 0; return true; }
-        if (lit("Infinity")) { j.type = Json::Num; j.num = 1e300; return true; }
-        if (lit("-Infinity")) { j.type = Json::Num; j.num = -1e300; return true; }
+        if (!finite_only) {
+            if (lit("NaN")) { j.type = Json::Num; j.num = 0; return true; }
+            if (lit("Infinity")) { j.type = Json::Num; j.num = 1e300; return true; }
+            if (lit("-Infinity")) { j.type = Json::Num; j.num = -1e300; return true; }
+        }
         char* endp = nullptr;
         double d = std::strtod(s, &endp);
-        if (endp == s) return fail("number expected");
+        if (endp == s || (finite_only && !std::isfinite(d))) return fail("number expected");
         s = endp;
         j.type = Json::Num; j.num = d;
         return true;
@@ -329,6 +332,61 @@ static bool fits_span(uint64_t off, uint64_t bytes, uint64_t capacity) {
     return off <= capacity && bytes <= capacity - off;
 }
 
+static bool golden_uint(const Json& obj, const char* field, uint64_t& value) {
+    const auto* v = obj.get(field);
+    if (!v || v->type != Json::Num || v->num < 0 || v->num > 9007199254740991.0 ||
+        std::floor(v->num) != v->num) return false;
+    value = static_cast<uint64_t>(v->num);
+    return true;
+}
+
+// The byte immediately after the JSON is the origin of every vector offset.
+// There is no alignment or padding guarantee, including for FP16 and FP32.
+static bool read_golden(Pack& pack, const uint8_t* section, uint64_t size) {
+    if (size < 4) return false;
+    const uint32_t n = rd32(section);
+    if (!n || !fits_span(4, n, size)) return false;
+    const std::string text(reinterpret_cast<const char*>(section + 4), n);
+    P parser{text.data(), text.data() + n, {}, true};
+    Json header;
+    if (!parser.val(header)) return false;
+    parser.ws();
+    uint64_t x;
+    const auto* records = header.get("records");
+    if (parser.s != parser.e || !golden_uint(header, "x_offset", x) ||
+        !records || records->arr.empty()) return false;
+    const uint64_t bytes = size - 4 - n;
+    std::vector<S5Record> checked;
+    for (const auto& r : records->arr) {
+        const auto* name = r.get("code");
+        const auto* dot = r.get("dot_f32");
+        const auto* rotated = r.get("dot_fwht128");
+        S5Record s;
+        uint64_t id, count;
+        if (!name || !dot || dot->type != Json::Num || !rotated || rotated->type != Json::Num ||
+            !golden_uint(r, "code_id", id) || !golden_uint(r, "n_elems", count) ||
+            !golden_uint(r, "enc_offset", s.enc_off) || !golden_uint(r, "enc_bytes", s.enc_bytes) ||
+            !golden_uint(r, "dec_f16_offset", s.dec_off)) return false;
+        s.code = name->str;
+        s.code_id = code_from_name(s.code);
+        if (!s.code_id || id != uint64_t(s.code_id) || (id == C_S2_E8P && !pack.have_e8p)) return false;
+        // The golden check uses a full FWHT128 and consumes whole codec blocks.
+        const uint64_t group = (id == C_MXFP4 || id == C_Q8_0) ? 128 : 256;
+        if (!count || count > INT32_MAX || count % group ||
+            s.enc_bytes != matrix_bytes(s.code_id, 1, count) ||
+            !fits_span(s.enc_off, s.enc_bytes, bytes) || !fits_span(s.dec_off, count * 2, bytes) ||
+            !fits_span(x, count * 4, bytes)) return false;
+        s.n_elems = int(count);
+        s.dot_f32 = dot->num;
+        s.dot_fwht = rotated->num;
+        checked.push_back(std::move(s));
+    }
+    pack.s5 = std::move(checked);
+    pack.s5_x_off = x;
+    pack.s5_blob = section + 4 + n;
+    return true;
+}
+
 bool Pack::open(const std::string& p, std::string& err) {
     return open_impl(p, err, false);
 }
@@ -492,32 +550,9 @@ bool Pack::open_impl(const std::string& requested, std::string& err, bool strata
         }
         std::fprintf(stderr, "[ncx] routing prior: %s\n", done ? "Section 2 strp_prior_f32" : "NOT FOUND (Section 3 aux field, unreliable)");
     }
-    // Section 5: u32 json_len + json + blob
-    if (sec_len[5] > 4) {
-        const uint8_t* s5p = map + sec_off[5];
-        uint32_t jl = rd32(s5p);
-        if (jl > 0 && jl < sec_len[5]) {
-            Json h;
-            std::string e2;
-            if (json_parse((const char*)s5p + 4, jl, h, e2)) {
-                s5_blob = s5p + 4 + jl;
-                if (const Json* x = h.get("x_offset")) s5_x_off = (uint64_t)x->i64();
-                if (const Json* rs = h.get("records")) {
-                    for (auto& r : rs->arr) {
-                        S5Record s;
-                        if (const Json* v = r.get("code")) s.code = v->str;
-                        if (const Json* v = r.get("code_id")) s.code_id = (int)v->i64();
-                        if (const Json* v = r.get("n_elems")) s.n_elems = (int)v->i64();
-                        if (const Json* v = r.get("enc_offset")) s.enc_off = (uint64_t)v->i64();
-                        if (const Json* v = r.get("enc_bytes")) s.enc_bytes = (uint64_t)v->i64();
-                        if (const Json* v = r.get("dec_f16_offset")) s.dec_off = (uint64_t)v->i64();
-                        if (const Json* v = r.get("dot_f32")) s.dot_f32 = v->num;
-                        if (const Json* v = r.get("dot_fwht128")) s.dot_fwht = v->num;
-                        s5.push_back(s);
-                    }
-                }
-            }
-        }
+    if (sec_len[5] && !read_golden(*this, map + sec_off[5], sec_len[5])) {
+        err = "invalid Section 5 golden vectors";
+        return false;
     }
     return true;
 }
