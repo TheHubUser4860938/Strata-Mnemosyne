@@ -303,6 +303,25 @@ void Pack::close() {
     if (fd >= 0) ::close(fd);
     fd = -1;
 #endif
+    // All offsets, derived data and pointers belong to this mapping only.
+    path.clear();
+    size = 0;
+    profile = 0;
+    std::memset(sec_off, 0, sizeof(sec_off));
+    std::memset(sec_len, 0, sizeof(sec_len));
+    manifest_text.clear();
+    manifest = Json{};
+    tensors.clear();
+    index.clear();
+    layer_ids.clear();
+    moe_ids.clear();
+    n_experts = 0;
+    experts.clear();
+    have_e8p = false;
+    std::memset(e8p, 0, sizeof(e8p));
+    s5.clear();
+    s5_blob = nullptr;
+    s5_x_off = 0;
 }
 
 // Validate each span in its own section before adding the section base.
@@ -318,9 +337,11 @@ bool Pack::open_strata(const std::string& p, std::string& err) {
     return open_impl(p, err, true);
 }
 
-bool Pack::open_impl(const std::string& p, std::string& err, bool strata_only) {
+bool Pack::open_impl(const std::string& requested, std::string& err, bool strata_only) {
+    std::string next_path(requested);  // May refer to our own path.
     close();
-    path = p;
+    path.swap(next_path);
+    const auto& p = path;
 #if defined(_WIN32)
     HANDLE hf = ::CreateFileA(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
