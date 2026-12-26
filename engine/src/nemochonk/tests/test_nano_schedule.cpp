@@ -209,11 +209,18 @@ void check_routes(const ModelPlan& model) {
     }
 }
 
+struct TestPool {
+    using Reduction = CpuMxfp4Pool::Reduction;
+    int workers = 1;
+    Reduction mode = Reduction::Dynamic;
+    int calls = 0;
+    int num_threads() const { return workers; }
+    Reduction reduction() const { return mode; }
+};
+
 // One cold rank per row at the last layer. Its nine contributions must
 // use a single slab and two groups, including the final one-row tail.
-struct ColdRecorder {
-    int calls = 0;
-    int num_threads() const { return 1; }
+struct ColdRecorder : TestPool {
     void run_groups(const CpuExpertGroup* groups, int count, const float* in, float* out,
                     int rows, int width, int inner, float clamp) {
         ++calls;
@@ -231,9 +238,7 @@ struct ColdRecorder {
     }
 };
 
-struct SingleCold {
-    int calls = 0;
-    int num_threads() const { return 1; }
+struct SingleCold : TestPool {
     void run_groups(const CpuExpertGroup* g, int count, const float* in, float* out,
                     int rows, int width, int inner, float clamp) {
         ++calls;
@@ -278,6 +283,16 @@ void check_single_split(const Target& t) {
     auto partial=run_cold(pool,*t.weights,*work,z);
     CHECK(partial && pool.calls==1 && partial->tasks==3 && partial->groups==3);
     CHECK(partial->bytes==3*3342336 && partial->sum.back()==3.f);
+    for (int n : {7, 8}) {
+        SingleCold team;
+        team.workers = n;
+        CHECK(!run_cold(team,*t.weights,*work,z) && team.calls==0);
+        team.mode = TestPool::Reduction::Ordered;
+        const auto ordered = run_cold(team,*t.weights,*work,z);
+        CHECK(ordered && team.calls==1);
+        CHECK(ordered->tasks==3 && ordered->groups==3 && ordered->bytes==partial->bytes);
+        CHECK(ordered->sum==partial->sum && ordered->input==partial->input);
+    }
 }
 
 void check_staging(const Target& t) {
@@ -298,10 +313,14 @@ void check_staging(const Target& t) {
         weights.push_back(float(j) / 128.f);
     }
     auto split = ExpertWork::make(m, 27, 9, ids, weights);
+    auto hot = m;
+    hot.resident = 10;
+    hot.slots[9] = 9;
+    auto resident = ExpertWork::make(hot, 27, 9, ids, weights);
     m.policy = RoutePolicy::Paged;
     m.scratch = 2;
     auto paged = ExpertWork::make(m, 27, 9, ids, weights);
-    CHECK(split && paged);
+    CHECK(split && paged && resident);
     ids.assign(90, 0);
     weights.assign(90, 0.f);
     ColdRecorder pool;
@@ -310,6 +329,24 @@ void check_staging(const Target& t) {
     auto result = run_cold(pool, *t.weights, *split, z);
     CHECK(result && pool.calls == 1 && result->tasks == 9 && result->bytes == 3342336);
     CHECK(result->sum.size() == z.size() && result->sum[8 * 768] == 9.f);
+    for (int n : {-1,0,2,6,7,8,9,24}) {
+        ColdRecorder team;
+        team.workers = n;
+        CHECK(!run_cold(team,*t.weights,*split,z) && team.calls==0);
+        team.mode = TestPool::Reduction::Ordered;
+        CHECK(!run_cold(team,*t.weights,*paged,z) && team.calls==0);
+        auto ordered = run_cold(team,*t.weights,*split,z);
+        if (n!=7 && n!=8) {
+            CHECK(!ordered && team.calls==0);
+            continue;
+        }
+        CHECK(ordered && team.calls==1);
+        CHECK(ordered->tasks==9 && ordered->groups==2 && ordered->bytes==result->bytes);
+        CHECK(ordered->sum==result->sum && ordered->input==result->input);
+        auto idle = run_cold(team,*t.weights,*resident,z);
+        CHECK(idle && team.calls==1 && !idle->bytes && !idle->groups && !idle->tasks);
+        CHECK(idle->sum==std::vector<float>(z.size()) && idle->input==result->input);
+    }
 }
 
 Trace continuation(const Target& t, Recurrence math) {

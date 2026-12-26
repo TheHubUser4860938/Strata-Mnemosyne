@@ -49,13 +49,15 @@ struct CpuPartial {
     uint64_t bytes = 0;
 };
 
-// The ordered diagnostic uses a single synchronous caller to keep W2
-// column contributions in input group order. No worker may retain a
-// descriptor after run_groups returns. This is not a parallel fast path.
+// Only the tested fixed-owner teams preserve serial W2 group order here.
+// Slabs and descriptors stay alive until the synchronous submission returns.
 template<class Pool>
 std::optional<CpuPartial> run_cold(Pool& pool,const ModelPlan& model,const ExpertWork& work,
                                    const std::vector<uint16_t>& z) {
-    if (work.policy() != RoutePolicy::Split || pool.num_threads() != 1 ||
+    const int workers = pool.num_threads();
+    const bool fixed = (workers == 7 || workers == 8) &&
+                       pool.reduction() == CpuMxfp4Pool::Reduction::Ordered;
+    if (work.policy() != RoutePolicy::Split || (workers != 1 && !fixed) ||
         work.ids().size() != size_t(work.rows()*routes) ||
         z.size() != size_t(work.rows()*latent) || model.experts_per_layer != experts ||
         model.moe_ids.size() != 28 || model.experts.size() != 28*experts) return std::nullopt;
