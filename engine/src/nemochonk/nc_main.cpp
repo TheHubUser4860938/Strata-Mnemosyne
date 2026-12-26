@@ -266,7 +266,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                 total_gpu_experts, pl.total_moe_experts,
                 total_gpu_experts, pl.total_moe_experts, expert_cache_mib,
                 (int)pl.mtp_loaded, (int)eng.has_mmproj());
-    std::printf("READY %d stop\n", eng.max_ctx());
+    std::printf("READY %d stop hold\n", eng.max_ctx());
     std::fflush(stdout);
 
     struct ServeCmd {
@@ -419,7 +419,9 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
 
             float temp = 0.0f, top_p = 1.0f, min_p = 0.005f;
             int top_k = 0;
-            uint64_t seed = 42;
+            int hold_n = -1, hold_id = -1;
+            uint64_t seed = 0;
+            bool has_seed = false;
             bool prefill_only = false;
             std::vector<std::string> image_paths;
             std::string tok_csv;
@@ -442,13 +444,15 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                         int iv = top_k;
                         if (parse_i32_safe(v, iv)) top_k = iv;
                     } else if (k == "seed") {
-                        uint64_t uv = seed;
-                        if (parse_u64_safe(v, uv)) seed = uv;
+                        uint64_t uv = 0;
+                        if (parse_u64_safe(v, uv)) { seed = uv; has_seed = true; }
                     } else if (k == "prefill") {
                         int iv = 0;
                         if (parse_i32_safe(v, iv) && iv != 0) prefill_only = true;
                     } else if (k == "image") {
                         image_paths.push_back(nc_decode_serve_path(v));
+                    } else if (k == "hold") {
+                        nc_parse_serve_hold(v, hold_n, hold_id);
                     }
                     // Ignore unknown key=val gracefully
                 } else {
@@ -476,7 +480,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
             }
 
             std::string err;
-            std::mt19937_64 rng(seed);
+            std::mt19937_64 rng(has_seed ? seed : nc_random_seed());
             std::vector<float> logits;
             int next_id = 0;
             const int step_chunk = std::max(1, eng.max_chunk());
@@ -745,6 +749,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
             }
             const NcSamplingParams sp{temp, top_p, min_p, top_k};
 
+            auto hold = strata::core::slot_hold_from(hold_n, hold_id, hold_n > 0 && hold_id >= 0);
             eng.reset_stats();
             int gen_cnt = 0;
             const char* finish = "length";
@@ -753,11 +758,13 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                 std::printf("T %d\n", tid);
                 std::fflush(stdout);
                 ++gen_cnt;
+                strata::core::slot_hold_emitted(hold, tid);
             };
             // The verifier rolls back to exactly the drafts we publish.
             // Leave the last token to the ordinary loop, including EOS.
             const NcDraftConsumer consume = [&](int tid) {
-                if (is_stopped() || tid == TekkenTokenizer::ID_EOS || gen_cnt >= max_new - 1) return false;
+                if (is_stopped() || tid == TekkenTokenizer::ID_EOS ||
+                    gen_cnt >= strata::core::slot_cap(max_new, hold) - 1) return false;
                 emit(tid);
                 return true;
             };
@@ -776,15 +783,22 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                     finish = "length";
                     break;
                 }
+                if (strata::core::slot_hold_reached(hold, gen_cnt, max_new)) {
+                    finish = "hold";
+                    break;
+                }
                 if (is_stopped()) {
                     finish = "stopped";
                     break;
                 }
                 if (opts.draft_enabled(pl.mtp_loaded, temp)) {
+                    const int step_max_drafts = hold.on
+                        ? nc_serve_max_drafts(gen_cnt, strata::core::slot_cap(max_new, hold))
+                        : -1;
                     std::vector<int> step_toks;
                     const bool step_ok = temp <= 0.0f
-                        ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err, consume)
-                        : eng.step_mtp_sample(next_id, opts.mtp_depth, sp, rng, step_toks, err, consume);
+                        ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err, consume, step_max_drafts)
+                        : eng.step_mtp_sample(next_id, opts.mtp_depth, sp, rng, step_toks, err, consume, step_max_drafts);
                     if (!step_ok) {
                         std::printf("ERR %s\n", err.c_str());
                         std::fflush(stdout);
@@ -805,7 +819,8 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
 
             const double tg_ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - tg0).count();
-            if (gen_cnt > 0 && image_paths.empty() && eng.cur_pos() >= 16) {
+            if (gen_cnt > 0 && image_paths.empty() && eng.cur_pos() >= 16 &&
+                std::strcmp(finish, "hold") != 0 && std::strcmp(finish, "stopped") != 0) {
                 eng.save_prefix_checkpoint();
             }
             const auto& st = eng.stats();
@@ -851,6 +866,7 @@ int main(int argc, char** argv) {
     float temp = 0.0f, top_p = 1.0f, min_p = 0.005f;
     int top_k = 0;
     uint64_t seed = 42;
+    bool seed_explicit = false;
     bool do_info = false, do_bench = false, do_serve = false;
     NcHttpServerConfig http_cfg;
     int http_port = 0;
@@ -935,7 +951,7 @@ int main(int argc, char** argv) {
         else if (a == "--top-p") top_p = std::strtof(nx().c_str(), nullptr);
         else if (a == "--min-p") min_p = std::strtof(nx().c_str(), nullptr);
         else if (a == "--top-k") top_k = std::atoi(nx().c_str());
-        else if (a == "--seed") { uint64_t uv = seed; if (parse_u64_safe(nx(), uv)) seed = uv; }
+        else if (a == "--seed") { uint64_t uv = seed; if (parse_u64_safe(nx(), uv)) { seed = uv; seed_explicit = true; } }
         else if (a == "--mtp") opts.load_mtp = (std::atoi(nx().c_str()) != 0);
         else if (a == "--mtp-dir" || a == "--mtp-gguf") { opts.mtp_dir = nx(); opts.load_mtp = true; }
         else if (a == "--mtp-depth") opts.mtp_depth = std::atoi(nx().c_str());
@@ -1057,6 +1073,7 @@ int main(int argc, char** argv) {
         http_cfg.default_min_p = min_p;
         http_cfg.default_top_k = top_k;
         http_cfg.default_seed = seed;
+        http_cfg.has_default_seed = seed_explicit;
         http_cfg.default_max_tokens = (gen_n > 128) ? gen_n : 2048;
         return run_openai_http_server(eng, tok, opts, http_cfg, sample_logits);
     }

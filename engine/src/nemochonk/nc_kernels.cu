@@ -24,6 +24,7 @@
 #include <vector>
 #include <float.h>
 #endif  // NC_ADA
+#include "ncx/ncx_hip_dpp.cuh"  // RDNA2: register-file lane exchanges (bit-identical)
 
 namespace strata::nemochonk {
 
