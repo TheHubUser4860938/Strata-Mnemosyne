@@ -1,0 +1,47 @@
+"""Check Nano opt-in dispatch on the ordinary executable, without weights."""
+from pathlib import Path
+import subprocess
+import sys
+
+
+def check(args, status, message):
+    result = subprocess.run([sys.argv[1], *args], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True)
+    output = result.stderr if status else result.stdout
+    if result.returncode != status or message not in output:
+        raise AssertionError((status, message, result))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or sys.argv[2] not in ("on", "off"):
+        raise SystemExit("usage: test_nano_serve_cli.py EXECUTABLE on|off")
+
+    flag = "--nano-shared"
+    model = "/missing-nano-root"
+    if Path(model).exists():
+        raise SystemExit(f"expected absent model: {model}")
+    options = ["--model", model, "--ctx", "2048",
+               "--vram-gib", "20.5", "--ram-gib", "0"]
+    for args in (["--version"], ["--prompt", flag, "--version"],
+                 ["--version", "--chat", flag],
+                 ["--serve", "--model", flag, "--version"]):
+        check(args, 0, "strata-nemochonk ")
+
+    enabled = sys.argv[2] == "on"
+    for args in ([flag, "--serve", *options], ["--serve", flag, *options]):
+        if enabled:
+            check(args, 1, "Nano shared: model:")
+        else:
+            check(args, 2, "Unknown argument: --nano-shared")
+
+    if enabled:
+        check(["--serve", *options, flag], 1, "Nano shared: model:")
+        for args in ([flag, *options], ["--serve", flag, *options, flag],
+                     ["--version", flag], ["--help", flag],
+                     ["--version", "--unknown", flag], ["--vram-gib", flag],
+                     ["--kv", "bad", flag, "--serve", *options],
+                     ["--prompt", flag, "--serve", flag, *options],
+                     ["--serve", flag, *options, "--mtp", "1"]):
+            check(args, 2, "Nano shared: invalid arguments")
+    else:
+        check(["--serve", *options, flag], 2, "Unknown argument: --vram-gib")

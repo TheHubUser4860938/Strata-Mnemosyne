@@ -3,6 +3,8 @@
 #include "nc_nano_cold.hpp"
 #include "nc_nano_slots.hpp"
 #include "nc_nano_runtime.hpp"
+#include <algorithm>
+#include <utility>
 
 namespace strata::nemochonk::nano::prefill {
 
@@ -24,7 +26,7 @@ class DevicePool {
     uint8_t* data_ = nullptr;
     bool active_ = false, valid_ = true;
 
-    static SlotState layout(const ModelPlan& model,SlotLimits limits) {
+    static SlotState layout(const ModelPlan& model,SlotLimits limits,const std::optional<PoolBudget>& live) {
         require(model.moe_ids.size()==28 && model.experts_per_layer==experts &&
                 model.experts.size()==28*experts,"invalid expert roster");
         std::vector<uint32_t> sizes;
@@ -37,8 +39,14 @@ class DevicePool {
                         g->w2off==1671168 && g->bytes==3342336,"split requires planar MXFP4");
             sizes.push_back(g->bytes);
         }
+        if (live) {
+            const auto largest = *std::max_element(sizes.begin(),sizes.end());
+            auto chosen = auto_slots(limits.policy,*live,largest);
+            require(chosen.has_value(),"invalid automatic pool budget");
+            limits = *chosen;
+        }
         auto p = SlotState::make(limits,std::move(sizes),model.routing_prior);
-        require(p.has_value(),"invalid fixed placement");
+        require(p.has_value(),live ? "invalid automatic placement" : "invalid fixed placement");
         return std::move(*p);
     }
 
@@ -71,8 +79,9 @@ class DevicePool {
     }
 
 public:
-    DevicePool(Resources& mem,const ModelPlan& model,SlotLimits limits,bool single=false)
-        : mem_(mem),model_(model),slots_(layout(model,limits)),single_(single) {
+    DevicePool(Resources& mem,const ModelPlan& model,SlotLimits limits,bool single=false,
+               std::optional<PoolBudget> live=std::nullopt)
+        : mem_(mem),model_(model),slots_(layout(model,limits,live)),single_(single) {
         require(mem_.open && mem_.blas,"pool requires a live arena");
         if (slots_.view().bytes) data_ = mem_.allocate<uint8_t>(slots_.view().bytes);
         for (const auto& s : slots_.view().pool)
@@ -82,6 +91,13 @@ public:
     DevicePool& operator=(const DevicePool&) = delete;
 
     bool valid() const { return valid_; }
+
+    std::pair<int,int> counts() const {
+        // Split stores all layers consecutively; paged shares one scratch suffix.
+        const auto& layout = slots_.view();
+        const int scratch = layout.layers.front().scratch;
+        return {int(layout.pool.size())-scratch,scratch};
+    }
 
     void snapshot(Observer& sink,int block,const char* name) const {
         std::vector<int32_t> occupants;

@@ -17,6 +17,9 @@ struct FullLimits {
     SlotLimits experts;
     size_t arena;  // includes the expert pool; excludes library scratch
     int ordered_workers = 0;  // default: serial split or no CPU pool for paged work
+    uint64_t cap = 0, reserve = 0;  // bytes; both zero retain fixed placement
+
+    bool automatic() const { return cap || reserve; }
 };
 
 namespace prefill {
@@ -74,6 +77,7 @@ class CudaTarget : private RequestSlot {
     std::variant<std::monostate,const float*,const BF*> sum_;
     std::vector<float> output_;
     Observer* observer_ = nullptr;
+    uint64_t hits_ = 0, lookups_ = 0;
     int rows_ = 0, pos_ = 0;
     std::vector<uint8_t> raw_, sample_;
     uint8_t *encoded_ = nullptr, *stage_ = nullptr;
@@ -440,6 +444,11 @@ class CudaTarget : private RequestSlot {
         } else {
             sum_ = pair_leaf_->submit(*pool_,*work,latent_,i,observer_);
         }
+        // Count submitted pairs, not distinct experts. An admission was a
+        // miss even though its destination is now in the resident map.
+        for (const auto& g : work->plan().groups)
+            if (g.side==RouteSide::Resident) hits_ += g.count;
+        lookups_ += work->plan().pairs.size();
         return true;
     }
     bool normalize(int i,const DeviceBlock& p) {
@@ -535,6 +544,12 @@ class CudaTarget : private RequestSlot {
                          (limits ? s.scope==Scope::Logits : s.scope==Scope::FirstShared) &&
                          (s.recurrence == R::Serial || s.recurrence == R::Scan), "unsupported scope");
         if (limits) prefill::require(limits->experts.budget<=limits->arena,"invalid pool budget");
+        if (limits && limits->automatic()) {
+            const auto& slots = limits->experts;
+            prefill::require(s.single && !(limits->cap && limits->reserve) && !limits->ordered_workers &&
+                             !slots.per_layer && !slots.scratch && !slots.budget,
+                             "invalid automatic pool limits");
+        }
         if (limits && limits->ordered_workers) {
             const auto& slots = limits->experts;
             prefill::require((limits->ordered_workers==7 || limits->ordered_workers==8) &&
@@ -555,7 +570,8 @@ class CudaTarget : private RequestSlot {
             const auto matches = [codec](const Linear& w) { return w.weight.codec==codec; };
             prefill::require(limits && (scan
                              ? limits->experts.policy==RoutePolicy::Paged && mode==LatentNorm::Unit
-                             : limits->experts.policy==RoutePolicy::Split && limits->experts.per_layer>0 &&
+                             : limits->experts.policy==RoutePolicy::Split &&
+                               (limits->automatic() || limits->experts.per_layer>0) &&
                                mode==LatentNorm::Learned) &&
                              target->embeddings.codec==codec && matches(target->head),
                              "unsupported single-row contract");
@@ -591,7 +607,8 @@ public:
                          "implicit leaf override not supported");
         mem_.start(shape.sm);
         if (limits) {
-            pool_.emplace(mem_,*target_.weights,limits->experts,shape.single);
+            if (!limits->automatic())
+                pool_.emplace(mem_,*target_.weights,limits->experts,shape.single);
             if (limits->experts.policy==RoutePolicy::Split) {
                 if (limits->ordered_workers)
                     cpu_.emplace(limits->ordered_workers,CpuMxfp4Pool::Reduction::Ordered);
@@ -648,12 +665,27 @@ public:
             for (size_t i=0;i<split_.size();++i) split_[i] = mem_.allocate<BF>(capacity*projection_rows[i]);
             for (size_t i=0;i<conv_.size();++i) conv_[i] = mem_.allocate<BF>(capacity*projection_rows[i]);
         } else prefill::require(ncx::reserve_gdp_halo(capacity), "scan scratch unavailable");
+        if (limits && limits->automatic()) {
+            // Size the pool last. Live usage includes the leaf, head, KV,
+            // trunk and library workspaces; only owner bytes debit the arena.
+            if (stage_) prefill::require(ncx::pp_trunk_ready(capacity,dense),"INT8 PP scratch unavailable");
+            prefill::check(cudaDeviceSynchronize());
+            size_t free, total;
+            prefill::check(cudaMemGetInfo(&free,&total));
+            pool_.emplace(mem_,*target_.weights,limits->experts,shape.single,
+                          PoolBudget{total,free,mem_.bytes,limits->arena,limits->cap,limits->reserve});
+        }
     }
     void observe(Observer* sink) {
         require_idle();
         observer_ = sink;
     }
     size_t resident_bytes() const { return mem_.bytes; }  // owner allocations, not library caches
+    std::pair<uint64_t,uint64_t> expert_counts() const { return {hits_,lookups_}; }
+    std::pair<int,int> pool_counts() const {
+        if (!mem_.open || !pool_) return {};
+        return pool_->counts();
+    }
     std::vector<float> logits() const {
         // The request marks its state valid only after the final event.
         if (!committed()) return {};

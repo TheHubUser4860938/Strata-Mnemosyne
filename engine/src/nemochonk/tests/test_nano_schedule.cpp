@@ -9,6 +9,8 @@
 #include "nc_nano_prepare.hpp"
 #include "nc_nano_cold.hpp"
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
@@ -443,19 +445,22 @@ Trace chunked(const Target& t, Recurrence math) {
     return d.seen;
 }
 
-// Only the scores are synthetic. Drive the actual request, scheduler,
+// Synthetic scores and residency. Drive the actual request, scheduler,
 // reset and greedy sampler with both operand layouts.
 struct ScoringBackend final : RequestSlot {
     const Target& target;
     ForwardShape config;
     std::vector<int> inputs, widths;
-    enum Fault { None, Abort, Fail, NoScores, Partial, Infinite, Nan, Stale } fault = None;
+    enum Fault { None, Abort, Fail, FailStop, ThrowStop, NoScores, Partial, Infinite, Nan, Stale,
+                 MissingRoute, ExtraHit } fault = None;
     int resets = 0, fences = 0, heads = 0, reads = 0, eos_at = 3;
+    std::pair<std::uint64_t, std::uint64_t> counts{1ULL << 33, 1ULL << 35};
     std::atomic<bool> stop{false};
     bool projected = false;
 
     ScoringBackend(const Target& t, Recurrence math) : target(t), config{89,2048,math,Scope::Logits,true} {}
     ForwardShape shape() const { return config; }
+    auto expert_counts() const { return counts; }
     const auto& blocks() const { return target.blocks; }
     bool accepts() const { return true; }
     bool reset() {
@@ -476,7 +481,20 @@ struct ScoringBackend final : RequestSlot {
         CHECK(!committed());
         if (op == A::Readout) ++reads;
         if (op == A::Logits) { ++heads; projected = true; }
-        if (op == A::Fence) ++fences;
+        if (op == A::Experts) {
+            counts.first += widths.back() == 1 ? 1 : 3 * widths.back();
+            counts.second += 10 * widths.back();
+        }
+        if (op == A::Fence) {
+            ++fences;
+            if (fault == MissingRoute) --counts.second;
+            if (fault == ExtraHit) counts.first += 280 * widths.back();
+            if (fault == FailStop) { stop = true; return false; }
+            if (fault == ThrowStop && heads == 2) {
+                stop = true;
+                throw std::invalid_argument("injected backend error");
+            }
+        }
         if (op == A::Gdp && fault == Abort) stop = true;
         return op != A::Fence || fault != Fail;
     }
@@ -549,6 +567,139 @@ void check_guarded(const Target& t, Recurrence math) {
         CHECK(failed && device.resets == (n==31 ? 4 : 0));
         CHECK(out.str() == (n==31 ? ready : ""));
     }
+}
+
+void check_greedy() {
+    const std::string csv = "1,2,3,4,5,6,7,8,9";
+    const auto request = parse_greedy("GEN 2 min_p=0.005 seed=42 1,2,3,4,5,6,7,8,9", 10);
+    CHECK(request.generate == 2 && request.prompt == std::vector<int>({1,2,3,4,5,6,7,8,9}));
+    const auto one = parse_greedy("GEN 1 temperature=0 top_p=0.95 min_p=0 top_k=40 "
+                                  "seed=18446744073709551615 0,2,3,4,5,6,7,8,262143", 9);
+    CHECK(one.generate == 1 && one.prompt == std::vector<int>({0,2,3,4,5,6,7,8,262143}));
+    const auto prefill = parse_greedy("GEN 0 prefill=1 temp=0.0 top_k=0 " + csv, 9);
+    CHECK(prefill.generate == 0 && prefill.prompt == request.prompt);
+    CHECK(parse_greedy("GEN 0 " + csv, 9).generate == 0);
+    CHECK(parse_greedy("GEN 2040 temp=0 " + csv, 2048).generate == 2040);
+
+    const auto reject = [](const std::string& line, const char* reason, int context = 2048) {
+        try { (void)parse_greedy(line, context); CHECK(false); }
+        catch (const std::invalid_argument& e) { CHECK(std::string(e.what()) == reason); }
+    };
+    reject("GEN 1 " + csv, "invalid_context", 8);
+    reject("GEN 1 " + csv, "invalid_context", 2049);
+    reject("GEN 2 " + csv, "output_exceeds_ctx", 9);
+    reject("GEN 2041 " + csv, "output_exceeds_ctx");
+    reject("GEN 2147483647 " + csv, "output_exceeds_ctx");
+    std::string full = "262143";
+    for (int i = 1; i < 2048; ++i) full += ",262143";
+    CHECK(parse_greedy("GEN 1 " + full, 2048).prompt == std::vector<int>(2048, 262143));
+    reject("GEN 0 " + full + ",0", "prompt_exceeds_ctx");
+
+    reject("GENX 1 " + csv, "invalid_command");
+    for (const char* count : {"-1", "1.0", "2x", "2147483648", "18446744073709551616"})
+        reject(std::string("GEN ") + count + " " + csv, "invalid_max_new");
+    for (const char* value : {"", "1", "-0.1", "1e-45", "1e-999", "nan", "inf", "0x0", "0junk"})
+        reject(std::string("GEN 1 temperature=") + value + " " + csv, "invalid_temperature");
+    reject("GEN 0 temp=0.5 " + csv, "invalid_temperature");
+    for (const char* option : {"temp=0 temperature=0", "seed=1 seed=1", "min_p=0 min_p=1",
+                               "top_k=0 top_k=1", "top_p=1 top_p=1", "prefill=1 prefill=1"})
+        reject(std::string("GEN 0 ") + option + " " + csv, "duplicate_option");
+    for (const char* option : {"min_p=-1", "min_p=nan", "top_p=1.1", "top_p=0.2x", "top_k=-1",
+                               "top_k=2147483648", "seed=-1", "seed=18446744073709551616",
+                               "seed==1", "seed=", "prefill=1", "prefill=2"})
+        reject(std::string("GEN 1 ") + option + " " + csv, "invalid_option");
+    for (const char* option : {"image=path", "hold=2,3", "prediction=1,2", "unknown=0"})
+        reject(std::string("GEN 1 ") + option + " " + csv, "unsupported_option");
+    reject("GEN 1", "invalid_prompt");
+    reject("GEN 1 1,2,3,4,5,6,7,8", "invalid_prompt");
+    reject("GEN 1 ," + csv, "invalid_prompt");
+    for (const char* suffix : {",", ",,0", ",-1", ",+1", ",262144", ",4294967296", ",1x", "\r", "\n", " seed=1"})
+        reject("GEN 1 " + csv + suffix, "invalid_prompt");
+    reject("GEN 1 " + csv + '\0' + ",0", "invalid_prompt");
+    reject("GEN 1 " + csv + " " + csv, "invalid_prompt");
+}
+
+void check_serve(const Target& t, Recurrence math) {
+    using B = ScoringBackend;
+    B d(t, math);
+    d.config.context = 43;
+    // Each flush must publish exactly one complete line. Strip only the
+    // variable clock fields before comparing the literal protocol.
+    struct Wire : std::stringbuf {
+        B& device;
+        std::string& reply;
+        int cancel, fail, lines = 0;
+        double last_pp = 0;
+        Wire(B& d, std::string& r, int c, int f) : device(d), reply(r), cancel(c), fail(f) {}
+        int sync() override {
+            auto s = str();
+            str("");
+            CHECK(!s.empty() && s.find('\n') == s.size() - 1);
+            if (++lines == cancel) device.stop = true;
+            if (lines == fail) return -1;
+            if (s.starts_with("PP ") || s.starts_with("DONE ")) {
+                std::istringstream row(s);
+                std::string tag, n, total, tail;
+                double ms, rate_or_tg;
+                CHECK(row >> tag >> n >> total >> ms >> rate_or_tg);
+                CHECK(std::isfinite(ms) && ms >= last_pp && std::isfinite(rate_or_tg) && rate_or_tg >= 0);
+                if (tag == "PP") {
+                    CHECK(ms == 0 || rate_or_tg > 0);
+                    last_pp = ms;
+                } else if (n == "0") CHECK(rate_or_tg == 0);
+                std::getline(row, tail);
+                s = tag + " " + n + " " + total + tail + "\n";
+            }
+            reply += s;
+            return 0;
+        }
+    };
+    std::string reply;
+    const auto ask = [&](const std::string& line, int cancel = 0, int fail = 0) {
+        reply.clear();
+        Wire wire(d, reply, cancel, fail);
+        std::ostream out(&wire);
+        serve_greedy(d, line, d.stop, out);
+        CHECK(wire.str().empty() && d.logits().empty());
+        return reply;
+    };
+    const std::string a = "GEN 4 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,"
+                          "21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40";
+    const std::string b = "GEN 2 temp=0 9,8,7,6,5,4,3,2,1";
+    const std::string eos = "PP 31 40\nPP 40 40\nT 71\nT 5\nT 2\nDONE 3 40 stop 0 0 0 3416 11760\n";
+    CHECK(ask("GEN 1 temp=0.5 1,2,3,4,5,6,7,8,9") == "ERR invalid_temperature\n");
+    CHECK(ask("GEN 36 1,2,3,4,5,6,7,8,9") == "ERR output_exceeds_ctx\n");
+    d.stop = true;
+    CHECK(ask(b) == "DONE 0 9 stopped 0 0 0 0 0\n" && d.resets == 0);
+    d.stop = false;
+    CHECK(ask(a) == eos && d.widths == std::vector<int>({31,9,1,1}));
+    CHECK(ask(b) == "PP 9 9\nT 71\nT 5\nDONE 2 9 length 0 0 0 784 2800\n");
+    CHECK(d.inputs == std::vector<int>({9,8,7,6,5,4,3,2,1,71}));
+    CHECK(ask(a) == eos && d.resets == 3);
+    CHECK(ask("GEN 0 prefill=1 1,2,3,4,5,6,7,8,9") == "PP 9 9\nDONE 0 9 length 0 0 0 756 2520\n");
+
+    CHECK(ask(a, 1) == "PP 31 40\nDONE 0 40 stopped 0 0 0 2604 8680\n" && d.fences == 1);
+    d.stop = false;
+    d.fault = B::Abort;
+    CHECK(ask(b) == "PP 9 9\nDONE 0 9 stopped 0 0 0 756 2520\n");
+    d.stop = false;
+    d.fault = B::None;
+    CHECK(ask(b, 2) == "PP 9 9\nT 71\nDONE 1 9 stopped 0 0 0 756 2520\n" && d.fences == 1);
+    d.stop = false;
+    try { ask(b, 2, 2); CHECK(false); }
+    catch (const std::ios_base::failure&) {}
+    CHECK(reply == "PP 9 9\n" && d.fences == 1 && d.stop);
+    for (auto fault : {B::Fail, B::FailStop, B::Partial, B::MissingRoute, B::ExtraHit}) {
+        d.stop = false;
+        d.fault = fault;
+        try { ask(b); CHECK(false); }
+        catch (const std::runtime_error&) {}
+        CHECK(reply.empty() && d.fences == 1);
+    }
+    d.fault = B::ThrowStop;
+    try { ask(b); CHECK(false); }
+    catch (const std::invalid_argument& e) { CHECK(std::string(e.what()) == "injected backend error"); }
+    CHECK(reply == "PP 9 9\nT 71\n" && d.stop);
 }
 
 void check_request(const Target& t, Recurrence math) {
@@ -657,6 +808,7 @@ Target load(const char* path, bool fused) {
 
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
+    check_greedy();
     auto split = load(argv[1], false);
     auto fused = load(argv[2], true);
     check_routes(*split.weights);
@@ -668,6 +820,8 @@ int main(int argc, char** argv) {
     for (auto math : {Recurrence::Serial, Recurrence::Scan}) {
         check_guarded(split,math);
         check_guarded(fused,math);
+        check_serve(split,math);
+        check_serve(fused,math);
         check_request(split,math);
         check_request(fused,math);
         CHECK(continuation(split,math)==continuation(fused,math));

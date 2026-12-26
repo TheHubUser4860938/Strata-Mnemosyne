@@ -35,6 +35,12 @@
 #define NEMOCHONK_VERSION "0.1.83"
 #endif
 
+#ifdef NC_NANO_SHARED
+namespace strata::nemochonk::nano {
+int serve_shared(int argc, char** argv);
+}
+#endif
+
 using namespace strata::nemochonk;
 
 namespace {
@@ -852,9 +858,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
     return 0;
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
+int run_cli(int argc, char** argv, int scan_to) {
     NcEngineOpts opts;
     std::string chat_msg, system_msg, prompt_txt, ids_csv, image_path;
     std::string reasoning_effort = "low";
@@ -873,14 +877,21 @@ int main(int argc, char** argv) {
     NcHttpServerConfig http_cfg;
     int http_port = 0;
 
-    for (int i = 1; i < argc; ++i) {
+    // During opt-in detection, use nx() for legacy option boundaries only.
+    // Don't convert user values or let early exits hide a later switch.
+    const int arg_end = scan_to ? scan_to + 1 : argc;
+    for (int i = 1; i < arg_end; ++i) {
         std::string a = argv[i];
         auto nx = [&]() -> std::string {
+            if (scan_to) { ++i; return {}; }
             if (i + 1 >= argc) { std::fprintf(stderr, "Missing value for %s\n", a.c_str()); std::exit(2); }
             return argv[++i];
         };
-        if (a == "--help" || a == "-h") { print_usage(); return 0; }
-        else if (a == "--version") { std::puts("strata-nemochonk " NEMOCHONK_VERSION); return 0; }
+#ifdef NC_NANO_SHARED
+        if (a == "--nano-shared") return nano::serve_shared(argc, argv);
+#endif
+        if (!scan_to && (a == "--help" || a == "-h")) { print_usage(); return 0; }
+        else if (!scan_to && a == "--version") { std::puts("strata-nemochonk " NEMOCHONK_VERSION); return 0; }
         else if (a == "--info") do_info = true;
         else if (a == "--bench") do_bench = true;
         else if (a == "--serve") do_serve = true;
@@ -912,6 +923,7 @@ int main(int argc, char** argv) {
         else if (a == "--conversation-cache-mib" || a == "--conversation-cache-slots" ||
                  a == "--conversation-cache-min-tokens" || a == "--conversation-cache-spill-mib") {
             const auto text = nx();
+            if (scan_to) continue;
             const auto end = text.data() + text.size();
             int value = 0;
             const auto parsed = std::from_chars(text.data(), end, value);
@@ -927,6 +939,7 @@ int main(int argc, char** argv) {
         }
         else if (a == "--kv-resident") {
             const auto text = nx();
+            if (scan_to) continue;
             const auto end = text.data() + text.size();
             const auto parsed = std::from_chars(text.data(), end, opts.kv_resident_tokens);
             if (parsed.ec != std::errc{} || parsed.ptr != end || opts.kv_resident_tokens < 0) {
@@ -936,6 +949,7 @@ int main(int argc, char** argv) {
         }
         else if (a == "--kv") {
             std::string v = nx();
+            if (scan_to) continue;
             for (char& ch : v) ch = (char)std::tolower((unsigned char)ch);
             if (v == "bf16" || v == "f16" || v == "fp16") opts.kv_type = strata::nemochonk::NcKvType::BF16;
             else if (v == "q8_0" || v == "q8") opts.kv_type = strata::nemochonk::NcKvType::Q8_0;
@@ -966,6 +980,7 @@ int main(int argc, char** argv) {
         else if (a == "--snapshot-dir") opts.snapshot_dir = nx();
         else if (a == "--snapshot-mib") {
             const auto text = nx();
+            if (scan_to) continue;
             size_t mib = 0;
             const auto end = text.data() + text.size();
             const auto parsed = std::from_chars(text.data(), end, mib);
@@ -987,8 +1002,11 @@ int main(int argc, char** argv) {
         else if (a == "--pp") pp_csv = nx();
         else if (a == "--tg") bench_tg = std::atoi(nx().c_str());
         else if (a == "--repeats") bench_repeats = std::atoi(nx().c_str());
-        else { std::fprintf(stderr, "Unknown argument: %s\n", a.c_str()); print_usage(); return 2; }
+        else if (!scan_to) { std::fprintf(stderr, "Unknown argument: %s\n", a.c_str()); print_usage(); return 2; }
     }
+
+    // All candidate switches were literal values. Parse normally with fresh options.
+    if (scan_to) return run_cli(argc, argv, 0);
 
     if (opts.model_dir.empty()) {
         std::fprintf(stderr, "ERROR: --model DIR is required\n");
@@ -1374,4 +1392,14 @@ int main(int argc, char** argv) {
                      (unsigned long long)st.elastic_borrows, (unsigned long long)st.elastic_returns);
     }
     return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+#ifdef NC_NANO_SHARED
+    for (int i = argc - 1; i > 0; --i)
+        if (std::strcmp(argv[i], "--nano-shared") == 0) return run_cli(argc, argv, i);
+#endif
+    return run_cli(argc, argv, 0);
 }

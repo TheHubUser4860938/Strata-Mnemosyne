@@ -1,8 +1,9 @@
-// Fixed placement for short prefill with no eviction, profile updates or
-// concurrent decode. The byte ceiling is explicit, never inferred from free VRAM.
+// Host-side pool sizing and initial placement. Explicit diagnostic limits
+// and automatic limits use the same ranking and slot layout.
 #pragma once
 
 #include "nc_nano_routes.hpp"
+#include <algorithm>
 #include <numeric>
 
 namespace strata::nemochonk::nano {
@@ -12,6 +13,47 @@ struct SlotLimits {
     int per_layer, scratch;
     uint64_t budget;
 };
+
+// Bytes after all non-pool allocations. Live usage already includes the
+// arena's requested bytes (allocated), library workspaces and other users.
+struct PoolBudget {
+    uint64_t total, free, allocated, arena, cap, reserve;
+};
+
+inline std::optional<SlotLimits> auto_slots(RoutePolicy policy,PoolBudget b,uint32_t largest) {
+    if (!largest || largest%16 || b.free>b.total || (b.cap==0)==(b.reserve==0))
+        return std::nullopt;
+    const uint64_t used = b.total-b.free;
+    if (b.allocated>used) return std::nullopt;
+    const auto room = [](uint64_t limit,uint64_t cost) { return limit>cost ? limit-cost : 0; };
+
+    // The launcher cap is already net of reserve. NCX's Ada free floor
+    // constrains live free only; with a native reserve, limit-used is free-reserve.
+    const uint64_t limit = b.cap ? std::min(b.cap,b.total) : room(b.total,b.reserve);
+    uint64_t avail = std::min(room(limit,used),room(b.arena,b.allocated));
+    if (b.cap) avail = std::min(avail,room(b.free,384ULL<<20));
+
+    if (policy==RoutePolicy::Split) {
+        // Native Ada analytic bound, independent of the live free bound.
+        if (largest!=3342336) return std::nullopt;
+        avail = std::min(avail,room(room(limit,b.allocated),768ULL<<20));
+        const uint64_t set = 28ULL*largest;
+        const uint64_t count = std::min<uint64_t>(experts,avail/set);
+        if (!count) return std::nullopt;
+        return SlotLimits{policy,int(count),0,count*set};
+    }
+    if (policy!=RoutePolicy::Paged) return std::nullopt;
+
+    // NCX Ada pool granularity and scratch rule. The full-size resident
+    // prefix (up to 16) plus scratch must cover ten simultaneous decode
+    // misses. Prefill needs equal scratch halves; don't retune odd counts.
+    avail &= ~uint64_t(16383);
+    const int equivalent = int(std::min<uint64_t>(28*experts,avail/largest));
+    if (equivalent<routes) return std::nullopt;
+    const int scratch = std::min(equivalent/2,std::clamp(equivalent/8,16,128));
+    if (scratch%2) return std::nullopt;
+    return SlotLimits{policy,0,scratch,avail};
+}
 
 struct PoolSlot {
     int occupant;  // global expert (MoE ordinal * experts + id); -1 for scratch
@@ -65,7 +107,8 @@ inline std::optional<Placement> place_experts(SlotLimits lim, const std::vector<
                                                const std::vector<float>& prior) {
     if (sizes.size() != 28*experts || (!prior.empty() && prior.size() != sizes.size()))
         return std::nullopt;
-    for (uint32_t n : sizes) if (!n || n%16) return std::nullopt;
+    for (uint32_t n : sizes)
+        if (!n || n%16 || (lim.policy==RoutePolicy::Split && n!=sizes.front())) return std::nullopt;
     for (float w : prior) if (!std::isfinite(w) || w < 0 || w > 1) return std::nullopt;
     Placement p{};
     for (auto& m : p.layers) {

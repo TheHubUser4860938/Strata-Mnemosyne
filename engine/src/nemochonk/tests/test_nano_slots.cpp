@@ -7,7 +7,126 @@
 using namespace strata::nemochonk::nano;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"%d: %s\n",__LINE__,#x); std::exit(1); } } while (0)
 
+namespace {
+using P = RoutePolicy;
+constexpr uint64_t MiB = 1ULL<<20, GiB = 1ULL<<30;
+constexpr uint32_t slab = 3342336;
+
+void check_budget() {
+    // 12 GiB used includes the 10 GiB requested. The launcher's 20.5 GiB
+    // cap already includes its deduction; do not charge either cost again.
+    PoolBudget b{24564*MiB,12276*MiB,10*GiB,20*GiB,20992*MiB,0};
+    auto paged = auto_slots(P::Paged,b,slab);
+    CHECK(paged && paged->policy==P::Paged && !paged->per_layer &&
+          paged->scratch==128 && paged->budget==8704*MiB);
+    auto split = auto_slots(P::Split,b,slab);
+    CHECK(split && split->policy==P::Split && !split->scratch &&
+          split->per_layer==97 && split->budget==9077784576ULL);
+    b.reserve = b.total-b.cap;
+    b.cap = 0;
+    auto same = auto_slots(P::Paged,b,slab);
+    CHECK(same && same->budget==paged->budget);
+    b.reserve = 1792*MiB;  // Now the existing owner arena binds first.
+    paged = auto_slots(P::Paged,b,slab);
+    split = auto_slots(P::Split,b,slab);
+    CHECK(paged && paged->budget==10*GiB);
+    CHECK(split && split->per_layer==114 && split->budget==10668736512ULL);
+
+    b = {24*GiB,8*GiB,12*GiB,20*GiB,24*GiB,0};
+    paged = auto_slots(P::Paged,b,slab);
+    CHECK(paged && paged->budget==7808*MiB);  // Live free minus 384 MiB.
+    b.cap = 0;
+    b.reserve = 128*MiB;
+    paged = auto_slots(P::Paged,b,slab);
+    CHECK(paged && paged->budget==8064*MiB);
+    CHECK(!auto_slots(static_cast<P>(99),b,slab));
+    CHECK(!auto_slots(P::Split,b,slab-16));
+    CHECK(!auto_slots(P::Paged,b,0));
+    CHECK(!auto_slots(P::Paged,b,slab-1));
+
+    const auto reject = [](PoolBudget bad) {
+        CHECK(!auto_slots(P::Split,bad,slab));
+        CHECK(!auto_slots(P::Paged,bad,slab));
+    };
+    reject({});
+    reject({24*GiB,8*GiB,12*GiB,20*GiB,0,0});
+    reject({24*GiB,8*GiB,12*GiB,20*GiB,20*GiB,GiB});
+    reject({24*GiB,24*GiB+1,0,20*GiB,0,GiB});
+    reject({24*GiB,8*GiB,16*GiB+1,20*GiB,0,GiB});
+    reject({24*GiB,8*GiB,12*GiB,12*GiB-1,0,GiB});
+    reject({24*GiB,8*GiB,12*GiB,20*GiB,16*GiB-1,0});
+    reject({24*GiB,8*GiB,12*GiB,20*GiB,0,UINT64_MAX});
+    reject({24*GiB,384*MiB,12*GiB,20*GiB,24*GiB,0});
+}
+
+void check_split() {
+    // The analytic bound leaves one complete 28-layer set, to the byte.
+    PoolBudget b{12*GiB,4*GiB,8*GiB,20*GiB,8*GiB+768*MiB+93585408,0};
+    auto one = auto_slots(P::Split,b,slab);
+    CHECK(one && one->per_layer==1 && one->budget==93585408);
+    std::vector<uint32_t> sizes(28*experts,slab);
+    auto p = place_experts(*one,sizes,{});
+    CHECK(p && p->bytes==one->budget && p->pool.size()==28);
+    for (const auto& m : p->layers) CHECK(m.resident==1 && m.slots[0]==0 && m.slots[1]==-1);
+    sizes.back() -= 16;  // Same maximum, but even a cold split slab must match.
+    CHECK(!place_experts(*one,sizes,{}));
+    --b.cap;
+    CHECK(!auto_slots(P::Split,b,slab));
+    b.reserve = b.total-b.cap;
+    b.cap = 0;
+    CHECK(!auto_slots(P::Split,b,slab));
+    --b.reserve;
+    one = auto_slots(P::Split,b,slab);
+    CHECK(one && one->budget==93585408);
+
+    // requested + allowance would wrap. Clamp large quotients before narrowing.
+    b = {UINT64_MAX,512*MiB,UINT64_MAX-512*MiB,UINT64_MAX,UINT64_MAX,0};
+    CHECK(!auto_slots(P::Split,b,slab));
+    b = {UINT64_MAX,UINT64_MAX,0,UINT64_MAX,UINT64_MAX,0};
+    auto all = auto_slots(P::Split,b,slab);
+    CHECK(all && all->per_layer==512 && all->budget==47915728896ULL);
+}
+
+void check_paged() {
+    const auto plan = [](uint64_t room) {
+        return auto_slots(P::Paged,{24*GiB,14*GiB,9*GiB,20*GiB,10*GiB+room,0},slab);
+    };
+    CHECK(!plan(9ULL*slab));  // Even scratch but too few simultaneous destinations.
+    CHECK(!plan(40108031));   // 11 equivalents would require odd scratch.
+    auto small = plan(40108032);
+    CHECK(small && small->scratch==6 && small->budget==40108032);
+    std::vector<uint32_t> sizes(28*experts,slab);
+    auto state = SlotState::make(*small,sizes,{});
+    CHECK(state);
+    auto miss = state->decode(27,{0,1,2,3,4,5,6,7,8,9},std::vector<float>(routes,0.1f));
+    CHECK(miss && miss->groups.size()==10 && miss->groups[5].side==RouteSide::Admit &&
+          miss->groups[6].side==RouteSide::Scratch && miss->groups[9].slot==9);
+    CHECK(!plan(136ULL*slab));  // 17 scratch: no equal halves.
+    auto mid = plan(144ULL*slab);
+    CHECK(mid && mid->scratch==18);
+
+    // 16 scratch + 16 full-capacity hot slots leave 6 MiB. Density ranks
+    // three smaller slabs ahead of the larger expert with a higher prior.
+    std::vector<float> prior(sizes.size());
+    std::fill_n(prior.begin(),16,1.f);
+    prior[16] = 0.5f;
+    for (int i=17; i<=19; ++i) { prior[i] = 0.4f; sizes[i] = 2*MiB; }
+    auto lim = plan(108*MiB+16383);
+    CHECK(lim && lim->scratch==16 && lim->budget==108*MiB);
+    auto p = place_experts(*lim,sizes,prior);
+    CHECK(p && p->bytes==lim->budget && p->layers[0].resident==19);
+    CHECK(p->layers[0].slots[16]==-1 && p->layers[0].slots[19]==18);
+    lim = plan(108*MiB-1);
+    CHECK(lim && lim->budget==108*MiB-16384);
+    p = place_experts(*lim,sizes,prior);
+    CHECK(p && p->bytes==106*MiB && p->layers[0].resident==18);
+}
+} // namespace
+
 int main() {
+    check_budget();
+    check_split();
+    check_paged();
     const std::vector<uint32_t> sizes(28*experts,32);
     std::vector<int32_t> ids{9,8,7,6,5,4,3,2,1,0};
     std::vector<float> weights(routes,0.316f);

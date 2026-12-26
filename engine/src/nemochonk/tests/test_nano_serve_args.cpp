@@ -1,0 +1,68 @@
+// Host-only admission for the opt-in shared serve path.
+#include "nc_nano_args.hpp"
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+using strata::nemochonk::nano::parse_serve_args;
+using Args = std::vector<std::string>;
+#define CHECK(ok) do { if (!(ok)) { std::fprintf(stderr, "%d: %s\n", __LINE__, #ok); std::exit(1); } } while (0)
+
+static auto parse(Args args) {
+    std::vector<char*> argv;
+    for (auto& arg : args) argv.push_back(arg.data());
+    return parse_serve_args(int(argv.size()), argv.data());
+}
+
+int main() {
+    constexpr std::uint64_t gib = 1ULL << 30;
+    const Args base{"strata-nemochonk", "--nano-shared", "--serve", "--model", "any path",
+                    "--ctx", "9", "--vram-gib", "20.5"};
+    const auto cap = parse(base);
+    CHECK(cap && cap->model == "any path" && cap->context == 9 && cap->cap == 41 * gib / 2 && !cap->reserve);
+    auto pack = base;
+    pack.insert(pack.end(), {"--ram-gib", "0"});
+    CHECK(parse(pack) && parse(pack)->cap == cap->cap);
+    const auto reserve = parse({"renamed", "--kv", "bf16", "--ctx", "2048", "--spec", "0",
+        "--vram-reserve-gb", "1.7", "--serve", "--dflash2", "off", "--model", "x.strata",
+        "--gpus", "1", "--nano-shared", "--mtp", "0", "--conversation-cache-mib", "0",
+        "--prefix-cache", "0", "--elastic", "0", "--tmax", "31"});
+    CHECK(reserve && reserve->model == "x.strata" && reserve->context == 2048 &&
+          !reserve->cap && reserve->reserve == 17 * gib / 10);
+
+    CHECK(!parse_serve_args(0, nullptr));
+    for (int i = 1; i < int(base.size()); ) {
+        const int n = i < 3 ? 1 : 2;
+        Args missing = base, duplicate = base;
+        missing.erase(missing.begin() + i, missing.begin() + i + n);
+        duplicate.insert(duplicate.end(), base.begin() + i, base.begin() + i + n);
+        CHECK(!parse(missing) && !parse(duplicate));
+        i += n;
+    }
+    const auto replace = [&](int i, const char* value) {
+        auto args = base;
+        args[i] = value;
+        return parse(args);
+    };
+    for (auto bad : {"", "-x", "--info"}) CHECK(!replace(4, bad));
+    for (auto bad : {"", "8", "2049", "9x", "9.0", "+9", " 9", "4294967305"}) CHECK(!replace(6, bad));
+    for (auto bad : {"", "0", "0.0", "-1", "+1", " 1", "1 ", "1e2", "0x1", "inf", "nan",
+                     "1.5x", "1.2.3", ".", "0.0000000009", "17179869184", "18446744073709551617"})
+        CHECK(!replace(8, bad));
+    const auto one = replace(8, "0.000000000931322574615478515625");
+    const auto max = replace(8, "17179869183.999999999068677425384521484375");
+    CHECK(one && one->cap == 1 && max && max->cap == UINT64_MAX);
+
+    const Args refused[] = {
+        {"--vram-reserve-gb", "1"}, {"--kv", "bf16", "--kv", "bf16"}, {"--spec", "0", "--spec", "1"},
+        {"--kv", "f16"}, {"--kv", "q8_0"}, {"--gpus", "2"}, {"--spec", "1"}, {"--mtp", "1"},
+        {"--dflash2", "auto"}, {"--prefix-cache", "1"}, {"--conversation-cache-mib", "1"},
+        {"--elastic", "1"}, {"--tmax", "32"}, {"--tmax", "031"}, {"--chunk", "31"}, {"--lookup", "0"},
+        {"--ram-gib", "1"}, {"--ram-gib", "0", "--ram-gib", "0"}, {"--ram-gib", "0.5"},
+        {"--native", "path"}, {"--port", "80"}, {"--info"}, {"--kv"}, {"--bogus", "0"}, {"extra"}
+    };
+    for (auto args : refused) {
+        args.insert(args.begin(), base.begin(), base.end());
+        CHECK(!parse(args));
+    }
+}
