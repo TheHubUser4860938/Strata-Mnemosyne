@@ -2,7 +2,7 @@
 // The model and its placement survive across requests, not the KV state.
 #include "nc_load_plan.hpp"
 #include "nc_nano_device.hpp"
-#include "nc_nano_request.hpp"
+#include "nc_nano_guarded.hpp"
 #include <charconv>
 #include <ctime>
 #include <filesystem>
@@ -24,6 +24,7 @@ struct Input {
 struct Batch {
     int context;
     bool serial;
+    bool guarded;
     std::vector<Input> inputs;
 };
 
@@ -36,14 +37,16 @@ int number(std::string_view text, int limit) {
 
 std::optional<Batch> parse(int argc, char** argv) {
     using S = std::string_view;
-    if (argc < 19 || S(argv[1]) != "--target" || !*argv[2]) return {};
+    if (argc < 19 || !*argv[2]) return {};
+    const bool guarded = S(argv[1]) == "--guarded-target";
+    if (!guarded && S(argv[1]) != "--target") return {};
     const int context = number(argv[3],2048);
     const bool serial = S(argv[4])=="serial" && S(argv[5])=="learned" &&
                         S(argv[6])=="split74" && S(argv[7])=="fast";
     const bool scan = S(argv[4])=="scan" && S(argv[5])=="unit" &&
                       S(argv[6])=="paged9728" && S(argv[7])=="standard";
     if (context<9 || (!serial && !scan)) return {};
-    Batch batch{context,serial,{}};
+    Batch batch{context,serial,guarded,{}};
     int recorded = 0;
     for (int i=8; i<argc;) {
         const bool trace = S(argv[i])=="--trace";
@@ -63,6 +66,11 @@ std::optional<Batch> parse(int argc, char** argv) {
             if (recorded>8) return {};
         }
         batch.inputs.push_back(std::move(req));
+    }
+    if (guarded) {
+        if (batch.inputs.size() < 2) return {};
+        const auto& warm = batch.inputs.front();
+        if (warm.trace || warm.generate || warm.prompt.size() != 31) return {};
     }
     return batch;
 }
@@ -117,9 +125,10 @@ int main(int argc,char** argv) try {
     }
     const auto batch = parse(argc,argv);
     if (!batch) {
-        std::cerr << "usage: nc_nano_probe --target MODEL CONTEXT "
+        std::cerr << "usage: nc_nano_probe {--target|--guarded-target} MODEL CONTEXT "
                      "{serial learned split74 fast|scan unit paged9728 standard} "
-                     "{--request|--trace} GENERATE ID... [...]\n";
+                     "{--request|--trace} GENERATE ID... [...]\n"
+                     "guarded: prepend --request 0 with 31 warm-up IDs; await START and GO\n";
         return 2;
     }
     std::string error;
@@ -138,10 +147,17 @@ int main(int argc,char** argv) try {
         trace.emplace();
     CudaTarget target(std::move(model),serial ? LatentNorm::Learned : LatentNorm::Unit,shape,limits,
                       serial ? MqaMath::Fast : MqaMath::Standard);
+    if (batch->guarded) prefill::check(cudaDeviceSynchronize());
     std::cout << "PLAN " << shape.context << ' ' << argv[4] << ' ' << argv[5] << ' ' << argv[6]
               << ' ' << argv[7] << " arena=" << target.resident_bytes() << '\n' << std::flush;
+    auto next = batch->inputs.begin();
+    if (batch->guarded) {
+        guarded_warmup(target,next->prompt,std::cin,std::cout,tick);
+        ++next;
+    }
     int index = 0;
-    for (const auto& input : batch->inputs) {
+    for (; next != batch->inputs.end(); ++next) {
+        const Input& input = *next;
         Trace* sink = input.trace ? &*trace : nullptr;
         if (sink) {
             sink->request = index;

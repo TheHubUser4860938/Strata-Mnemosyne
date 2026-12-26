@@ -28,9 +28,26 @@ if __name__ == "__main__":
         trace = ["--trace", "1", *ids]
         for policy in (split, paged):
             head = base + policy
+            gbase = ["--guarded-target", str(root/"absent.model"), "41"]
+            ghead = gbase + policy
+            warm = ["--request", "0"] + ["0"]*31
             for req in (request, trace, request+trace, ["--request","0",*ids],
                         ["--request","1"] + ["0"]*41, ["--request","33",*ids]):
                 check(head+req, 1, "model:")
+            for req in (request, trace, request+trace, request*15):
+                check(ghead+warm+req, 1, "model:")
+            badfirst = [warm[:-1]+request, warm+["0"]+request,
+                        ["--request","1"] + ["0"]*31+request,
+                        ["--trace","0"] + ["0"]*31+request,
+                        warm[:-1]+["262144"]+request,
+                        ["--request","-1"] + ["0"]*31+request]
+            for req in badfirst + [[], request, trace, warm, warm+request*16,
+                                  warm+["--request","1"] + ["0"]*8,
+                                  warm+["--request","1"] + ["0"]*42,
+                                  warm+["--request","34",*ids],
+                                  warm+["--request","-1",*ids],
+                                  warm+request[:-1]+["262144"], warm+trace*9]:
+                check(ghead+req, 2, "usage:")
             for req in ([], ["--request"], ["--request","0"], request[:-1],
                         request+trace[:-1], request*17, ["--other","0",*ids],
                         ["--request","1"] + ["0"]*42, ["--request","34",*ids],
@@ -42,10 +59,13 @@ if __name__ == "__main__":
             check(head + request[:-1] + ["262144"], 2, "usage:")
             for ctx in ("8", "2049", "0", "-1", "9x", "9"*30):
                 check([*base[:2],ctx,*policy,*request], 2, "usage:")
+                check([*gbase[:2],ctx,*policy,*warm,*request], 2, "usage:")
             for i in range(4):
                 broken = policy.copy()
                 broken[i] = (split if policy == paged else paged)[i]
                 check([*base,*broken,*request], 2, "usage:")
-        for bad in ([], ["--info","extra"], ["--serve"], ["--target",""], base):
+                check([*gbase,*broken,*warm,*request], 2, "usage:")
+        for bad in ([], ["--info","extra"], ["--serve"], ["--target",""], base,
+                    ["--guarded-target",""], ["--guarded-target", str(root/"absent.model")]):
             check(bad, 2, "usage:")
         check([*base[:2],"2048",*split,"--request","1",*(["0"]*2048)], 1, "model:")

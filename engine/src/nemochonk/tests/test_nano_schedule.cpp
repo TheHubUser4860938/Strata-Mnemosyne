@@ -3,6 +3,7 @@
 #include "nc_load_plan.hpp"
 #include "nc_nano_forward.hpp"
 #include "nc_nano_request.hpp"
+#include "nc_nano_guarded.hpp"
 #include "nc_nano_placement.hpp"
 #include "nc_nano_slab.hpp"
 #include "nc_nano_prepare.hpp"
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <iterator>
 #include <limits>
+#include <sstream>
 #include <utility>
 
 using namespace strata::nemochonk;
@@ -454,6 +456,64 @@ struct ScoringBackend final : RequestSlot {
     }
 };
 
+void check_guarded(const Target& t, Recurrence math) {
+    using B = ScoringBackend;
+    std::vector<int> prompt(31, 55);
+    prompt[30] = vocabulary-1;
+    const std::string ready = "LOADED\n", warm = ready + "WARM 10 20 4 31\n";
+    const auto check = [&](std::string commands, B::Fault fault, int resets,
+                           const std::string& wire, bool allowed) {
+        B device(t,math);
+        device.fault = fault;
+        std::istringstream in(commands);
+        std::ostringstream out;
+        int clocks = 0;
+        auto now = [&] {
+            CHECK(device.resets == clocks*4 && out.str() == ready);
+            return ++clocks*10LL;
+        };
+        bool passed = false;
+        try {
+            guarded_warmup(device,prompt,in,out,now);
+            passed = true;
+        } catch (const std::runtime_error&) {}
+        CHECK(passed == allowed && out.str() == wire && device.resets == resets);
+        if (resets == 4) {
+            CHECK(device.inputs == prompt && device.widths == std::vector<int>{31});
+            CHECK(clocks == 2 && device.heads == 1 && device.fences == 1);
+        }
+        if (!passed) return;
+        CHECK(in.peek() == 'B');  // leave the drain handshake untouched
+        int frames = 0;
+        const auto result = run_short(device,std::vector<int>(9,5),2,
+            [&](int pos,int n,const auto& scores,int id) {
+                CHECK(device.resets == 5 && out.str() == warm);
+                CHECK(pos == (frames ? 9 : 0) && n == (frames ? 1 : 9));
+                CHECK(scores.size() == vocabulary && id == (frames ? 5 : 71));
+                return ++frames <= 2;
+            });
+        CHECK(frames == 2 && result.processed == 10 && result.tokens == std::vector<int>({71,5}));
+    };
+    check("",B::None,0,ready,false);
+    check("START\r\n",B::None,0,ready,false);
+    check("START\nGO\n",B::Fail,1,ready,false);
+    check("START\nGO\n",B::Partial,1,ready,false);
+    check("START\nG",B::None,4,warm,false);
+    check("START\nGO \n",B::None,4,warm,false);
+    check("START\nGO\nBYE\n",B::None,4,warm,true);
+    for (int n : {30,31,32}) {
+        B device(t,math);
+        std::istringstream in("START\nGO\n");
+        std::ostringstream out;
+        bool failed = false;
+        try {
+            guarded_warmup(device,std::vector<int>(n,1),in,out,[] { return 10LL; });
+        } catch (const std::exception&) { failed = true; }
+        CHECK(failed && device.resets == (n==31 ? 4 : 0));
+        CHECK(out.str() == (n==31 ? ready : ""));
+    }
+}
+
 void check_request(const Target& t, Recurrence math) {
     using B = ScoringBackend;
     B d(t,math);
@@ -569,6 +629,8 @@ int main(int argc, char** argv) {
     check_single_split(split);
     check_single_split(fused);
     for (auto math : {Recurrence::Serial, Recurrence::Scan}) {
+        check_guarded(split,math);
+        check_guarded(fused,math);
         check_request(split,math);
         check_request(fused,math);
         CHECK(continuation(split,math)==continuation(fused,math));
