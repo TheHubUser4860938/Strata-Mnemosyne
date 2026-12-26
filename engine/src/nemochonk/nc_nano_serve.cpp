@@ -37,6 +37,7 @@ int serve_shared(int argc, char** argv) try {
                       size_t(20) << 30, args->cpu_threads > 1 ? args->cpu_threads : 0,
                       args->cap, args->reserve, args->ram};
     limits.mapped_upload = args->mapped_upload;
+    limits.ordered_batches = args->ordered_batches;
     if (!args->expert_profile.empty()) {
         if (!split) throw std::runtime_error("--expert-profile requires split placement");
         if (!read_expert_profile(args->expert_profile, 28, experts, limits.seed))
@@ -61,6 +62,11 @@ int serve_shared(int argc, char** argv) try {
         serve_greedy(device, line, stop, std::cout);
     });
     device.close();
+    if (args->ordered_batches) {
+        const auto c = device.split_counts();
+        std::cerr << "[nano] resident batches: " << c.launches << " launches, " << c.groups
+                  << " groups, " << c.tasks << " tasks, " << c.singles << " single-row hits\n";
+    }
     if (args->mapped_upload) {
         const auto [direct, staged] = device.uploads();
         std::cerr << "[nano] expert uploads: " << direct << " mapped, " << staged << " staged\n";

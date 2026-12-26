@@ -7,6 +7,10 @@
 
 namespace strata::nemochonk::nano::prefill {
 
+struct SplitCounts {
+    uint64_t launches = 0, groups = 0, tasks = 0, singles = 0;
+};
+
 // Short prefill defaults to one MXFP4 group per launch. Ordered batches
 // may share a launch only among groups that write disjoint token rows.
 // The host worker has a separate FP32 partial. It is added once, last.
@@ -20,6 +24,7 @@ class SplitLeaf {
     BF* inter_;
     const uint8_t** pointers_;
     float* partials_;
+    SplitCounts counts_;
 
     // T=1 has one task per selected expert. Keep the resident subsequence
     // in router order. Non-null partials requests the existing fixed-order
@@ -59,6 +64,8 @@ class SplitLeaf {
     }
 
 public:
+    SplitCounts counts() const { return counts_; }
+
     explicit SplitLeaf(Resources& mem,bool single=false)
         : mem_(mem), groups_(mem.allocate<GpuExpertGroup>(max_tasks)),
           tokens_(mem.allocate<int32_t>(max_tasks)), weights_(mem.allocate<float>(max_tasks)),
@@ -97,6 +104,7 @@ public:
                 require(!hot,"unexpected second resident batch");
                 step(batch,work,z);
                 hot = int(batch.size());
+                if (ordered_batches) counts_.singles += hot;
                 gpu_op("nc_mxfp4_experts_gpu_batched",hot,1);
                 return;
             }
@@ -143,6 +151,9 @@ public:
                 for (int j=0;j<schedule->num_batches;++j) {
                     const auto& b = schedule->batches[j];
                     launch(b.begin,b.count,b.tasks);
+                    ++counts_.launches;
+                    counts_.groups += b.count;
+                    counts_.tasks += b.tasks;
                     submitted += b.tasks;
                     gpu_op("nc_mxfp4_experts_gpu_grouped.ordered",b.tasks,b.count);
                 }

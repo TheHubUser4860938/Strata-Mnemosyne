@@ -36,11 +36,15 @@ int main() {
     }
     CHECK(!cap->cpu_threads && !cold->cpu_threads);
     CHECK(cap->expert_profile.empty());
-    CHECK(!cap->mapped_upload);
+    CHECK(!cap->mapped_upload && !cap->ordered_batches);
     for (const char* value : {"0", "1"}) {
         auto upload = pack;
         upload.insert(upload.end(), {"--mapped-upload", value});
         CHECK(parse(upload) && parse(upload)->mapped_upload == (*value == '1'));
+        auto batch = backed;
+        batch.insert(batch.end(), {"--ordered-batches", value});
+        CHECK(parse(batch) && parse(batch)->ordered_batches == (*value == '1'));
+        CHECK(!parse(batch)->mapped_upload && !parse(batch)->cpu_threads);
     }
     for (const char* profile : {"seed counts.bin", "off", "0", "none"}) {
         auto ranked = backed;
@@ -92,6 +96,8 @@ int main() {
         {"--expert-profile", "-path"}, {"--expert-profile", "off", "--expert-profile", "seed"},
         {"--mapped-upload"}, {"--mapped-upload", "01"}, {"--mapped-upload", "on"},
         {"--mapped-upload", "0", "--mapped-upload", "1"},
+        {"--ordered-batches"}, {"--ordered-batches", "01"}, {"--ordered-batches", "true"},
+        {"--ordered-batches", "0", "--ordered-batches", "1"},
         {"--native", "path"}, {"--port", "80"}, {"--info"}, {"--kv"}, {"--bogus", "0"}, {"extra"}
     };
     for (auto args : refused) {

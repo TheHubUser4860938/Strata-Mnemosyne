@@ -21,6 +21,7 @@ struct FullLimits {
     uint64_t cold_limit = 0; // optional host payload, separate from the device arena
     std::vector<uint64_t> seed{}; // initial counts only, not retained by the device
     bool mapped_upload = false;
+    bool ordered_batches = false;
 
     bool automatic() const { return cap || reserve; }
 };
@@ -70,6 +71,7 @@ class CudaTarget : private RequestSlot {
     std::vector<DeviceBlock> blocks_;
     std::optional<prefill::DevicePool> pool_;
     std::optional<prefill::SplitLeaf> split_leaf_;
+    bool ordered_batches_ = false;
     std::optional<prefill::PairLeaf> pair_leaf_;
     std::optional<CpuMxfp4Pool> cpu_;
     std::optional<prefill::OutputHead> head_;
@@ -443,7 +445,7 @@ class CudaTarget : private RequestSlot {
             observer_->tap(i,"route",'i',routes,4,ledger.data());
         }
         if (split_leaf_) {
-            sum_ = split_leaf_->submit(*pool_,*cpu_,*work,latent_,i,observer_);
+            sum_ = split_leaf_->submit(*pool_,*cpu_,*work,latent_,i,observer_,ordered_batches_);
         } else {
             sum_ = pair_leaf_->submit(*pool_,*work,latent_,i,observer_);
         }
@@ -549,6 +551,9 @@ class CudaTarget : private RequestSlot {
         if (limits) prefill::require(limits->experts.budget<=limits->arena,"invalid pool budget");
         if (limits && limits->mapped_upload)
             prefill::require(limits->automatic(),"mapped upload requires automatic placement");
+        if (limits && limits->ordered_batches)
+            prefill::require(limits->automatic() && limits->experts.policy==RoutePolicy::Split,
+                             "ordered batches require automatic split placement");
         if (limits && limits->cold_limit)
             prefill::require(limits->automatic() && limits->experts.policy==RoutePolicy::Split,
                              "positive --ram-gib requires automatic split placement");
@@ -624,6 +629,7 @@ public:
                 else
                     cpu_.emplace(1);
                 split_leaf_.emplace(mem_,shape.single);
+                ordered_batches_ = limits->ordered_batches;
             } else {
                 pair_leaf_.emplace(mem_,*target_.weights);
             }
@@ -693,6 +699,9 @@ public:
     size_t resident_bytes() const { return mem_.bytes; }  // owner allocations, not library caches
     uint64_t cold_bytes() const { return pool_ ? pool_->cold_bytes() : 0; }
     int promoted_by_seed() const { return pool_ ? pool_->promoted_by_seed() : 0; }
+    prefill::SplitCounts split_counts() const {
+        return split_leaf_ ? split_leaf_->counts() : prefill::SplitCounts{};
+    }
     std::pair<uint64_t,uint64_t> uploads() const {
         return pool_ ? pool_->uploads() : std::pair<uint64_t,uint64_t>{};
     }
