@@ -10,6 +10,10 @@
 #include "ncx/ncx_gdp_halo_plan.hpp"
 #include "ncx/ncx_iq_codec.cuh"
 #include "ncx/ncx_prefill_clamp.hpp"
+#ifdef NC_NANO_SHARED
+#include "nc_nano_index.hpp"
+#include "nc_nano_runtime.hpp"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -3992,8 +3996,186 @@ static bool test_iq1s_codec_parity() {
     return ok;
 }
 
-int main() {
+#ifdef NC_NANO_SHARED
+// Check membership without reordering either output. No excluded key may
+// outrank the worst winner. Only the NCX contract breaks ties by key ID.
+static bool nano_index_support(const int32_t* ids, const float* scores, int n, bool ordered, bool tied) {
+    constexpr int K = nano::indexing::top;
+    for (int j = 0; j < n; ++j) if (!std::isfinite(scores[j])) return false;
+    if (n <= K) {
+        for (int i = 0; i < K; ++i) if (ids[i] != (i < n ? i : -1)) return false;
+        return true;
+    }
+    std::vector<uint8_t> seen(n);
+    int worst = -1;
+    for (int i = 0; i < K; ++i) {
+        const int j = ids[i];
+        if (j < 0 || j >= n || seen[j] || (ordered && i && j <= ids[i - 1])) return false;
+        seen[j] = 1;
+        if (worst < 0 || scores[j] <= scores[worst]) worst = j;
+    }
+    bool split_tie = false;
+    for (int j = 0; j < n; ++j) if (!seen[j]) {
+        if (scores[j] > scores[worst]) return false;
+        if (scores[j] == scores[worst]) {
+            if (ordered && j < worst) return false;
+            split_tie = true;
+        }
+    }
+    return !tied || split_tie;
+}
+
+static bool test_nano_index() try {
+    using namespace nano::indexing;
+    using nano::prefill::BF;
+    using nano::prefill::check;
+    using nano::prefill::require;
+    constexpr int H = 4, D = 128, K = 2048, T = 31, N = 32768;
+    static_assert(top == K && max_rows == T);
+    std::mt19937 rng(241);
+    auto sample = [&] { return (int(rng() & 255) - 128) / 128.f; };
+    std::vector<uint16_t> hq(T * H * D), hw(T * H), hk(N * D);
+    for (auto& x : hq) x = f32_to_bf16(sample());
+    for (auto& x : hw) x = f32_to_bf16(std::abs(sample()) + 0.125f);
+    for (auto& x : hk) x = f32_to_bf16(sample());
+    // Query 30 isolates one lane: strict winners interleaved with more
+    // equal scores than remaining slots, including across NCX chunks.
+    std::fill_n(hq.end() - H * D, H * D, 0);
+    hq[(T - 1) * H * D] = f32_to_bf16(1.f);
+    for (int j = 0; j < N; ++j) hk[j * D] = f32_to_bf16(j % 17 ? 1.f : 2.f);
+
+    nano::prefill::Resources mem(16 << 20);
+    mem.start(89);
+    const auto stream = mem.stream;
+    const BF *q = mem.upload<BF>(hq), *w = mem.upload<BF>(hw), *k = mem.upload<BF>(hk);
+    auto* scores = mem.allocate<float>(T * N);
+    auto* ids = mem.allocate<int32_t>(T * K);
+    auto* work = mem.allocate<uint32_t>(2052 + N);
+    auto run = [&](Policy policy, int pos, int rows, int tile, int offset = 0) {
+        const int end = pos + rows;
+        const bool ordered = policy == Policy::Deterministic;
+        const bool parallel = ordered && rows == 1 && pos >= 16384;
+        const bool hist11 = !ordered && end >= (rows == 1 ? 8193 : 32768);
+        const size_t words = hist11 ? 2052 + end : parallel ? 2568 : 0;
+        const Buffers<BF> b{{q + offset * H * D, size_t(rows) * H * D}, {w + offset * H, size_t(rows) * H},
+                            {k, size_t(end) * D}, {scores, size_t(tile) * end},
+                            {ids, size_t(rows) * K}, {work, ordered ? 2568u : 2052u + end}};
+        std::printf("nano-index %s pos=%d T=%d tile=%d: ",
+                    hist11 ? "hist11" : parallel ? "NCX-par" : ordered ? "NCX" : "Internal", pos, rows, tile);
+        auto poison = [&] {
+            check(cudaMemsetAsync(ids, 0xcd, b.ids.size * sizeof(*ids), stream));
+            check(cudaMemsetAsync(scores, 0xff, b.scores.size * sizeof(*scores), stream));
+            check(cudaMemsetAsync(work, 0xff, b.scratch.size * sizeof(*work), stream));
+        };
+        std::vector<int32_t> ref(b.ids.size), repeat(b.ids.size), got(b.ids.size);
+        std::vector<float> oracle(size_t(rows) * end);
+        const float* score_row[T]{};
+        // Independent tile boundaries, not submit's plan. Both fast scorers
+        // decline T < 32. Save each direct score row before scratch reuse.
+        auto direct = [&](std::vector<int32_t>& out, bool save) {
+            poison();
+            for (int first = 0; first < rows; first += tile) {
+                const int p = pos + first, count = std::min(tile, rows - first), stride = p + count;
+                auto* dst = ids + first * K;
+                nc_dsa_indexer_topk(b.query.data + first * H * D, b.weights.data + first * H, k,
+                                    scores, dst, p, count, H, D, K, stream, work, true, ordered);
+                check(cudaGetLastError());
+                if (parallel)
+                    require(ncx::launch_topk_par(scores, stride, dst, p, count, K, work, words, stream),
+                            "direct NCX parallel selector declined");
+                else if (ordered)
+                    ncx::launch_topk_det_fast(scores, stride, dst, p, count, K, stream);
+                check(cudaGetLastError());
+                if (save) {
+                    float* base = oracle.data() + first * end;
+                    mem.download(base, scores, size_t(count) * stride * sizeof(float));
+                    for (int t = 0; t < count; ++t) score_row[first + t] = base + t * stride;
+                }
+            }
+            mem.download(out.data(), ids, out.size() * sizeof(*ids));
+        };
+        direct(ref, true);
+        direct(repeat, false);
+        poison();
+        Dispatch d;
+        check(nano::indexing::submit({policy, pos, rows, 524288, 89}, b, stream, d));
+        mem.download(got.data(), ids, got.size() * sizeof(*ids));
+        require(d.sparse == ids && d.parallel == int(parallel) && d.plan.scratch_words == words &&
+                d.plan.count == (rows + tile - 1) / tile, "unexpected index dispatch");
+        const char* scorer = ordered ? "nc_dsa_indexer_topk.scores" : "nc_dsa_indexer_topk";
+        const char* selector = parallel ? "launch_topk_par" : "launch_topk_det_fast";
+        for (int i = 0; i < d.plan.count; ++i) {
+            const auto& t = d.plan.tiles[i];
+            const auto& leaf = d.leaves[i];
+            require(t.first == i * tile && t.pos == pos + t.first && t.rows == std::min(tile, rows - t.first) &&
+                    leaf.scores && !std::strcmp(leaf.scores, scorer) &&
+                    (ordered ? leaf.selection && !std::strcmp(leaf.selection, selector) : !leaf.selection),
+                    "wrong index tile or leaf");
+        }
+        if (hist11) { // Combined native leaf: the final histogram must account for the full last row.
+            uint32_t bins[2048];
+            mem.download(bins, work, sizeof(bins));
+            size_t total = 0;
+            for (auto bin : bins) total += bin;
+            require(total == size_t(end), "missing hist11 dispatch");
+        }
+        // Only the last tile's scores survive submit. Check its causal bytes
+        // too; every row's support below still uses the direct scores.
+        const int last = (rows - 1) / tile * tile;
+        std::vector<float> tail(size_t(rows - last) * end);
+        mem.download(tail.data(), scores, tail.size() * sizeof(float));
+        int invalid = 0, drift = 0, diff = 0, score_diff = 0;
+        for (int t = 0; t < rows; ++t) {
+            const int n = pos + t + 1;
+            if (t >= last && std::memcmp(tail.data() + (t - last) * end, score_row[t], n * sizeof(float)))
+                ++score_diff;
+            auto valid = [&](const auto& output) {
+                return nano_index_support(output.data() + t * K, score_row[t], n, ordered, offset + t == T - 1);
+            };
+            const bool ref_ok = valid(ref), repeat_ok = valid(repeat), got_ok = valid(got);
+            if (!ref_ok || !repeat_ok || !got_ok) {
+                if (!invalid) std::printf("invalid row=%d valid(direct,repeat,submit)=%d,%d,%d ",
+                                          t, ref_ok, repeat_ok, got_ok);
+                ++invalid;
+            }
+            for (int i = t * K; i < (t + 1) * K; ++i) {
+                if (!drift && !diff && (repeat[i] != ref[i] || got[i] != ref[i]))
+                    std::printf("first row=%d slot=%d direct=%d repeat=%d submit=%d ", t, i % K, ref[i], repeat[i], got[i]);
+                drift += repeat[i] != ref[i];
+                diff += got[i] != ref[i];
+            }
+        }
+        std::printf("invalid_rows=%d repeat_id_diff=%d submit_id_diff=%d score_rows_diff=%d\n",
+                    invalid, drift, diff, score_diff);
+        return !invalid && !drift && !diff && !score_diff;
+    };
+    constexpr auto det = Policy::Deterministic, native = Policy::Internal;
+    bool ok = true;
+    for (auto policy : {det, native}) {
+        ok &= run(policy, K, 1, 1);
+        for (int rows = 9; rows <= T; ++rows)
+            ok &= run(policy, rows == 9 ? K - 4 : 4096, rows, rows);
+    }
+    ok &= run(det, 2018, T, 8);       // three whole identity/pad tiles, then cross K
+    ok &= run(det, 16384, T, 23);     // grow base 8 to 23; 8-row tail is not decode
+    ok &= run(det, 16384, 1, 1, T - 1);
+    ok &= run(native, 8192, 1, 1);
+    ok &= run(native, N - 9, 9, 9);
+    require(mem.close(), "index fixture cleanup failed");
+    std::printf("[%s] nano-index\n", ok ? "PASS/CHECK" : "FAIL");
+    return ok;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "[FAIL] nano-index: %s\n", e.what());
+    return false;
+}
+#endif
+
+int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+#ifdef NC_NANO_SHARED
+    if (argc == 2 && std::strcmp(argv[1], "--nano-index") == 0)
+        return test_nano_index() ? 0 : 1;
+#endif
     bool ok = true;
     ok &= test_auto_cpu_threads();
     ok &= test_f32_to_bf16_cpu();
