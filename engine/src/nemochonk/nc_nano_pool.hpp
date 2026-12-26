@@ -51,7 +51,7 @@ class DevicePool {
     void validate(const ExpertWork& w) const {
         const auto& m = slots_.view().layers.at(w.layer());
         const auto n = size_t(w.rows()*routes);
-        require(m.policy==w.policy() && w.ids().size()==n && w.weights().size()==n &&
+        require((w.rows()!=1 || single_) && m.policy==w.policy() && w.ids().size()==n && w.weights().size()==n &&
                 w.plan().pairs.size()==n && !w.plan().groups.empty(),"stale route batch");
         int misses = 0;
         for (const auto& g : w.plan().groups) {
@@ -74,7 +74,6 @@ public:
     DevicePool(Resources& mem,const ModelPlan& model,SlotLimits limits,bool single=false)
         : mem_(mem),model_(model),slots_(layout(model,limits)),single_(single) {
         require(mem_.open && mem_.blas,"pool requires a live arena");
-        require(!single || limits.policy==RoutePolicy::Paged,"single row requires paged experts");
         if (slots_.view().bytes) data_ = mem_.allocate<uint8_t>(slots_.view().bytes);
         for (const auto& s : slots_.view().pool)
             if (s.occupant>=0) load(s,s.occupant);
@@ -94,9 +93,12 @@ public:
                                    const std::vector<float>& weights) {
         if (!mem_.open || active_ || !valid_ || layer<0 || layer>=int(slots_.view().layers.size()))
             return std::nullopt;
-        if (rows!=1 || !single_) {
-            auto work = ExpertWork::make(slots_.view().layers[layer],layer,rows,ids,weights);
-            if (work && single_ && !slots_.prefill(layer,ids)) return std::nullopt;
+        const auto& mapping = slots_.view().layers[layer];
+        // Only a paged pool has ages, admissions or replaceable slots.
+        if (mapping.policy==RoutePolicy::Split || rows!=1 || !single_) {
+            auto work = ExpertWork::make(mapping,layer,rows,ids,weights,single_);
+            if (work && single_ && mapping.policy==RoutePolicy::Paged && !slots_.prefill(layer,ids))
+                return std::nullopt;
             return work;
         }
         auto plan = slots_.decode(layer,ids,weights);

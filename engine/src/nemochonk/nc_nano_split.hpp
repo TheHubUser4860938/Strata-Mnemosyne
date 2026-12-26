@@ -16,6 +16,38 @@ class SplitLeaf {
     int32_t* tokens_;
     float *weights_, *sum_, *cpu_;
     BF* inter_;
+    const uint8_t** pointers_;
+    float* partials_;
+
+    // T=1 has one task per selected expert. Keep the resident subsequence
+    // in router order. Non-null partials requests the existing fixed-order
+    // W2 reduction instead of a race between additions to the same row.
+    void step(const ExpertBatch& batch,const ExpertWork& work,const BF* z) {
+        require(!batch.empty() && batch.size()<=routes,"invalid resident task count");
+        const int n = int(batch.size());
+        constexpr size_t plane = size_t(latent)*intermediate/2;
+        std::array<const uint8_t*,4*routes> ptrs{};
+        std::array<int32_t,routes> tokens{};
+        std::array<float,routes> weights{};
+        for (int j=0;j<n;++j) {
+            const auto& v = batch[j];
+            const auto& g = v.route;
+            require(g.side==RouteSide::Resident && g.begin==j && g.count==1,
+                    "invalid resident task");
+            ptrs[j] = v.data;
+            ptrs[n+j] = v.data+plane;
+            ptrs[2*n+j] = v.data+v.info.w2off;
+            ptrs[3*n+j] = ptrs[2*n+j]+plane;
+            weights[j] = work.weights()[work.plan().pairs[j]];
+        }
+        mem_.store(pointers_,ptrs.data(),4*n*sizeof(ptrs[0]));
+        mem_.store(tokens_,tokens.data(),n*sizeof(tokens[0]));
+        mem_.store(weights_,weights.data(),n*sizeof(weights[0]));
+        nc_mxfp4_experts_gpu_batched(z,pointers_,pointers_+n,pointers_+2*n,pointers_+3*n,
+                                      tokens_,weights_,inter_,sum_,n,latent,intermediate,
+                                      16.f,mem_.stream,partials_,1);
+        check(cudaGetLastError());
+    }
 
     void copies(const std::vector<GpuExpertGroup>& groups,const std::vector<int32_t>& tokens,
                 const std::vector<float>& weights) {
@@ -25,11 +57,13 @@ class SplitLeaf {
     }
 
 public:
-    explicit SplitLeaf(Resources& mem)
+    explicit SplitLeaf(Resources& mem,bool single=false)
         : mem_(mem), groups_(mem.allocate<GpuExpertGroup>(max_tasks)),
           tokens_(mem.allocate<int32_t>(max_tasks)), weights_(mem.allocate<float>(max_tasks)),
           sum_(mem.allocate<float>(max_rows*latent)), cpu_(mem.allocate<float>(max_rows*latent)),
-          inter_(mem.allocate<BF>(max_tasks*intermediate)) {}
+          inter_(mem.allocate<BF>(max_tasks*intermediate)),
+          pointers_(single ? mem.allocate<const uint8_t*>(4*routes) : nullptr),
+          partials_(single ? mem.allocate<float>(routes*latent) : nullptr) {}
     SplitLeaf(const SplitLeaf&) = delete;
     SplitLeaf& operator=(const SplitLeaf&) = delete;
 
@@ -38,6 +72,7 @@ public:
                         const BF* z,int block,Observer* observer) {
         require(mem_.open && work.policy()==RoutePolicy::Split,"split leaf unavailable");
         const int rows = work.rows();
+        require(rows!=1 || (pointers_ && partials_),"split continuation disabled");
         std::vector<uint16_t> input(rows*latent);
         mem_.download(input.data(),z,input.size()*sizeof(uint16_t));
         auto part = run_cold(cpu,model,work,input);
@@ -52,6 +87,13 @@ public:
         check(cudaMemsetAsync(sum_,0,bytes,mem_.stream));
         int hot = 0;
         pool.visit(work,[&](const ExpertBatch& batch) {
+            if (rows==1) {
+                require(!hot,"unexpected second resident batch");
+                step(batch,work,z);
+                hot = int(batch.size());
+                if (observer) observer->op(block,"gpu","nc_mxfp4_experts_gpu_batched",1,hot,1,false);
+                return;
+            }
             std::vector<GpuExpertGroup> groups;
             std::vector<int32_t> tokens;
             std::vector<float> weights;
