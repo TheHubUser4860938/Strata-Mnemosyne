@@ -19,6 +19,7 @@ struct ServeArgs {
     std::string expert_profile;  // explicit, read-only Split counts, not a writable cache
     bool mapped_upload = false;
     bool ordered_batches = false;
+    bool overlap = false;
 };
 
 inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
@@ -81,10 +82,11 @@ inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
             if (value == "auto") return {};
             if (value != "off" && value != "0" && value != "none")
                 args.expert_profile = value;
-        } else if (key == "--mapped-upload" || key == "--ordered-batches") {
+        } else if (key == "--mapped-upload" || key == "--ordered-batches" || key == "--overlap") {
             if (value != "0" && value != "1") return {};
             if (key == "--mapped-upload") args.mapped_upload = value == "1";
-            else args.ordered_batches = value == "1";
+            else if (key == "--ordered-batches") args.ordered_batches = value == "1";
+            else args.overlap = value == "1";
         } else if (key == "--vram-gib" || key == "--vram-reserve-gb") {
             auto& bytes = key == "--vram-gib" ? args.cap : args.reserve;
             bytes = gib_bytes(value);

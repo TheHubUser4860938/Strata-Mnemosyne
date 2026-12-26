@@ -9,6 +9,7 @@ namespace strata::nemochonk::nano::prefill {
 
 struct SplitCounts {
     uint64_t launches = 0, groups = 0, tasks = 0, singles = 0;
+    uint64_t published = 0, mixed = 0, cold_tasks = 0;
 };
 
 // Short prefill defaults to one MXFP4 group per launch. Ordered batches
@@ -189,6 +190,13 @@ public:
             }
             if (!overlap) issue();
             require(hot+part->tasks==rows*routes,"incomplete expert coverage");
+            // The async publisher ran once for a nonempty CPU partition.
+            // A mixed issue is not a measurement of simultaneous execution.
+            if (overlap && part->groups) {
+                ++counts_.published;
+                counts_.mixed += hot != 0;
+                counts_.cold_tasks += part->tasks;
+            }
         } catch (...) {
             // The helper has drained the CPU team. A failed visit, rejected
             // partial or observer exception can leave resident work queued.

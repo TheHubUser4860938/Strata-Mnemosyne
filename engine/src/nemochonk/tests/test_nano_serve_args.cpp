@@ -36,7 +36,7 @@ int main() {
     }
     CHECK(!cap->cpu_threads && !cold->cpu_threads);
     CHECK(cap->expert_profile.empty());
-    CHECK(!cap->mapped_upload && !cap->ordered_batches);
+    CHECK(!cap->mapped_upload && !cap->ordered_batches && !cap->overlap);
     for (const char* value : {"0", "1"}) {
         auto upload = pack;
         upload.insert(upload.end(), {"--mapped-upload", value});
@@ -45,6 +45,14 @@ int main() {
         batch.insert(batch.end(), {"--ordered-batches", value});
         CHECK(parse(batch) && parse(batch)->ordered_batches == (*value == '1'));
         CHECK(!parse(batch)->mapped_upload && !parse(batch)->cpu_threads);
+        CHECK(!parse(batch)->overlap);
+        batch.insert(batch.end(), {"--overlap", "1", "--cpu-threads", "7"});
+        const auto joined = parse(batch);
+        CHECK(joined && joined->overlap && joined->ordered_batches == (*value == '1'));
+        auto asynchronous = base;
+        asynchronous.insert(asynchronous.end(), {"--overlap", value});
+        CHECK(parse(asynchronous) && parse(asynchronous)->overlap == (*value == '1'));
+        CHECK(!parse(asynchronous)->ordered_batches);
     }
     for (const char* profile : {"seed counts.bin", "off", "0", "none"}) {
         auto ranked = backed;
@@ -98,6 +106,8 @@ int main() {
         {"--mapped-upload", "0", "--mapped-upload", "1"},
         {"--ordered-batches"}, {"--ordered-batches", "01"}, {"--ordered-batches", "true"},
         {"--ordered-batches", "0", "--ordered-batches", "1"},
+        {"--overlap"}, {"--overlap", "01"}, {"--overlap", "yes"}, {"--overlap", "-1"},
+        {"--overlap", "1", "--overlap", "0"},
         {"--native", "path"}, {"--port", "80"}, {"--info"}, {"--kv"}, {"--bogus", "0"}, {"extra"}
     };
     for (auto args : refused) {

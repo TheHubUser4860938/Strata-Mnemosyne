@@ -44,6 +44,7 @@ if __name__ == "__main__":
         for value in ("0", "1"):
             check(["--serve", flag, *options, "--mapped-upload", value], 1, "Nano shared: model:")
             check(["--serve", *options, "--ordered-batches", value, flag], 1, "Nano shared: model:")
+            check(["--serve", *options, "--overlap", value, flag], 1, "Nano shared: model:")
         for args in ([flag, *options], ["--serve", flag, *options, flag],
                      ["--version", flag], ["--help", flag],
                      ["--version", "--unknown", flag], ["--vram-gib", flag],
@@ -54,6 +55,7 @@ if __name__ == "__main__":
                      ["--serve", flag, *options, "--expert-profile", "off", "--expert-profile", "x"],
                      ["--serve", flag, *options, "--mapped-upload", "2"],
                      ["--serve", flag, *options, "--ordered-batches", "2"],
+                     ["--serve", flag, *options, "--overlap", "2"],
                      ["--serve", flag, *options, "--mtp", "1"]):
             check(args, 2, "Nano shared: invalid arguments")
     else:

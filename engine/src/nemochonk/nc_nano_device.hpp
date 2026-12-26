@@ -22,6 +22,7 @@ struct FullLimits {
     std::vector<uint64_t> seed{}; // initial counts only, not retained by the device
     bool mapped_upload = false;
     bool ordered_batches = false;
+    bool overlap = false;
 
     bool automatic() const { return cap || reserve; }
 };
@@ -71,7 +72,7 @@ class CudaTarget : private RequestSlot {
     std::vector<DeviceBlock> blocks_;
     std::optional<prefill::DevicePool> pool_;
     std::optional<prefill::SplitLeaf> split_leaf_;
-    bool ordered_batches_ = false;
+    bool ordered_batches_ = false, overlap_ = false;
     std::optional<prefill::PairLeaf> pair_leaf_;
     std::optional<CpuMxfp4Pool> cpu_;
     std::optional<prefill::OutputHead> head_;
@@ -445,7 +446,7 @@ class CudaTarget : private RequestSlot {
             observer_->tap(i,"route",'i',routes,4,ledger.data());
         }
         if (split_leaf_) {
-            sum_ = split_leaf_->submit(*pool_,*cpu_,*work,latent_,i,observer_,ordered_batches_);
+            sum_ = split_leaf_->submit(*pool_,*cpu_,*work,latent_,i,observer_,ordered_batches_,overlap_);
         } else {
             sum_ = pair_leaf_->submit(*pool_,*work,latent_,i,observer_);
         }
@@ -551,9 +552,9 @@ class CudaTarget : private RequestSlot {
         if (limits) prefill::require(limits->experts.budget<=limits->arena,"invalid pool budget");
         if (limits && limits->mapped_upload)
             prefill::require(limits->automatic(),"mapped upload requires automatic placement");
-        if (limits && limits->ordered_batches)
+        if (limits && (limits->ordered_batches || limits->overlap))
             prefill::require(limits->automatic() && limits->experts.policy==RoutePolicy::Split,
-                             "ordered batches require automatic split placement");
+                             "ordered batches and overlap require automatic split placement");
         if (limits && limits->cold_limit)
             prefill::require(limits->automatic() && limits->experts.policy==RoutePolicy::Split,
                              "positive --ram-gib requires automatic split placement");
@@ -630,6 +631,7 @@ public:
                     cpu_.emplace(1);
                 split_leaf_.emplace(mem_,shape.single);
                 ordered_batches_ = limits->ordered_batches;
+                overlap_ = limits->overlap;
             } else {
                 pair_leaf_.emplace(mem_,*target_.weights);
             }

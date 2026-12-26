@@ -38,6 +38,7 @@ int serve_shared(int argc, char** argv) try {
                       args->cap, args->reserve, args->ram};
     limits.mapped_upload = args->mapped_upload;
     limits.ordered_batches = args->ordered_batches;
+    limits.overlap = args->overlap;
     if (!args->expert_profile.empty()) {
         if (!split) throw std::runtime_error("--expert-profile requires split placement");
         if (!read_expert_profile(args->expert_profile, 28, experts, limits.seed))
@@ -62,6 +63,11 @@ int serve_shared(int argc, char** argv) try {
         serve_greedy(device, line, stop, std::cout);
     });
     device.close();
+    if (args->overlap) {
+        const auto c = device.split_counts();
+        std::cerr << "[nano] async CPU: " << c.published << " submissions, " << c.mixed
+                  << " mixed, " << c.cold_tasks << " cold tasks\n";
+    }
     if (args->ordered_batches) {
         const auto c = device.split_counts();
         std::cerr << "[nano] resident batches: " << c.launches << " launches, " << c.groups
