@@ -79,8 +79,12 @@ public:
         require(part.has_value(),"failed CPU contribution");
         const size_t bytes = input.size()*sizeof(float);
         if (observer) {
-            if (part->tasks)
-                observer->op(block,"cpu","run_groups",rows,part->tasks,part->groups,false);
+            if (part->tasks) {
+                const int n = cpu.num_threads();
+                const char* leaf = n==7 ? "run_groups_ordered_7" :
+                                   n==8 ? "run_groups_ordered_8" : "run_groups";
+                observer->op(block,"cpu",leaf,rows,part->tasks,part->groups,false);
+            }
             observer->tap(block,"cpuin",'f',rows,latent,part->input.data());
             observer->tap(block,"cpu",'f',rows,latent,part->sum.data());
         }

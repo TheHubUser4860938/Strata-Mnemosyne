@@ -26,7 +26,8 @@ if __name__ == "__main__":
         ids = ["0","1","127","128","4095","32768","65535","131071","262143"]
         request = ["--request", "2", *ids]
         trace = ["--trace", "1", *ids]
-        for policy in (split, paged):
+        ordered = [["serial", "learned", f"split74-w{n}", "fast"] for n in (7, 8)]
+        for policy in (split, paged, *ordered):
             head = base + policy
             gbase = ["--guarded-target", str(root/"absent.model"), "41"]
             ghead = gbase + policy
@@ -65,6 +66,13 @@ if __name__ == "__main__":
                 broken[i] = (split if policy == paged else paged)[i]
                 check([*base,*broken,*request], 2, "usage:")
                 check([*gbase,*broken,*warm,*request], 2, "usage:")
+        for tag in ("split74-w1","split74-w6","split74-w07","split74-w9","split74-w8x",
+                    "paged9728-w7","paged9728-w8","split74-w7","split74-w8"):
+            for policy in (split,paged):
+                option = [*policy[:2],tag,policy[3]]
+                if option not in ordered:
+                    check([*base,*option,*request], 2, "usage:")
+                    check([*gbase,*option,*warm,*request], 2, "usage:")
         for bad in ([], ["--info","extra"], ["--serve"], ["--target",""], base,
                     ["--guarded-target",""], ["--guarded-target", str(root/"absent.model")]):
             check(bad, 2, "usage:")

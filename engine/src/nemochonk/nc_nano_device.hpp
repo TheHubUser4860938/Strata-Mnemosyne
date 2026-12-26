@@ -16,6 +16,7 @@ enum class MqaMath { Fast, Standard };
 struct FullLimits {
     SlotLimits experts;
     size_t arena;  // includes the expert pool; excludes library scratch
+    int ordered_workers = 0;  // default: serial split or no CPU pool for paged work
 };
 
 namespace prefill {
@@ -534,6 +535,14 @@ class CudaTarget : private RequestSlot {
                          (limits ? s.scope==Scope::Logits : s.scope==Scope::FirstShared) &&
                          (s.recurrence == R::Serial || s.recurrence == R::Scan), "unsupported scope");
         if (limits) prefill::require(limits->experts.budget<=limits->arena,"invalid pool budget");
+        if (limits && limits->ordered_workers) {
+            const auto& slots = limits->experts;
+            prefill::require((limits->ordered_workers==7 || limits->ordered_workers==8) &&
+                             s.single && s.recurrence==R::Serial && mode==LatentNorm::Learned &&
+                             slots.policy==RoutePolicy::Split && slots.per_layer==74 &&
+                             slots.scratch==0 && slots.budget==74ULL*28*3342336,
+                             "unsupported ordered CPU team");
+        }
         std::string error;
         auto target = bind_target(std::move(plan),mode,error);
         if (!target) throw std::runtime_error(error);
@@ -584,7 +593,10 @@ public:
         if (limits) {
             pool_.emplace(mem_,*target_.weights,limits->experts,shape.single);
             if (limits->experts.policy==RoutePolicy::Split) {
-                cpu_.emplace(1);
+                if (limits->ordered_workers)
+                    cpu_.emplace(limits->ordered_workers,CpuMxfp4Pool::Reduction::Ordered);
+                else
+                    cpu_.emplace(1);
                 split_leaf_.emplace(mem_,shape.single);
             } else {
                 pair_leaf_.emplace(mem_,*target_.weights);

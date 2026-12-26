@@ -25,6 +25,7 @@ struct Batch {
     int context;
     bool serial;
     bool guarded;
+    int ordered_workers;
     std::vector<Input> inputs;
 };
 
@@ -41,12 +42,14 @@ std::optional<Batch> parse(int argc, char** argv) {
     const bool guarded = S(argv[1]) == "--guarded-target";
     if (!guarded && S(argv[1]) != "--target") return {};
     const int context = number(argv[3],2048);
+    const S placement = argv[6];
+    const int workers = placement=="split74-w7" ? 7 : placement=="split74-w8" ? 8 : 0;
     const bool serial = S(argv[4])=="serial" && S(argv[5])=="learned" &&
-                        S(argv[6])=="split74" && S(argv[7])=="fast";
+                        (placement=="split74" || workers) && S(argv[7])=="fast";
     const bool scan = S(argv[4])=="scan" && S(argv[5])=="unit" &&
                       S(argv[6])=="paged9728" && S(argv[7])=="standard";
     if (context<9 || (!serial && !scan)) return {};
-    Batch batch{context,serial,guarded,{}};
+    Batch batch{context,serial,guarded,workers,{}};
     int recorded = 0;
     for (int i=8; i<argc;) {
         const bool trace = S(argv[i])=="--trace";
@@ -126,7 +129,7 @@ int main(int argc,char** argv) try {
     const auto batch = parse(argc,argv);
     if (!batch) {
         std::cerr << "usage: nc_nano_probe {--target|--guarded-target} MODEL CONTEXT "
-                     "{serial learned split74 fast|scan unit paged9728 standard} "
+                     "{serial learned {split74|split74-w7|split74-w8} fast|scan unit paged9728 standard} "
                      "{--request|--trace} GENERATE ID... [...]\n"
                      "guarded: prepend --request 0 with 31 warm-up IDs; await START and GO\n";
         return 2;
@@ -141,7 +144,8 @@ int main(int argc,char** argv) try {
     const ForwardShape shape{89,batch->context,serial ? Recurrence::Serial : Recurrence::Scan,
                              Scope::Logits,true};
     const FullLimits limits{serial ? SlotLimits{RoutePolicy::Split,74,0,74ULL*28*3342336}
-                                   : SlotLimits{RoutePolicy::Paged,0,128,9728ULL<<20}, size_t(20)<<30};
+                                   : SlotLimits{RoutePolicy::Paged,0,128,9728ULL<<20},
+                            size_t(20)<<30,batch->ordered_workers};
     std::optional<Trace> trace;
     if (std::any_of(batch->inputs.begin(),batch->inputs.end(),[](const Input& r){ return r.trace; }))
         trace.emplace();
