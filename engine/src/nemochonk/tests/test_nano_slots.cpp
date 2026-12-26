@@ -155,6 +155,22 @@ int main() {
     auto split = SlotState::make({RoutePolicy::Split,1,0,28*32},sizes,{});
     CHECK(split && !split->decode(0,ids,weights));
     CHECK(split->view().layers[0].slots[0]==0 && split->view().pool.size()==28);
+    CHECK(split->promoted_by_seed()==0);
+    std::vector<uint64_t> counts(28*experts);
+    counts[511] = 7;
+    counts[510] = 7;
+    counts[27*experts+6] = UINT64_MAX;
+    counts[27*experts+1] = UINT64_MAX-1;
+    const SlotLimits one{P::Split,1,0,28*32};
+    auto ranked = SlotState::make(one,sizes,{},counts);
+    CHECK(ranked && ranked->promoted_by_seed()==2 && ranked->view().bytes==28*32);
+    CHECK(ranked->view().layers[0].slots[510]==0 && ranked->view().layers[0].slots[0]==-1);
+    CHECK(ranked->view().layers[0].slots[511]==-1 && ranked->view().resolve(0,0)->occupant==510);
+    CHECK(ranked->view().resolve(1,0)->occupant==experts);
+    CHECK(ranked->view().resolve(27,0)->occupant==27*experts+6);
+    CHECK(!SlotState::make({P::Paged,0,2,10*32},sizes,{},counts));
+    counts.pop_back();
+    CHECK(!SlotState::make(one,sizes,{},counts));
     CHECK(!SlotState::make({RoutePolicy::Paged,0,2,7*32},sizes,{}));
 
     // Uniform round-robin: slot i initially holds expert 0 in layer i.

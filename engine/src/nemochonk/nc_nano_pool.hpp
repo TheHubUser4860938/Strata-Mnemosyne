@@ -27,7 +27,8 @@ class DevicePool {
     uint8_t* data_ = nullptr;
     bool active_ = false, valid_ = true;
 
-    static SlotState layout(const ModelPlan& model,SlotLimits limits,const std::optional<PoolBudget>& live) {
+    static SlotState layout(const ModelPlan& model,SlotLimits limits,const std::optional<PoolBudget>& live,
+                            const std::vector<uint64_t>& seed) {
         require(model.moe_ids.size()==28 && model.experts_per_layer==experts &&
                 model.experts.size()==28*experts,"invalid expert roster");
         std::vector<uint32_t> sizes;
@@ -46,7 +47,7 @@ class DevicePool {
             require(chosen.has_value(),"invalid automatic pool budget");
             limits = *chosen;
         }
-        auto p = SlotState::make(limits,std::move(sizes),model.routing_prior);
+        auto p = SlotState::make(limits,std::move(sizes),model.routing_prior,seed);
         require(p.has_value(),live ? "invalid automatic placement" : "invalid fixed placement");
         return std::move(*p);
     }
@@ -81,8 +82,9 @@ class DevicePool {
 
 public:
     DevicePool(Resources& mem,const ModelPlan& model,SlotLimits limits,bool single=false,
-               std::optional<PoolBudget> live=std::nullopt,uint64_t cold_limit=0)
-        : mem_(mem),model_(model),slots_(layout(model,limits,live)),single_(single) {
+               std::optional<PoolBudget> live=std::nullopt,uint64_t cold_limit=0,
+               const std::vector<uint64_t>& seed={})
+        : mem_(mem),model_(model),slots_(layout(model,limits,live,seed)),single_(single) {
         require(mem_.open && mem_.blas,"pool requires a live arena");
         if (cold_limit) {
             // Split never admits or evicts. Bind the CPU complement to
@@ -99,6 +101,7 @@ public:
 
     bool valid() const { return valid_; }
     uint64_t cold_bytes() const { return cold_ ? cold_->bytes() : 0; }
+    int promoted_by_seed() const { return slots_.promoted_by_seed(); }
 
     template<class Pool>
     std::optional<CpuPartial> submit_cold(Pool& cpu,const ExpertWork& work,

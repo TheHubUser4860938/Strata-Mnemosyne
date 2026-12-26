@@ -35,6 +35,13 @@ int main() {
         CHECK(parse(team)->cpu_threads == workers);
     }
     CHECK(!cap->cpu_threads && !cold->cpu_threads);
+    CHECK(cap->expert_profile.empty());
+    for (const char* profile : {"seed counts.bin", "off", "0", "none"}) {
+        auto ranked = backed;
+        ranked.insert(ranked.end(), {"--expert-profile", profile});
+        CHECK(parse(ranked) && parse(ranked)->ram == cold->ram);
+        CHECK(parse(ranked)->expert_profile == (std::string_view(profile) == "seed counts.bin" ? profile : ""));
+    }
     const auto reserve = parse({"renamed", "--kv", "bf16", "--ctx", "2048", "--spec", "0",
         "--vram-reserve-gb", "1.7", "--serve", "--dflash2", "off", "--model", "x.strata",
         "--gpus", "1", "--nano-shared", "--mtp", "0", "--conversation-cache-mib", "0",
@@ -75,6 +82,8 @@ int main() {
         {"--cpu-threads", "0"}, {"--cpu-threads", "6"}, {"--cpu-threads", "9"},
         {"--cpu-threads", "07"}, {"--cpu-threads", "7x"}, {"--cpu-threads", "-1"},
         {"--cpu-threads", "7", "--cpu-threads", "7"}, {"--cpu-threads"},
+        {"--expert-profile"}, {"--expert-profile", ""}, {"--expert-profile", "auto"},
+        {"--expert-profile", "-path"}, {"--expert-profile", "off", "--expert-profile", "seed"},
         {"--native", "path"}, {"--port", "80"}, {"--info"}, {"--kv"}, {"--bogus", "0"}, {"extra"}
     };
     for (auto args : refused) {

@@ -19,6 +19,7 @@ struct FullLimits {
     int ordered_workers = 0;  // default: serial split or no CPU pool for paged work
     uint64_t cap = 0, reserve = 0;  // bytes; both zero retain fixed placement
     uint64_t cold_limit = 0; // optional host payload, separate from the device arena
+    std::vector<uint64_t> seed{}; // initial counts only, not retained by the device
 
     bool automatic() const { return cap || reserve; }
 };
@@ -548,6 +549,9 @@ class CudaTarget : private RequestSlot {
         if (limits && limits->cold_limit)
             prefill::require(limits->automatic() && limits->experts.policy==RoutePolicy::Split,
                              "positive --ram-gib requires automatic split placement");
+        if (limits && !limits->seed.empty())
+            prefill::require(limits->automatic() && limits->experts.policy==RoutePolicy::Split &&
+                             limits->seed.size()==28*experts,"invalid split expert profile");
         if (limits && limits->automatic()) {
             const auto& slots = limits->experts;
             prefill::require(s.single && !(limits->cap && limits->reserve) &&
@@ -676,7 +680,7 @@ public:
             prefill::check(cudaMemGetInfo(&free,&total));
             pool_.emplace(mem_,*target_.weights,limits->experts,shape.single,
                           PoolBudget{total,free,mem_.bytes,limits->arena,limits->cap,limits->reserve},
-                          limits->cold_limit);
+                          limits->cold_limit,limits->seed);
         }
     }
     void observe(Observer* sink) {
@@ -685,6 +689,7 @@ public:
     }
     size_t resident_bytes() const { return mem_.bytes; }  // owner allocations, not library caches
     uint64_t cold_bytes() const { return pool_ ? pool_->cold_bytes() : 0; }
+    int promoted_by_seed() const { return pool_ ? pool_->promoted_by_seed() : 0; }
     int cpu_workers() const { return cpu_ ? cpu_->num_threads() : 0; }
     std::pair<uint64_t,uint64_t> expert_counts() const { return {hits_,lookups_}; }
     std::pair<int,int> pool_counts() const {

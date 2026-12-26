@@ -3,7 +3,7 @@
 // owner. No background promotions or borrowing by the KV cache.
 #pragma once
 
-#include "nc_nano_placement.hpp"
+#include "nc_nano_seed.hpp"
 
 namespace strata::nemochonk::nano {
 
@@ -51,10 +51,21 @@ class SlotState {
 
 public:
     static std::optional<SlotState> make(SlotLimits lim, std::vector<uint32_t> sizes,
-                                         const std::vector<float>& prior) {
+                                         const std::vector<float>& prior,
+                                         const std::vector<uint64_t>& counts = {}) {
         auto layout = place_experts(lim,sizes,prior);
-        if (!layout) return std::nullopt;
+        if (!layout || (!counts.empty() && !seed_split(*layout,counts))) return std::nullopt;
         return SlotState(std::move(*layout),std::move(sizes));
+    }
+
+    // Count newly resident IDs, not permutations of the same resident set.
+    int promoted_by_seed() const {
+        const auto& first = layout_.layers.front();
+        if (first.policy != RoutePolicy::Split) return 0;
+        int changed = 0;
+        for (const auto& s : layout_.pool)
+            if (s.occupant % experts >= first.resident) ++changed;
+        return changed;
     }
 
     const Placement& view() const { return layout_; }

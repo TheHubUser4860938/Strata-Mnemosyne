@@ -366,7 +366,7 @@ endif()
 
 if((NEMOCHONK_NANO_DIAGNOSTICS OR NEMOCHONK_NANO_SHARED) AND (_nc_standalone OR STRATA_BUILD_TESTS))
   find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
-  foreach(_case serve_args input backing)
+  foreach(_case serve_args input backing seed)
     add_executable(nc_nano_${_case}_test tests/test_nano_${_case}.cpp)
     target_include_directories(nc_nano_${_case}_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(nc_nano_${_case}_test PRIVATE Threads::Threads)
@@ -374,6 +374,10 @@ if((NEMOCHONK_NANO_DIAGNOSTICS OR NEMOCHONK_NANO_SHARED) AND (_nc_standalone OR 
   endforeach()
   target_include_directories(nc_nano_backing_test PRIVATE ${_engine_root}/include)
   target_compile_features(nc_nano_backing_test PRIVATE cxx_std_17)
+  target_compile_features(nc_nano_seed_test PRIVATE cxx_std_17)
+  add_executable(nc_expert_profile_test tests/test_expert_profile.cpp)
+  target_compile_features(nc_expert_profile_test PRIVATE cxx_std_17)
+  add_test(NAME nc_expert_profile COMMAND nc_expert_profile_test)
   add_test(NAME nc_nano_serve_cli COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_nano_serve_cli.py" $<TARGET_FILE:strata-nemochonk>
     $<IF:$<BOOL:${NEMOCHONK_NANO_SHARED}>,on,off>)

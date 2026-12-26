@@ -1,5 +1,6 @@
 // Opt-in text service in the ordinary executable. No legacy engine owns
 // the model, stream or request state on this path.
+#include "nc_expert_profile.hpp"
 #include "nc_load_plan.hpp"
 #include "nc_nano_args.hpp"
 #include "nc_nano_device.hpp"
@@ -32,12 +33,20 @@ int serve_shared(int argc, char** argv) try {
         throw std::runtime_error("--cpu-threads requires split placement");
     const ForwardShape shape{89, args->context, split ? Recurrence::Serial : Recurrence::Scan,
                              Scope::Logits, true};
-    const FullLimits limits{{split ? RoutePolicy::Split : RoutePolicy::Paged, 0, 0, 0},
-                            size_t(20) << 30, args->cpu_threads > 1 ? args->cpu_threads : 0,
-                            args->cap, args->reserve, args->ram};
+    FullLimits limits{{split ? RoutePolicy::Split : RoutePolicy::Paged, 0, 0, 0},
+                      size_t(20) << 30, args->cpu_threads > 1 ? args->cpu_threads : 0,
+                      args->cap, args->reserve, args->ram};
+    if (!args->expert_profile.empty()) {
+        if (!split) throw std::runtime_error("--expert-profile requires split placement");
+        if (!read_expert_profile(args->expert_profile, 28, experts, limits.seed))
+            throw std::runtime_error("cannot read Nano expert profile");
+    }
     CudaTarget device(std::move(plan), split ? LatentNorm::Learned : LatentNorm::Unit,
-                      shape, limits, split ? MqaMath::Fast : MqaMath::Standard);
+                      shape, std::move(limits), split ? MqaMath::Fast : MqaMath::Standard);
     prefill::check(cudaDeviceSynchronize());
+    if (!args->expert_profile.empty())
+        std::cerr << "[nano] read-only expert profile: " << device.pool_counts().first
+                  << " resident, " << device.promoted_by_seed() << " new IDs\n";
     if (device.cpu_workers())
         std::cerr << "[nano] CPU expert pool: " << device.cpu_workers()
                   << " workers, available ISA " << active_mxfp4_cpu_isa() << '\n';
