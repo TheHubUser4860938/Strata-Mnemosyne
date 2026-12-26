@@ -8,6 +8,11 @@
 
 namespace strata::nemochonk::nano {
 
+// The same whole-row source is compiled twice. On sm_89 the fast build
+// uses approximate division and flushes subnormals; the standard build
+// rounds division to nearest. Select the numerical contract, not a reader.
+enum class MqaMath { Fast, Standard };
+
 struct FullLimits {
     SlotLimits experts;
     size_t arena;  // includes the expert pool; excludes library scratch
@@ -54,6 +59,7 @@ class CudaTarget : private RequestSlot {
     prefill::Resources mem_;
     const Target target_;
     const ForwardShape shape_;
+    const MqaMath mqa_math_;
     std::vector<DeviceBlock> blocks_;
     std::optional<prefill::DevicePool> pool_;
     std::optional<prefill::SplitLeaf> split_leaf_;
@@ -340,10 +346,14 @@ class CudaTarget : private RequestSlot {
         tap(i,"kc",p.kc,end,attention_dim);
         tap(i,"vc",p.vc,end,attention_dim);
         tap(i,"ikc",p.ikc,end,index_dim);
-        prefill::require(nc_mqa_prefill_whole_row(q_,p.kc,p.vc,nullptr,2048,mqa_,pos_,rows_,
-                                                  attention_heads,attention_dim,shape_.sm,stream()),
-                         "whole-row MQA unavailable");
-        op(i,"mqa","nc_mqa_prefill_whole_row",q_width);
+        const bool fast = mqa_math_ == MqaMath::Fast;
+        const bool submitted = fast
+            ? nc_mqa_prefill_whole_row(q_,p.kc,p.vc,nullptr,2048,mqa_,pos_,rows_,
+                                       attention_heads,attention_dim,shape_.sm,stream())
+            : ncx::launch_mqa_prefill_whole_row(q_,p.kc,p.vc,nullptr,2048,mqa_,pos_,rows_,
+                                                attention_heads,shape_.sm,stream());
+        prefill::require(submitted,"whole-row MQA unavailable");
+        op(i,"mqa",fast ? "nc_mqa_prefill_whole_row" : "launch_mqa_prefill_whole_row",q_width);
         tap(i,"mqa",mqa_,rows_,q_width);
         return true;
     }
@@ -466,9 +476,10 @@ class CudaTarget : private RequestSlot {
 
 public:
     CudaTarget(std::shared_ptr<const ModelPlan> plan, LatentNorm mode, ForwardShape shape,
-               std::optional<FullLimits> limits=std::nullopt)
+               std::optional<FullLimits> limits=std::nullopt, MqaMath mqa_math=MqaMath::Fast)
         : mem_(limits ? limits->arena : size_t(1)<<30),
-          target_(bind(std::move(plan),mode,shape,limits)), shape_(shape) {
+          target_(bind(std::move(plan),mode,shape,limits)), shape_(shape), mqa_math_(mqa_math) {
+        prefill::require(mqa_math==MqaMath::Fast || mqa_math==MqaMath::Standard,"invalid MQA math");
         prefill::require(!std::getenv("NCX_GDP_SCAN") && !std::getenv("NCX_PP_SM86") &&
                          !std::getenv("NCX_MQA_WR") && !std::getenv("STRATA_NC_MQA_WR"),
                          "implicit leaf override not supported");
