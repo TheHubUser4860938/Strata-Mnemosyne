@@ -15,6 +15,7 @@ struct ServeArgs {
     int context = 0;
     std::uint64_t cap = 0, reserve = 0;  // bytes; exactly one is set
     std::uint64_t ram = 0;  // optional host expert payload ceiling, bytes
+    int cpu_threads = 0;  // omitted: serial Split or no CPU experts
 };
 
 inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
@@ -70,6 +71,9 @@ inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
         } else if (key == "--ram-gib") {
             args.ram = gib_bytes(value);
             if (!args.ram && value != "0") return {};
+        } else if (key == "--cpu-threads") {
+            if (value != "1" && value != "7" && value != "8") return {};
+            args.cpu_threads = value.front() - '0';
         } else if (key == "--vram-gib" || key == "--vram-reserve-gb") {
             auto& bytes = key == "--vram-gib" ? args.cap : args.reserve;
             bytes = gib_bytes(value);

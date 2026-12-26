@@ -12,6 +12,15 @@ struct SlotLimits {
     RoutePolicy policy;
     int per_layer, scratch;
     uint64_t budget;
+
+    // Check the request before sizing. The fixed diagnostic keeps its
+    // original 74 slots; automatic Split does not inherit that quota.
+    bool supports_team(int workers, bool automatic) const {
+        if (policy != RoutePolicy::Split || scratch || (workers != 7 && workers != 8))
+            return false;
+        return automatic ? !per_layer && !budget
+                         : per_layer == 74 && budget == 74ULL*28*3342336;
+    }
 };
 
 // Bytes after all non-pool allocations. Live usage already includes the

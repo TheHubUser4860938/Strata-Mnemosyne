@@ -28,6 +28,13 @@ int main() {
     const auto cold = parse(backed);
     CHECK(cold && cold->ram == 81*gib/2 && cold->cap == cap->cap);
     CHECK(!cap->ram && !parse(pack)->ram);
+    for (int workers : {7, 8, 1}) {
+        auto team = backed;
+        team.insert(team.end(), {"--cpu-threads", std::to_string(workers)});
+        CHECK(parse(team) && parse(team)->ram == cold->ram);
+        CHECK(parse(team)->cpu_threads == workers);
+    }
+    CHECK(!cap->cpu_threads && !cold->cpu_threads);
     const auto reserve = parse({"renamed", "--kv", "bf16", "--ctx", "2048", "--spec", "0",
         "--vram-reserve-gb", "1.7", "--serve", "--dflash2", "off", "--model", "x.strata",
         "--gpus", "1", "--nano-shared", "--mtp", "0", "--conversation-cache-mib", "0",
@@ -65,6 +72,9 @@ int main() {
         {"--elastic", "1"}, {"--tmax", "32"}, {"--tmax", "031"}, {"--chunk", "31"}, {"--lookup", "0"},
         {"--ram-gib", "-1"}, {"--ram-gib", "0", "--ram-gib", "0"}, {"--ram-gib", "0.5x"},
         {"--ram-gib", "0.0000000001"}, {"--ram-gib", "17179869184"}, {"--ram-gib", "nan"},
+        {"--cpu-threads", "0"}, {"--cpu-threads", "6"}, {"--cpu-threads", "9"},
+        {"--cpu-threads", "07"}, {"--cpu-threads", "7x"}, {"--cpu-threads", "-1"},
+        {"--cpu-threads", "7", "--cpu-threads", "7"}, {"--cpu-threads"},
         {"--native", "path"}, {"--port", "80"}, {"--info"}, {"--kv"}, {"--bogus", "0"}, {"extra"}
     };
     for (auto args : refused) {

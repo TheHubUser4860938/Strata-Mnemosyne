@@ -28,13 +28,19 @@ int serve_shared(int argc, char** argv) try {
     const bool split = embedding->codec == WeightCodec::BF16;
     if (!split && embedding->codec != WeightCodec::S8_K)
         throw std::runtime_error("model: unsupported Nano trunk");
+    if (!split && args->cpu_threads)
+        throw std::runtime_error("--cpu-threads requires split placement");
     const ForwardShape shape{89, args->context, split ? Recurrence::Serial : Recurrence::Scan,
                              Scope::Logits, true};
     const FullLimits limits{{split ? RoutePolicy::Split : RoutePolicy::Paged, 0, 0, 0},
-                            size_t(20) << 30, 0, args->cap, args->reserve, args->ram};
+                            size_t(20) << 30, args->cpu_threads > 1 ? args->cpu_threads : 0,
+                            args->cap, args->reserve, args->ram};
     CudaTarget device(std::move(plan), split ? LatentNorm::Learned : LatentNorm::Unit,
                       shape, limits, split ? MqaMath::Fast : MqaMath::Standard);
     prefill::check(cudaDeviceSynchronize());
+    if (device.cpu_workers())
+        std::cerr << "[nano] CPU expert pool: " << device.cpu_workers()
+                  << " workers, available ISA " << active_mxfp4_cpu_isa() << '\n';
     if (args->ram)
         std::cerr << "[nano] fixed CPU experts: " << device.cold_bytes()
                   << " payload bytes, limit " << args->ram << '\n';

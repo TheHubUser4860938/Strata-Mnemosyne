@@ -13,6 +13,28 @@ constexpr uint64_t MiB = 1ULL<<20, GiB = 1ULL<<30;
 constexpr uint32_t slab = 3342336;
 
 void check_budget() {
+    const SlotLimits automatic{P::Split,0,0,0}, paged_request{P::Paged,0,0,0};
+    const SlotLimits fixed{P::Split,74,0,74ULL*28*slab};
+    for (int workers : {7,8}) {
+        CHECK(automatic.supports_team(workers,true));
+        CHECK(fixed.supports_team(workers,false));
+        CHECK(!automatic.supports_team(workers,false));
+        CHECK(!fixed.supports_team(workers,true));
+        CHECK(!paged_request.supports_team(workers,true));
+        auto wrong = fixed;
+        --wrong.per_layer;
+        CHECK(!wrong.supports_team(workers,false));
+        wrong = fixed;
+        --wrong.budget;
+        CHECK(!wrong.supports_team(workers,false));
+        wrong = automatic;
+        ++wrong.scratch;
+        CHECK(!wrong.supports_team(workers,true));
+    }
+    for (int workers : {-1,0,1,6,9}) {
+        CHECK(!automatic.supports_team(workers,true));
+        CHECK(!fixed.supports_team(workers,false));
+    }
     // 12 GiB used includes the 10 GiB requested. The launcher's 20.5 GiB
     // cap already includes its deduction; do not charge either cost again.
     PoolBudget b{24564*MiB,12276*MiB,10*GiB,20*GiB,20992*MiB,0};

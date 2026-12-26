@@ -550,16 +550,14 @@ class CudaTarget : private RequestSlot {
                              "positive --ram-gib requires automatic split placement");
         if (limits && limits->automatic()) {
             const auto& slots = limits->experts;
-            prefill::require(s.single && !(limits->cap && limits->reserve) && !limits->ordered_workers &&
+            prefill::require(s.single && !(limits->cap && limits->reserve) &&
                              !slots.per_layer && !slots.scratch && !slots.budget,
                              "invalid automatic pool limits");
         }
         if (limits && limits->ordered_workers) {
             const auto& slots = limits->experts;
-            prefill::require((limits->ordered_workers==7 || limits->ordered_workers==8) &&
-                             s.single && s.recurrence==R::Serial && mode==LatentNorm::Learned &&
-                             slots.policy==RoutePolicy::Split && slots.per_layer==74 &&
-                             slots.scratch==0 && slots.budget==74ULL*28*3342336,
+            prefill::require(s.single && s.recurrence==R::Serial && mode==LatentNorm::Learned &&
+                             slots.supports_team(limits->ordered_workers,limits->automatic()),
                              "unsupported ordered CPU team");
         }
         std::string error;
@@ -687,6 +685,7 @@ public:
     }
     size_t resident_bytes() const { return mem_.bytes; }  // owner allocations, not library caches
     uint64_t cold_bytes() const { return pool_ ? pool_->cold_bytes() : 0; }
+    int cpu_workers() const { return cpu_ ? cpu_->num_threads() : 0; }
     std::pair<uint64_t,uint64_t> expert_counts() const { return {hits_,lookups_}; }
     std::pair<int,int> pool_counts() const {
         if (!mem_.open || !pool_) return {};
