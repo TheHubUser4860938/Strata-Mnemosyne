@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nc_nano_batches.hpp"
+#include "nc_nano_overlap.hpp"
 #include "nc_nano_pool.hpp"
 #include "nc_kernels.cuh"
 
@@ -68,35 +69,35 @@ public:
     SplitLeaf(const SplitLeaf&) = delete;
     SplitLeaf& operator=(const SplitLeaf&) = delete;
 
+    // Borrow an idle CPU team exclusively through return. Only the caller
+    // uses the arena and visits the resident partition, even during overlap.
     template<class Pool>
     const float* submit(DevicePool& pool,Pool& cpu,const ExpertWork& work,
-                        const BF* z,int block,Observer* observer,bool ordered_batches=false) {
+                        const BF* z,int block,Observer* observer,
+                        bool ordered_batches=false,bool overlap=false) {
         require(mem_.open && work.policy()==RoutePolicy::Split,"split leaf unavailable");
         const int rows = work.rows();
         require(rows!=1 || (pointers_ && partials_),"split continuation disabled");
         std::vector<uint16_t> input(rows*latent);
         mem_.download(input.data(),z,input.size()*sizeof(uint16_t));
-        auto part = pool.submit_cold(cpu,work,input);
-        require(part.has_value(),"failed CPU contribution");
         const size_t bytes = input.size()*sizeof(float);
-        if (observer) {
-            if (part->tasks) {
-                const int n = cpu.num_threads();
-                const char* leaf = n==7 ? "run_groups_ordered_7" :
-                                   n==8 ? "run_groups_ordered_8" : "run_groups";
-                observer->op(block,"cpu",leaf,rows,part->tasks,part->groups,false);
-            }
-            observer->tap(block,"cpuin",'f',rows,latent,part->input.data());
-            observer->tap(block,"cpu",'f',rows,latent,part->sum.data());
-        }
-        check(cudaMemsetAsync(sum_,0,bytes,mem_.stream));
+
+        // Keep observers out of the borrowed CPU job and preserve CPU-first
+        // traces. Only an observed overlap needs to save launch metadata.
+        struct GpuOp { const char* leaf; int n, k; };
+        std::vector<GpuOp> deferred;
+        const auto gpu_op = [&](const char* leaf,int n,int k) {
+            if (!observer) return;
+            if (overlap) deferred.push_back({leaf,n,k});
+            else observer->op(block,"gpu",leaf,rows,n,k,false);
+        };
         int hot = 0;
-        pool.visit(work,[&](const ExpertBatch& batch) {
+        const auto consume = [&](const ExpertBatch& batch) {
             if (rows==1) {
                 require(!hot,"unexpected second resident batch");
                 step(batch,work,z);
                 hot = int(batch.size());
-                if (observer) observer->op(block,"gpu","nc_mxfp4_experts_gpu_batched",1,hot,1,false);
+                gpu_op("nc_mxfp4_experts_gpu_batched",hot,1);
                 return;
             }
             std::vector<int32_t> tokens;
@@ -143,19 +144,46 @@ public:
                     const auto& b = schedule->batches[j];
                     launch(b.begin,b.count,b.tasks);
                     submitted += b.tasks;
-                    if (observer) observer->op(block,"gpu","nc_mxfp4_experts_gpu_grouped.ordered",rows,
-                                                b.tasks,b.count,false);
+                    gpu_op("nc_mxfp4_experts_gpu_grouped.ordered",b.tasks,b.count);
                 }
                 require(submitted==hot,"incomplete resident batches");
                 return;
             }
             for (int j=0;j<n;++j) {
                 launch(j,1,groups[j].count);
-                if (observer) observer->op(block,"gpu","nc_mxfp4_experts_gpu_grouped",rows,
-                                            groups[j].count,largest,false);
+                gpu_op("nc_mxfp4_experts_gpu_grouped",groups[j].count,largest);
             }
-        });
-        require(hot+part->tasks==rows*routes,"incomplete expert coverage");
+        };
+        const auto issue = [&] {
+            check(cudaMemsetAsync(sum_,0,bytes,mem_.stream));
+            pool.visit(work,consume);
+        };
+
+        std::optional<CpuPartial> part;
+        try {
+            part = overlap ? submit_cold_overlap(pool,cpu,work,input,issue)
+                           : pool.submit_cold(cpu,work,input);
+            require(part.has_value(),"failed CPU contribution");
+            if (observer) {
+                if (part->tasks) {
+                    const int n = cpu.num_threads();
+                    const char* leaf = n==7 ? "run_groups_ordered_7" :
+                                       n==8 ? "run_groups_ordered_8" : "run_groups";
+                    observer->op(block,"cpu",leaf,rows,part->tasks,part->groups,false);
+                }
+                observer->tap(block,"cpuin",'f',rows,latent,part->input.data());
+                observer->tap(block,"cpu",'f',rows,latent,part->sum.data());
+                for (const auto& op : deferred)
+                    observer->op(block,"gpu",op.leaf,rows,op.n,op.k,false);
+            }
+            if (!overlap) issue();
+            require(hot+part->tasks==rows*routes,"incomplete expert coverage");
+        } catch (...) {
+            // The helper has drained the CPU team. A failed visit, rejected
+            // partial or observer exception can leave resident work queued.
+            if (overlap) check(cudaStreamSynchronize(mem_.stream));
+            throw;
+        }
         const auto trace = [&](const char* name) {
             if (!observer) return;
             std::vector<float> host(input.size());
