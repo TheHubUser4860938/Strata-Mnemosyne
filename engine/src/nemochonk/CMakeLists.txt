@@ -335,7 +335,7 @@ add_library(ncx_pack STATIC ncx/ncx_pack.cpp)
 target_link_libraries(ncx_pack PRIVATE ncx_zstd Threads::Threads)
 
 if(NOT NEMOCHONK_HIP)
-  # Host storage inspection only. Neither runtime depends on this target.
+  # Shared host reader. Neither legacy runtime depends on this target.
   add_library(nc_weight_plan STATIC EXCLUDE_FROM_ALL nc_load_plan.cpp)
   target_include_directories(nc_weight_plan PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_features(nc_weight_plan PUBLIC cxx_std_17)
@@ -343,6 +343,15 @@ if(NOT NEMOCHONK_HIP)
   if(NEMOCHONK_ADA)
     target_compile_definitions(nc_weight_plan PUBLIC NC_ADA=1)
   endif()
+endif()
+
+if(NEMOCHONK_NANO_DIAGNOSTICS)
+  # One host object for both contracts. Pull the native fast-math and
+  # standard NCX CUDA leaves from their own archives, never either main.
+  add_library(nc_nano_client OBJECT nc_nano_probe.cpp)
+  target_link_libraries(nc_nano_client PUBLIC nemochonk_core ncx_vision nc_weight_plan)
+  add_executable(nc_nano_probe)
+  target_link_libraries(nc_nano_probe PRIVATE nc_nano_client)
 endif()
 
 if(NEMOCHONK_NANO_DIAGNOSTICS AND (_nc_standalone OR STRATA_BUILD_TESTS))
@@ -356,6 +365,11 @@ if(NEMOCHONK_NANO_DIAGNOSTICS AND (_nc_standalone OR STRATA_BUILD_TESTS))
   target_include_directories(nc_nano_slots_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_features(nc_nano_slots_test PRIVATE cxx_std_17)
   add_test(NAME nc_nano_slots COMMAND nc_nano_slots_test)
+  add_test(NAME nc_nano_link COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_nano_link.py" "${CMAKE_NM}"
+    $<TARGET_OBJECTS:nc_nano_client> $<TARGET_FILE:nc_nano_probe>)
+  add_test(NAME nc_nano_args COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_nano_args.py" $<TARGET_FILE:nc_nano_probe>)
 endif()
 
 add_executable(ncx ncx/ncx_main.cu ncx/ncx_peer.cu ncx/ncx_kernels.cu ncx/ncx_vision.cu ncx/ncx_vision_cpu.cpp ncx/ncx_vision_img.cpp)
