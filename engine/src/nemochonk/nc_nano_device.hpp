@@ -88,6 +88,7 @@ class CudaTarget : private RequestSlot {
     std::array<BF*,6> split_{};
     std::array<BF*,3> conv_{};
     cudaStream_t stream() const { return mem_.stream; }
+    bool scan_step() const { return rows_==1 && shape_.recurrence==R::Scan; }
 
     template<class T>
     T* vector(const TensorView& t, size_t n) {
@@ -283,7 +284,7 @@ class CudaTarget : private RequestSlot {
         return true;
     }
     bool read(int i, const char* name, const float* a, const BF* w, BF* dst) {
-        if (rows_==1) {
+        if (scan_step()) {
             // Read the already committed residual. Do not carry a deferred
             // write across a cancellation point or over a diagnostic tap.
             ncx::launch_wide_step(streams_,nullptr,nullptr,nullptr,nullptr,forget,
@@ -312,7 +313,7 @@ class CudaTarget : private RequestSlot {
         tap(i,"histq0",hq,hist,dq);
         tap(i,"histk0",hk,hist,dk);
         tap(i,"histv0",hv,hist,dv);
-        if (rows_==1) {
+        if (scan_step()) {
             // One row has contiguous Q,K,V,gate,decay,beta subranges.
             // The fused leaf updates all four state planes in place and
             // produces the gated output, not a separate recurrence tap.
@@ -342,7 +343,7 @@ class CudaTarget : private RequestSlot {
                                           p.o_norm,rec_,gated_,nullptr,0,rows_,heads,lower,eps,stream());
             op(i,"gdp","launch_gdp_prefill_fused",dg);
         }
-        if (rows_!=1) tap(i,"rec",rec_,rows_,dg);
+        if (!scan_step()) tap(i,"rec",rec_,rows_,dg);
         tap(i,"ssm",p.ssm,heads,state_width);
         tap(i,"histq",hq,hist,dq);
         tap(i,"histk",hk,hist,dk);
@@ -454,7 +455,7 @@ class CudaTarget : private RequestSlot {
         return true;
     }
     bool write(int i, const Connection& c, const char* name, const BF* extra=nullptr) {
-        if (rows_==1) {
+        if (scan_step()) {
             ncx::launch_wide_step(streams_,update_,extra,c.write,c.retention,forget,
                                   nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,1,hidden,eps,stream());
             op(i,name,"launch_wide_step.write",residuals*hidden);
@@ -510,8 +511,8 @@ class CudaTarget : private RequestSlot {
             case A::Ffn: return read(i,"ffn",p.ffn.read,p.ffn.norm,norm_);
             case A::DenseUp: linear(i,"dense1",p.w1,norm_,inter_); break;
             // For one row the S8_K down projection activates on load.
-            case A::Activate: if (rows_!=1) activate(i,dense); break;
-            case A::DenseDown: linear(i,"dense2",p.w2,inter_,update_,rows_==1); break;
+            case A::Activate: if (rows_!=1 || p.w2.bf) activate(i,dense); break;
+            case A::DenseDown: linear(i,"dense2",p.w2,inter_,update_,rows_==1 && !p.w2.bf); break;
             case A::WriteDense: return write(i,p.ffn,"post");
             case A::Shared:
                 linear(i,"shared1",p.w1,norm_,inter_);
@@ -538,25 +539,29 @@ class CudaTarget : private RequestSlot {
         if (!target) throw std::runtime_error(error);
         prefill::require(ordered_blocks(target->blocks), "invalid target order");
         if (s.single) {
-            // A packed head initializes global DM scratch, including the
-            // K=12288 case with no shared-memory fallback.
-            const auto packed = [](const Linear& w) { return w.weight.codec==WeightCodec::S8_K; };
-            prefill::require(limits && limits->experts.policy==RoutePolicy::Paged &&
-                             s.recurrence==R::Scan && mode==LatentNorm::Unit &&
-                             target->embeddings.codec==WeightCodec::S8_K && packed(target->head),
+            // Do not mix the two continuation contracts. In particular a
+            // packed head owns DM scratch for K=12288; BF16 uses no DM.
+            const bool scan = s.recurrence==R::Scan;
+            const auto codec = scan ? WeightCodec::S8_K : WeightCodec::BF16;
+            const auto matches = [codec](const Linear& w) { return w.weight.codec==codec; };
+            prefill::require(limits && (scan
+                             ? limits->experts.policy==RoutePolicy::Paged && mode==LatentNorm::Unit
+                             : limits->experts.policy==RoutePolicy::Split && limits->experts.per_layer>0 &&
+                               mode==LatentNorm::Learned) &&
+                             target->embeddings.codec==codec && matches(target->head),
                              "unsupported single-row contract");
             for (const auto& b : target->blocks) {
                 if (auto* g = std::get_if<Gdp>(&b.mixer))
-                    prefill::require(std::all_of(g->in.begin(),g->in.end(),packed) && packed(g->out),
-                                     "unpacked GDP");
+                    prefill::require(std::all_of(g->in.begin(),g->in.end(),matches) && matches(g->out),
+                                     "mismatched GDP");
                 else {
                     const auto& d = std::get<Dsa>(b.mixer);
-                    prefill::require(packed(d.q) && packed(d.out),"unpacked attention");
+                    prefill::require(matches(d.q) && matches(d.out),"mismatched attention");
                 }
                 if (auto* f = std::get_if<Dense>(&b.ffn))
-                    prefill::require(packed(f->w1) && packed(f->w2),"unpacked dense");
+                    prefill::require(matches(f->w1) && matches(f->w2),"mismatched dense");
                 if (auto* m = std::get_if<Moe>(&b.ffn))
-                    prefill::require(packed(m->shared1) && packed(m->shared2),"unpacked shared");
+                    prefill::require(matches(m->shared1) && matches(m->shared2),"mismatched shared");
             }
         }
         return std::move(*target);
@@ -569,7 +574,8 @@ public:
           target_(bind(std::move(plan),mode,shape,limits)), shape_(shape), mqa_math_(mqa_math) {
         prefill::require(mqa_math==MqaMath::Fast || mqa_math==MqaMath::Standard,"invalid MQA math");
         if (shape.single)
-            prefill::require(mqa_math==MqaMath::Standard && !std::getenv("NCX_GDP_FUSE"),
+            prefill::require(mqa_math==(shape.recurrence==R::Scan ? MqaMath::Standard : MqaMath::Fast) &&
+                             !std::getenv("NCX_GDP_FUSE"),
                              "unsupported single-row arithmetic");
         prefill::require(!std::getenv("NCX_GDP_SCAN") && !std::getenv("NCX_PP_SM86") &&
                          !std::getenv("NCX_MQA_WR") && !std::getenv("STRATA_NC_MQA_WR"),
@@ -579,7 +585,7 @@ public:
             pool_.emplace(mem_,*target_.weights,limits->experts,shape.single);
             if (limits->experts.policy==RoutePolicy::Split) {
                 cpu_.emplace(1);
-                split_leaf_.emplace(mem_);
+                split_leaf_.emplace(mem_,shape.single);
             } else {
                 pair_leaf_.emplace(mem_,*target_.weights);
             }
