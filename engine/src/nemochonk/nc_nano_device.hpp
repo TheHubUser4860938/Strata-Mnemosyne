@@ -1,0 +1,544 @@
+// Opt-in Nano short-prefill backend. Uses the existing CUDA launchers only.
+#pragma once
+
+#include "nc_nano_forward.hpp"
+#include "nc_nano_split.hpp"
+#include "nc_nano_pairs.hpp"
+#include "nc_nano_head.hpp"
+
+namespace strata::nemochonk::nano {
+
+struct FullLimits {
+    SlotLimits experts;
+    size_t arena;  // includes the expert pool; excludes library scratch
+};
+
+namespace prefill {
+struct Connection {
+    BF* norm;
+    float *read, *write, *retention;
+};
+struct Matrix {
+    int n, k;
+    bool rotate;
+    BF* bf = nullptr;
+    int8_t* q = nullptr;
+    float* scale = nullptr;
+};
+struct DeviceBlock {
+    Connection mixer, ffn;
+    Matrix in, out, w1, w2;
+    // One mixer state is live. An absent operand is never a fallback.
+    BF *conv, *o_norm, *history;
+    float *a_log, *bias, *ssm;
+    Matrix key, value, index;
+    BF *k_norm, *k_bias, *kc, *vc, *ikc;
+    BF *shortcut_norm;
+    float *shortcut_read, *router_bias;
+    Matrix gate, down, up;
+    const BF* latent_norm;
+};
+}  // namespace prefill
+
+class CudaTarget : private RequestSlot {
+    using BF = prefill::BF;
+    using Matrix = prefill::Matrix;
+    using Connection = prefill::Connection;
+    using DeviceBlock = prefill::DeviceBlock;
+    using R = Recurrence;
+    static constexpr int capacity = 31;
+    static constexpr int q_width = attention_heads*attention_dim;
+    static constexpr int dsa_rows = q_width + 2*attention_dim + index_dim + index_heads;
+    static constexpr int state_width = qk_dim * v_dim, hist = taps - 1;
+    static constexpr float eps = 1e-5f, lower = -1e30f, clamp = 16.0f, forget = 0.1f;
+    prefill::Resources mem_;
+    const Target target_;
+    const ForwardShape shape_;
+    std::vector<DeviceBlock> blocks_;
+    std::optional<prefill::DevicePool> pool_;
+    std::optional<prefill::SplitLeaf> split_leaf_;
+    std::optional<prefill::PairLeaf> pair_leaf_;
+    std::optional<CpuMxfp4Pool> cpu_;
+    std::optional<prefill::OutputHead> head_;
+    const BF* unit_ = nullptr;
+    const BF* readout_norm_ = nullptr;
+    const float* readout_ = nullptr;
+    BF *znorm_ = nullptr, *final_ = nullptr;
+    std::variant<std::monostate,const float*,const BF*> sum_;
+    std::vector<float> output_;
+    Observer* observer_ = nullptr;
+    int rows_ = 0, pos_ = 0;
+    std::vector<uint8_t> raw_, sample_;
+    uint8_t *encoded_ = nullptr, *stage_ = nullptr;
+    float* streams_ = nullptr;
+    BF *emb_ = nullptr, *norm_ = nullptr, *fused_ = nullptr, *rec_ = nullptr;
+    BF *gated_ = nullptr, *update_ = nullptr, *inter_ = nullptr;
+    BF *q_ = nullptr, *k_ = nullptr, *v_ = nullptr, *ik_ = nullptr;
+    BF *iw_ = nullptr, *kn_ = nullptr, *mqa_ = nullptr;
+    BF *shortcut_ = nullptr, *latent_ = nullptr, *shared_ = nullptr;
+    float *router_ = nullptr, *weights_ = nullptr;
+    int32_t* ids_ = nullptr;
+    std::array<BF*,6> split_{};
+    std::array<BF*,3> conv_{};
+    cudaStream_t stream() const { return mem_.stream; }
+
+    template<class T>
+    T* vector(const TensorView& t, size_t n) {
+        using Storage = std::conditional_t<std::is_same_v<T,BF>,uint16_t,float>;
+        auto host = prepare_vector<Storage>(t,n);
+        prefill::require(host.has_value(), "invalid vector");
+        return mem_.upload<T>(*host);
+    }
+
+    Connection connection(const WideConnection& c) {
+        return {vector<BF>(c.norm,hidden), vector<float>(c.read,residuals),
+                vector<float>(c.write,residuals), vector<float>(c.retention,residuals)};
+    }
+
+    Matrix matrix(const Linear* parts, size_t count, int n, int k) {
+        auto data = prepare_matrix(parts,count,n,k);
+        prefill::require(data.has_value(), "invalid projection stack");
+        Matrix w{n,k,data->fwht128};
+        if (data->codec == WeightCodec::BF16) {
+            w.bf = mem_.upload<BF>(data->bits);
+        } else {
+            constexpr size_t stage_bytes = size_t(input_rows) * (hidden / 256) * 262;
+            prefill::require(data->codec == WeightCodec::S8_K && data->packed.size() <= stage_bytes,
+                             "unsupported trunk layout");
+            if (!stage_) stage_ = mem_.allocate<uint8_t>(stage_bytes);
+            const size_t elems = size_t(n) * k;
+            w.q = mem_.allocate<int8_t>(elems);
+            w.scale = mem_.allocate<float>(elems / 64);
+            mem_.store(stage_,data->packed.data(),data->packed.size());
+            ncx::launch_relayout_s8(stage_,elems/256,w.q,w.scale,stream());
+            prefill::check(cudaGetLastError());
+            prefill::check(cudaStreamSynchronize(stream()));
+        }
+        return w;
+    }
+
+    void upload_gdp(const Gdp& g, DeviceBlock& p) {
+        Linear filters[3];
+        for (size_t i=0;i<3;++i) filters[i].weight = g.conv[i];
+        auto conv = prepare_matrix(filters,3,conv_rows,taps);
+        prefill::require(conv && conv->codec == WeightCodec::BF16, "invalid conv1d");
+        p.in = matrix(g.in.data(),g.in.size(),input_rows,hidden);
+        p.out = matrix(&g.out,1,hidden,dg);
+        p.conv = mem_.upload<BF>(conv->bits);
+        p.o_norm = vector<BF>(g.o_norm,dg);
+        p.history = mem_.allocate<BF>(hist*conv_rows);
+        p.a_log = vector<float>(g.a_log,heads);
+        p.bias = vector<float>(g.dt_bias,heads);
+        p.ssm = mem_.allocate<float>(heads*state_width);
+    }
+
+    static void bf16(const Linear& w) {
+        prefill::require(w.weight.codec == WeightCodec::BF16, "BF16 projection required");
+    }
+
+    void upload_dsa(const Dsa& d, DeviceBlock& p) {
+        bf16(d.k); bf16(d.v); bf16(d.index_k); bf16(d.index_weights);
+        if (d.q.weight.codec == WeightCodec::BF16) {
+            const Linear parts[] = {d.q,d.k,d.v,d.index_k,d.index_weights};
+            p.in = matrix(parts,5,dsa_rows,hidden);
+        } else {
+            p.in = matrix(&d.q,1,q_width,hidden);
+            p.key = matrix(&d.k,1,attention_dim,hidden);
+            p.value = matrix(&d.v,1,attention_dim,hidden);
+            p.index = matrix(&d.index_k,1,index_dim,hidden);
+        }
+        p.out = matrix(&d.out,1,hidden,q_width);
+        p.k_norm = vector<BF>(d.k_norm,index_dim);
+        p.k_bias = vector<BF>(d.k_bias,index_dim);
+        p.kc = mem_.allocate<BF>(shape_.context*attention_dim);
+        p.vc = mem_.allocate<BF>(shape_.context*attention_dim);
+        p.ikc = mem_.allocate<BF>(shape_.context*index_dim);
+    }
+
+    DeviceBlock upload(const Block& b) {
+        DeviceBlock p{};
+        p.mixer = connection(b.connection);
+        if (const auto* g = std::get_if<Gdp>(&b.mixer)) upload_gdp(*g,p);
+        else upload_dsa(std::get<Dsa>(b.mixer),p);
+        if (const auto* f = std::get_if<Dense>(&b.ffn)) {
+            p.ffn = connection(f->connection);
+            p.w1 = matrix(&f->w1,1,dense,hidden);
+            p.w2 = matrix(&f->w2,1,hidden,dense);
+        } else if (const auto* m = std::get_if<Moe>(&b.ffn)) {
+            bf16(m->gate); bf16(m->down);
+            p.ffn = connection(m->connection);
+            p.shortcut_read = vector<float>(m->shortcut_read,residuals);
+            p.shortcut_norm = vector<BF>(m->shortcut_norm,hidden);
+            p.router_bias = vector<float>(m->bias,experts);
+            p.gate = matrix(&m->gate,1,experts,hidden);
+            p.down = matrix(&m->down,1,latent,hidden);
+            p.w1 = matrix(&m->shared1,1,intermediate,hidden);
+            p.w2 = matrix(&m->shared2,1,hidden,intermediate);
+            if (shape_.scope==Scope::Logits) {
+                bf16(m->up);
+                p.up = matrix(&m->up,1,hidden,latent);
+                p.latent_norm = m->latent_norm ? vector<BF>(*m->latent_norm,latent) : unit_;
+                prefill::require(p.latent_norm,"missing latent normalization");
+            }
+        }
+        return p;
+    }
+
+    void op(int i, const char* name, const char* leaf, int n, int k=0, bool rotate=false) {
+        prefill::check(cudaGetLastError());
+        if (observer_) observer_->op(i,name,leaf,rows_,n,k,rotate);
+    }
+
+    template<class T>
+    void tap(int i, const char* name, const T* p, int n, int k) {
+        static_assert(std::is_same_v<T,float> || std::is_same_v<T,BF> || std::is_same_v<T,int32_t>);
+        if (!observer_) return;
+        sample_.resize(size_t(n)*k*sizeof(T));
+        mem_.download(sample_.data(),p,sample_.size());
+        constexpr char type = std::is_same_v<T,float> ? 'f' : std::is_same_v<T,BF> ? 'b' : 'i';
+        observer_->tap(i,name,type,n,k,sample_.data());
+    }
+
+    void linear(int i, const char* name, const Matrix& w, const BF* x, BF* y, bool act=false) {
+        if (w.bf) {
+            prefill::require(!act, "unexpected fused activation");
+            nc_bf16_linear(mem_.blas,x,w.bf,y,rows_,w.n,w.k,stream());
+            op(i,name,"nc_bf16_linear",w.n,w.k);
+        } else {
+            prefill::require(w.q && w.scale && ncx::pp_trunk_ready(rows_,w.k), "S8_K PP unavailable");
+            ncx::launch_pp_gemm_bf16(w.q,w.scale,x,rows_,w.n,w.k,w.rotate,act,clamp,y,stream());
+            op(i,name,act ? "launch_pp_gemm_bf16.act" : "launch_pp_gemm_bf16",w.n,w.k,w.rotate);
+        }
+        tap(i,name,y,rows_,w.n);
+    }
+
+    friend class ShortForward<CudaTarget>;
+    bool accepts() const { return mem_.open && (shape_.scope==Scope::FirstShared || head_.has_value()); }
+    ForwardShape shape() const { return shape_; }
+    const std::vector<Block>& blocks() const { return target_.blocks; }
+    bool reset() {
+        if (!mem_.open) return false;
+        output_.clear();
+        sum_.emplace<std::monostate>();
+        prefill::check(cudaStreamSynchronize(stream()));
+        for (const auto& p : blocks_) {
+            if (p.history) {
+                prefill::check(cudaMemsetAsync(p.history,0,hist*conv_rows*sizeof(BF),stream()));
+                prefill::check(cudaMemsetAsync(p.ssm,0,heads*state_width*sizeof(float),stream()));
+            } else {
+                const size_t bytes = shape_.context*attention_dim*sizeof(BF);
+                prefill::check(cudaMemsetAsync(p.kc,0,bytes,stream()));
+                prefill::check(cudaMemsetAsync(p.vc,0,bytes,stream()));
+                prefill::check(cudaMemsetAsync(p.ikc,0,shape_.context*index_dim*sizeof(BF),stream()));
+            }
+        }
+        return finish();
+    }
+    bool begin(const int* ids, int t, int pos) {
+        if (!mem_.open) return false;
+        output_.clear();
+        rows_ = t;
+        pos_ = pos;
+        const auto& table = target_.embeddings;
+        raw_.resize(t*table.row_bytes());
+        std::string err;
+        if (!gather_embeddings(table,ids,t,raw_.data(),raw_.size(),err)) throw std::runtime_error(err);
+        if (encoded_) {
+            mem_.store(encoded_,raw_.data(),raw_.size());
+            ncx::launch_decode_bf16(ncx::C_S8_K,encoded_,t,hidden,table.fwht128,nullptr,emb_,stream());
+            op(-1,"embed","launch_decode_bf16",hidden,0,table.fwht128);
+        } else {
+            for (size_t j=0;j<raw_.size();j+=2) {
+                uint16_t bits;
+                std::memcpy(&bits, raw_.data()+j, 2);
+                prefill::require(finite_bf16(bits),"nonfinite embedding");
+            }
+            mem_.store(emb_,raw_.data(),raw_.size());
+            op(-1,"embed","copy_bf16",hidden);
+        }
+        tap(-1,"embed",emb_,t,hidden);
+        return true;
+    }
+    bool expand() {
+        nc_embed_to_wide_streams(emb_,streams_,rows_,hidden,residuals,stream());
+        op(-1,"wide","nc_embed_to_wide_streams",residuals*hidden);
+        tap(-1,"wide",streams_,rows_,residuals*hidden);
+        return true;
+    }
+    bool read(int i, const char* name, const float* a, const BF* w, BF* dst) {
+        nc_wide_read_rmsnorm(streams_,a,w,dst,rows_,hidden,residuals,eps,stream());
+        op(i,name,"nc_wide_read_rmsnorm",hidden);
+        tap(i,name,dst,rows_,hidden);
+        return true;
+    }
+    bool gdp(size_t index, R contract) {
+        const int i = int(index);
+        const auto& p = blocks_.at(index);
+        BF *hq = p.history, *hk = hq + hist*dq, *hv = hk + hist*dk;
+        const auto& x = split_;
+        if (contract != shape_.recurrence) return false;
+        if (contract == R::Serial) {
+            nc_split_6_bf16(fused_,x[0],dq,x[1],dk,x[2],dv,x[3],dg,x[4],dd,x[5],db,rows_,stream());
+            op(i,"split","nc_split_6_bf16",input_rows);
+            constexpr const char* names[] = {"q","k","v","gate","decay","beta"};
+            for (size_t j=0;j<x.size();++j) tap(i,names[j],x[j],rows_,projection_rows[j]);
+        }
+        tap(i,"ssm0",p.ssm,heads,state_width);
+        tap(i,"histq0",hq,hist,dq);
+        tap(i,"histk0",hk,hist,dk);
+        tap(i,"histv0",hv,hist,dv);
+        if (contract == R::Serial) {
+            const auto& c = conv_;
+            nc_gdp_conv1d_silu_qkv(x[0],c[0],hq,p.conv,dq,x[1],c[1],hk,p.conv+dq*taps,dk,
+                                   x[2],c[2],hv,p.conv+(dq+dk)*taps,dv,rows_,stream());
+            op(i,"conv","nc_gdp_conv1d_silu_qkv",conv_rows);
+            tap(i,"cq",c[0],rows_,dq);
+            tap(i,"ck",c[1],rows_,dk);
+            tap(i,"cv",c[2],rows_,dv);
+            nc_gdp_recurrence(c[0],c[1],c[2],x[4],x[5],p.a_log,p.bias,p.ssm,rec_,rows_,
+                              heads,qk_dim,v_dim,reflections,lower,stream());
+            op(i,"gdp","nc_gdp_recurrence",dg);
+            nc_gdp_o_norm_gated(rec_,x[3],p.o_norm,gated_,rows_,heads,v_dim,eps,stream());
+            op(i,"gate","nc_gdp_o_norm_gated",dg);
+        } else {
+            ncx::launch_gdp_prefill_fused(fused_,hq,hk,hv,p.conv,p.a_log,p.bias,p.ssm,
+                                          p.o_norm,rec_,gated_,nullptr,0,rows_,heads,lower,eps,stream());
+            op(i,"gdp","launch_gdp_prefill_fused",dg);
+        }
+        tap(i,"rec",rec_,rows_,dg);
+        tap(i,"ssm",p.ssm,heads,state_width);
+        tap(i,"histq",hq,hist,dq);
+        tap(i,"histk",hk,hist,dk);
+        tap(i,"histv",hv,hist,dv);
+        tap(i,"gated",gated_,rows_,dg);
+        return true;
+    }
+    bool attention(int i, const DeviceBlock& p) {
+        if (p.in.n == dsa_rows) {
+            linear(i,"qkv",p.in,norm_,fused_);
+            nc_split_5_bf16(fused_,q_,q_width,k_,attention_dim,v_,attention_dim,
+                            ik_,index_dim,iw_,index_heads,rows_,stream());
+            op(i,"split","nc_split_5_bf16",dsa_rows);
+            tap(i,"q",q_,rows_,q_width);
+            tap(i,"k",k_,rows_,attention_dim);
+            tap(i,"v",v_,rows_,attention_dim);
+            tap(i,"ik",ik_,rows_,index_dim);
+        } else {
+            linear(i,"q",p.in,norm_,q_);
+            linear(i,"k",p.key,norm_,k_);
+            linear(i,"v",p.value,norm_,v_);
+            linear(i,"ik",p.index,norm_,ik_);
+        }
+        // The index must advance even when every preceding row is visible.
+        const int end = pos_ + rows_;
+        nc_kv_cache_append(k_,v_,p.kc,p.vc,pos_,rows_,attention_dim,stream(),NcKvType::BF16);
+        op(i,"kv","nc_kv_cache_append",attention_dim);
+        nc_layernorm_bf16(ik_,p.k_norm,p.k_bias,kn_,rows_,index_dim,1e-6f,stream());
+        op(i,"kn","nc_layernorm_bf16",index_dim);
+        nc_idx_k_cache_append(kn_,p.ikc,pos_,rows_,index_dim,stream());
+        op(i,"ikc","nc_idx_k_cache_append",index_dim);
+        tap(i,"kc",p.kc,end,attention_dim);
+        tap(i,"vc",p.vc,end,attention_dim);
+        tap(i,"ikc",p.ikc,end,index_dim);
+        prefill::require(nc_mqa_prefill_whole_row(q_,p.kc,p.vc,nullptr,2048,mqa_,pos_,rows_,
+                                                  attention_heads,attention_dim,shape_.sm,stream()),
+                         "whole-row MQA unavailable");
+        op(i,"mqa","nc_mqa_prefill_whole_row",q_width);
+        tap(i,"mqa",mqa_,rows_,q_width);
+        return true;
+    }
+    bool route(int i, const DeviceBlock& p) {
+        nc_bf16_linear_f32(mem_.blas,shortcut_,p.gate.bf,router_,rows_,experts,hidden,stream());
+        op(i,"router","nc_bf16_linear_f32",experts,hidden);
+        tap(i,"router",router_,rows_,experts);
+        nc_moe_router_topk(router_,p.router_bias,ids_,weights_,rows_,experts,routes,3.16f,true,stream());
+        op(i,"route","nc_moe_router_topk",routes,experts);
+        tap(i,"ids",ids_,rows_,routes);
+        tap(i,"weights",weights_,rows_,routes);
+        return true;
+    }
+    bool submit(int i) {
+        const auto& m = std::get<Moe>(target_.blocks.at(i).ffn);
+        std::vector<int32_t> ids(rows_*routes);
+        std::vector<float> weights(rows_*routes);
+        mem_.download(ids.data(),ids_,ids.size()*sizeof(int32_t));
+        mem_.download(weights.data(),weights_,weights.size()*sizeof(float));
+        auto work = pool_->plan(m.slot,rows_,ids,weights);
+        prefill::require(work.has_value(),"invalid expert routes");
+        if (split_leaf_) {
+            sum_ = split_leaf_->submit(*pool_,*target_.weights,*cpu_,*work,latent_,i,observer_);
+        } else {
+            sum_ = pair_leaf_->submit(*pool_,*work,latent_,i,observer_);
+        }
+        return true;
+    }
+    bool normalize(int i,const DeviceBlock& p) {
+        // Never narrow the native CPU + GPU accumulator before RMSNorm.
+        if (auto src = std::get_if<const float*>(&sum_)) {
+            nc_rmsnorm_f32_to_bf16(*src,p.latent_norm,znorm_,rows_,latent,eps,stream());
+            op(i,"znorm","nc_rmsnorm_f32_to_bf16",latent);
+        } else if (auto src = std::get_if<const BF*>(&sum_)) {
+            nc_rmsnorm_bf16(*src,p.latent_norm,znorm_,rows_,latent,eps,stream());
+            op(i,"znorm","nc_rmsnorm_bf16",latent);
+        } else return false;
+        sum_.emplace<std::monostate>();
+        tap(i,"znorm",znorm_,rows_,latent);
+        return true;
+    }
+    bool write(int i, const Connection& c, const char* name, const BF* extra=nullptr) {
+        nc_wide_write(streams_,update_,extra,c.write,c.retention,forget,rows_,hidden,residuals,stream());
+        op(i,name,"nc_wide_write",residuals*hidden);
+        tap(i,name,streams_,rows_,residuals*hidden);
+        return true;
+    }
+    void activate(int i, int width) {
+        nc_clamped_relu2_inplace(inter_,int64_t(rows_)*width,clamp,stream(),nullptr,width);
+        op(i,"act","nc_clamped_relu2_inplace",width);
+        tap(i,"act",inter_,rows_,width);
+    }
+    bool finish() {
+        prefill::check(cudaEventRecord(mem_.done,stream()));
+        prefill::check(cudaEventSynchronize(mem_.done));
+        return true;
+    }
+
+    bool issue(int i, Action action) {
+        using A = Action;
+        if (!mem_.open) return false;
+        if (action == A::Expand) return expand();
+        if (action == A::Fence) return finish();
+        if (action == A::Readout) return read(i,"readout",readout_,readout_norm_,final_);
+        if (action == A::Logits) {
+            output_ = head_->project(final_,rows_);
+            if (observer_) {
+                const char* leaf = head_->packed() ? "launch_gemv_dm_f32" : "nc_bf16_linear_f32";
+                observer_->op(i,"logits",leaf,1,vocabulary,hidden,head_->rotates());
+                observer_->tap(i,"logits",'f',1,vocabulary,output_.data());
+            }
+            return true;
+        }
+        const auto& p = blocks_.at(i);
+        switch (action) {
+            case A::Shortcut: return read(i,"shortcut",p.shortcut_read,p.shortcut_norm,shortcut_);
+            case A::Router: return route(i,p);
+            case A::Latent: linear(i,"latent",p.down,shortcut_,latent_); break;
+            case A::Norm: return read(i,"norm",p.mixer.read,p.mixer.norm,norm_);
+            case A::GdpInput: linear(i,"fused",p.in,norm_,fused_); break;
+            case A::Gdp: return gdp(i,shape_.recurrence);
+            case A::Dsa: return attention(i,p);
+            case A::Output: linear(i,"mixer",p.out,p.ssm ? gated_ : mqa_,update_); break;
+            case A::WriteMixer:
+                write(i,p.mixer,"postattn");
+                if (std::holds_alternative<std::monostate>(target_.blocks[i].ffn))
+                    tap(i,"post",streams_,rows_,residuals*hidden);
+                break;
+            case A::Ffn: return read(i,"ffn",p.ffn.read,p.ffn.norm,norm_);
+            case A::DenseUp: linear(i,"dense1",p.w1,norm_,inter_); break;
+            case A::Activate: activate(i,dense); break;
+            case A::DenseDown: linear(i,"dense2",p.w2,inter_,update_); break;
+            case A::WriteDense: return write(i,p.ffn,"post");
+            case A::Shared:
+                linear(i,"shared1",p.w1,norm_,inter_);
+                if (p.w2.bf) activate(i,intermediate);
+                linear(i,"shared",p.w2,inter_,shared_,!p.w2.bf);
+                break;
+            case A::Experts: return submit(i);
+            case A::Normalize: return normalize(i,p);
+            case A::Tail: linear(i,"tail",p.up,znorm_,update_); break;
+            case A::WriteMoe: return write(i,p.ffn,"post",shared_);
+            default: return false;
+        }
+        return true;
+    }
+
+    static Target bind(std::shared_ptr<const ModelPlan> plan, LatentNorm mode, ForwardShape s,
+                       const std::optional<FullLimits>& limits) {
+        prefill::require(s.sm == 89 && s.context >= 9 && s.context <= 2048 &&
+                         (limits ? s.scope==Scope::Logits : s.scope==Scope::FirstShared) &&
+                         (s.recurrence == R::Serial || s.recurrence == R::Scan), "unsupported scope");
+        if (limits) prefill::require(limits->experts.budget<=limits->arena,"invalid pool budget");
+        std::string error;
+        auto target = bind_target(std::move(plan),mode,error);
+        if (!target) throw std::runtime_error(error);
+        prefill::require(ordered_blocks(target->blocks), "invalid target order");
+        return std::move(*target);
+    }
+
+public:
+    CudaTarget(std::shared_ptr<const ModelPlan> plan, LatentNorm mode, ForwardShape shape,
+               std::optional<FullLimits> limits=std::nullopt)
+        : mem_(limits ? limits->arena : size_t(1)<<30),
+          target_(bind(std::move(plan),mode,shape,limits)), shape_(shape) {
+        prefill::require(!std::getenv("NCX_GDP_SCAN") && !std::getenv("NCX_PP_SM86") &&
+                         !std::getenv("NCX_MQA_WR") && !std::getenv("STRATA_NC_MQA_WR"),
+                         "implicit leaf override not supported");
+        mem_.start(shape.sm);
+        if (limits) {
+            pool_.emplace(mem_,*target_.weights,limits->experts);
+            if (limits->experts.policy==RoutePolicy::Split) {
+                cpu_.emplace(1);
+                split_leaf_.emplace(mem_);
+            } else {
+                pair_leaf_.emplace(mem_,*target_.weights);
+            }
+            if (mode==LatentNorm::Unit)
+                unit_ = mem_.upload<BF>(std::vector<uint16_t>(latent,0x3f80));
+            znorm_ = mem_.allocate<BF>(capacity*latent);
+            final_ = mem_.allocate<BF>(capacity*hidden);
+            readout_ = vector<float>(target_.readout,residuals);
+            readout_norm_ = vector<BF>(target_.norm,hidden);
+            head_.emplace(mem_,target_.head);
+        }
+        for (const auto& b : target_.blocks) {
+            blocks_.push_back(upload(b));
+            if (!limits && std::holds_alternative<Moe>(b.ffn)) break;
+        }
+        if (stage_) prefill::require(ncx::pp_trunk_init(128,dense,0), "INT8 PP scratch unavailable");
+        if (target_.embeddings.codec == WeightCodec::S8_K)
+            encoded_ = mem_.allocate<uint8_t>(capacity*target_.embeddings.row_bytes());
+        emb_ = mem_.allocate<BF>(capacity*hidden);
+        norm_ = mem_.allocate<BF>(capacity*hidden);
+        streams_ = mem_.allocate<float>(capacity*residuals*hidden);
+        fused_ = mem_.allocate<BF>(capacity*input_rows);
+        rec_ = mem_.allocate<BF>(capacity*dg);
+        gated_ = mem_.allocate<BF>(capacity*dg);
+        update_ = mem_.allocate<BF>(capacity*hidden);
+        inter_ = mem_.allocate<BF>(capacity*dense);
+        q_ = mem_.allocate<BF>(capacity*q_width);
+        k_ = mem_.allocate<BF>(capacity*attention_dim);
+        v_ = mem_.allocate<BF>(capacity*attention_dim);
+        ik_ = mem_.allocate<BF>(capacity*index_dim);
+        iw_ = mem_.allocate<BF>(capacity*index_heads);
+        kn_ = mem_.allocate<BF>(capacity*index_dim);
+        mqa_ = mem_.allocate<BF>(capacity*q_width);
+        shortcut_ = mem_.allocate<BF>(capacity*hidden);
+        latent_ = mem_.allocate<BF>(capacity*latent);
+        shared_ = mem_.allocate<BF>(capacity*hidden);
+        router_ = mem_.allocate<float>(capacity*experts);
+        ids_ = mem_.allocate<int32_t>(capacity*routes);
+        weights_ = mem_.allocate<float>(capacity*routes);
+        if (shape.recurrence == R::Serial) {
+            for (size_t i=0;i<split_.size();++i) split_[i] = mem_.allocate<BF>(capacity*projection_rows[i]);
+            for (size_t i=0;i<conv_.size();++i) conv_[i] = mem_.allocate<BF>(capacity*projection_rows[i]);
+        } else prefill::require(ncx::reserve_gdp_halo(capacity), "scan scratch unavailable");
+    }
+    void observe(Observer* sink) {
+        require_idle();
+        observer_ = sink;
+    }
+    size_t resident_bytes() const { return mem_.bytes; }  // owner allocations, not library caches
+    std::vector<float> logits() const {
+        // The request marks its state valid only after the final event.
+        if (!committed()) return {};
+        return output_;
+    }
+    void close() {
+        invalidate();
+        observer_ = nullptr;
+        output_.clear();
+        cpu_.reset();
+        prefill::require(mem_.close(), "CUDA error during teardown");
+    }
+};
+
+}  // namespace strata::nemochonk::nano
