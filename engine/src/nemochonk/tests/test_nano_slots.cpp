@@ -38,6 +38,7 @@ void check_budget() {
     // 12 GiB used includes the 10 GiB requested. The launcher's 20.5 GiB
     // cap already includes its deduction; do not charge either cost again.
     PoolBudget b{24564*MiB,12276*MiB,10*GiB,20*GiB,20992*MiB,0};
+    CHECK(b.growth==0);
     auto paged = auto_slots(P::Paged,b,slab);
     CHECK(paged && paged->policy==P::Paged && !paged->per_layer &&
           paged->scratch==128 && paged->budget==8704*MiB);
@@ -79,6 +80,62 @@ void check_budget() {
     reject({24*GiB,8*GiB,12*GiB,20*GiB,16*GiB-1,0});
     reject({24*GiB,8*GiB,12*GiB,20*GiB,0,UINT64_MAX});
     reject({24*GiB,384*MiB,12*GiB,20*GiB,24*GiB,0});
+
+    // Growth cannot repair an inconsistent snapshot, overdraw any bound,
+    // or wrap the live and owner byte counts.
+    reject({24*GiB,8*GiB,16*GiB+1,20*GiB,0,GiB,GiB});
+    reject({24*GiB,8*GiB,12*GiB,24*GiB,24*GiB,0,8*GiB+1});
+    reject({24*GiB,8*GiB,12*GiB,13*GiB,24*GiB,0,GiB+1});
+    reject({24*GiB,8*GiB,12*GiB,20*GiB,17*GiB,0,GiB+1});
+    reject({24*GiB,8*GiB,12*GiB,20*GiB,0,7*GiB,GiB+1});
+    reject({24*GiB,8*GiB,12*GiB,20*GiB,24*GiB,0,8*GiB-384*MiB+1});
+    reject({UINT64_MAX,GiB,0,UINT64_MAX,UINT64_MAX,0,GiB+1});
+    reject({24*GiB,8*GiB,12*GiB,20*GiB,0,GiB,UINT64_MAX});
+}
+
+void check_growth() {
+    // Build each bound backwards from 56 slabs. One more byte of growth
+    // costs a whole Split set or one 16 KiB Paged quantum (55 slabs, still 16 scratch).
+    constexpr uint64_t set = 28ULL*slab, room = 2*set, cap = 17*GiB+room;
+    const auto edge = [](PoolBudget b,int sets=2) {
+        auto split = auto_slots(P::Split,b,slab);
+        auto paged = auto_slots(P::Paged,b,slab);
+        CHECK(split && split->per_layer==sets && split->budget==sets*set);
+        CHECK(paged && paged->scratch==16 && paged->budget==room);
+        ++b.growth;
+        split = auto_slots(P::Split,b,slab);
+        paged = auto_slots(P::Paged,b,slab);
+        if (sets==1) CHECK(!split);
+        else CHECK(split && split->per_layer==1 && split->budget==set);
+        CHECK(paged && paged->scratch==16 && paged->budget==room-16384);
+    };
+
+    // Same final 17 GiB live, 13 GiB owned: outstanding, nearly mapped,
+    // fully mapped. Do not charge mapped bytes or the launcher reserve again.
+    edge({24*GiB,8*GiB,12*GiB,20*GiB,cap,0,GiB});
+    edge({24*GiB,7*GiB+1,13*GiB-1,20*GiB,cap,0,1});
+    edge({24*GiB,7*GiB,13*GiB,20*GiB,cap,0});
+    edge({24*GiB,8*GiB,12*GiB,20*GiB,0,7*GiB-room,GiB});
+    edge({24*GiB,8*GiB,12*GiB,13*GiB+room,24*GiB,0,GiB});  // owner arena
+    edge({24*GiB,8*GiB,12*GiB,20*GiB,24*GiB,0,8*GiB-384*MiB-room});
+    edge({24*GiB,8*GiB,12*GiB,20*GiB,0,128*MiB,8*GiB-128*MiB-room});  // no cap floor
+
+    // Other users account for 768 MiB less one set. Only Split's analytic
+    // allowance takes that last set away from the two left by the live cap.
+    edge({24*GiB,8*GiB,16*GiB-768*MiB+set,20*GiB,cap,0,GiB},1);
+    edge({24*GiB,8*GiB,16*GiB-768*MiB+set,20*GiB,0,24*GiB-cap,GiB},1);
+
+    PoolBudget b{24*GiB,8*GiB,12*GiB,20*GiB,17*GiB+12ULL*slab,0,GiB};
+    auto paged = auto_slots(P::Paged,b,slab);
+    CHECK(paged && paged->scratch==6 && paged->budget==12ULL*slab);
+    ++b.growth;
+    CHECK(!auto_slots(P::Paged,b,slab));  // 11 equivalents: odd scratch
+
+    // The mapping fits, but adding Split's allowance would overflow.
+    b = {UINT64_MAX,UINT64_MAX,0,UINT64_MAX,UINT64_MAX,0,UINT64_MAX-512*MiB};
+    CHECK(!auto_slots(P::Split,b,slab));
+    paged = auto_slots(P::Paged,b,slab);
+    CHECK(paged && paged->scratch==16 && paged->budget==128*MiB);
 }
 
 void check_split() {
@@ -147,6 +204,7 @@ void check_paged() {
 
 int main() {
     check_budget();
+    check_growth();
     check_split();
     check_paged();
     const std::vector<uint32_t> sizes(28*experts,32);

@@ -23,17 +23,23 @@ struct SlotLimits {
     }
 };
 
-// Bytes after all non-pool allocations. Live usage already includes the
-// arena's requested bytes (allocated), library workspaces and other users.
+// Current device bytes before the pool. Live usage already includes the
+// arena's allocated bytes (including mapped pages), libraries and other users.
 struct PoolBudget {
     uint64_t total, free, allocated, arena, cap, reserve;
+    uint64_t growth = 0;  // device bytes still to map, excluding host pages
 };
 
 inline std::optional<SlotLimits> auto_slots(RoutePolicy policy,PoolBudget b,uint32_t largest) {
     if (!largest || largest%16 || b.free>b.total || (b.cap==0)==(b.reserve==0))
         return std::nullopt;
+    if (b.allocated>b.total-b.free || b.growth>b.free) return std::nullopt;
+
+    // Size every bound as if mapping were complete. The snapshot checks
+    // guarantee allocated + growth <= total, so neither update can wrap.
+    b.free -= b.growth;
+    b.allocated += b.growth;
     const uint64_t used = b.total-b.free;
-    if (b.allocated>used) return std::nullopt;
     const auto room = [](uint64_t limit,uint64_t cost) { return limit>cost ? limit-cost : 0; };
 
     // The launcher cap is already net of reserve. NCX's Ada free floor
