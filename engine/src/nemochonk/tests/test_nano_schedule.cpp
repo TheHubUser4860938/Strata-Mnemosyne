@@ -4,6 +4,8 @@
 #include "nc_nano_forward.hpp"
 #include "nc_nano_placement.hpp"
 #include "nc_nano_slab.hpp"
+#include "nc_nano_prepare.hpp"
+#include "nc_nano_cold.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -204,6 +206,60 @@ void check_routes(const ModelPlan& model) {
     }
 }
 
+// One cold rank per row at the last layer. Its nine contributions must
+// use a single slab and two groups, including the final one-row tail.
+struct ColdRecorder {
+    int calls = 0;
+    int num_threads() const { return 1; }
+    void run_groups(const CpuExpertGroup* groups, int count, const float* in, float* out,
+                    int rows, int width, int inner, float clamp) {
+        ++calls;
+        CHECK(count == 2 && rows == 9 && width == 768 && inner == 4096 && clamp == 16.f);
+        CHECK(groups[0].count == 8 && groups[1].count == 1);
+        CHECK(groups[0].w1_packed == groups[1].w1_packed);
+        for (int i = 0; i < rows; ++i) {
+            const auto& g = groups[i / 8];
+            CHECK(g.fmt == ExpertFmt::MXFP4 && g.token_idx[i % 8] == i);
+            CHECK(g.weight[i % 8] == float(i * 10 + 9) / 128.f);
+            CHECK(g.w1_packed && g.w1_scale && g.w2_packed && g.w2_scale);
+            CHECK(in[i * width] == 1.f && out[i * width] == 0.f);
+            out[i * width] = float(i + 1);
+        }
+    }
+};
+
+void check_staging(const Target& t) {
+    const auto& parts = std::get<Gdp>(t.blocks.front().mixer).in;
+    auto rows = prepare_matrix(parts.data(), parts.size(), 18528, 3072);
+    CHECK(rows && rows->bits.size() == 18528 * 3072 && rows->packed.empty());
+    CHECK(!prepare_matrix(parts.data(), parts.size() - 1, 18528, 3072));
+    auto norm = prepare_vector<uint16_t>(t.norm, 3072);
+    CHECK(norm && norm->size() == 3072 && !prepare_vector<uint16_t>(t.norm, 3071));
+
+    RouteLayout m{RoutePolicy::Split, 9, 0, {}};
+    m.slots.fill(-1);
+    for (int i = 0; i < 9; ++i) m.slots[i] = i;
+    std::vector<int32_t> ids;
+    std::vector<float> weights;
+    for (int j = 0; j < 90; ++j) {
+        ids.push_back(j % 10);
+        weights.push_back(float(j) / 128.f);
+    }
+    auto split = ExpertWork::make(m, 27, 9, ids, weights);
+    m.policy = RoutePolicy::Paged;
+    m.scratch = 2;
+    auto paged = ExpertWork::make(m, 27, 9, ids, weights);
+    CHECK(split && paged);
+    ids.assign(90, 0);
+    weights.assign(90, 0.f);
+    ColdRecorder pool;
+    std::vector<uint16_t> z(9 * 768, 0x3f80);
+    CHECK(!run_cold(pool, *t.weights, *paged, z) && pool.calls == 0);
+    auto result = run_cold(pool, *t.weights, *split, z);
+    CHECK(result && pool.calls == 1 && result->tasks == 9 && result->bytes == 3342336);
+    CHECK(result->sum.size() == z.size() && result->sum[8 * 768] == 9.f);
+}
+
 Target load(const char* path, bool fused) {
     std::string error;
     auto p = load_model_plan(path, error);
@@ -225,6 +281,8 @@ int main(int argc, char** argv) {
     auto fused = load(argv[2], true);
     check_routes(*split.weights);
     check_routes(*fused.weights);
+    check_staging(split);
+    check_staging(fused);
     for (auto math : {Recurrence::Serial, Recurrence::Scan}) {
         for (auto scope : {Scope::FirstShared, Scope::Logits}) {
             ForwardShape s{89, 40, math, scope};

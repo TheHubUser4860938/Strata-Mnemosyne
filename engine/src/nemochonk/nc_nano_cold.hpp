@@ -1,0 +1,109 @@
+#pragma once
+
+#include "nc_cpu_mxfp4.hpp"
+#include "nc_host_qscale.hpp"
+#include "nc_nano_routes.hpp"
+#include "nc_nano_slab.hpp"
+
+namespace strata::nemochonk::nano {
+
+// A single validated partition owns the rank/weight arrays for both sides
+// of a submission. The GPU and CPU must not regroup the routes separately.
+class ExpertWork {
+    RoutePolicy policy_;
+    int layer_, rows_;
+    std::vector<int32_t> ids_;
+    std::vector<float> weights_;
+    RoutePlan plan_;
+
+    ExpertWork(RoutePolicy policy,int layer,int rows,const std::vector<int32_t>& ids,
+               const std::vector<float>& weights,RoutePlan plan)
+        : policy_(policy), layer_(layer), rows_(rows), ids_(ids), weights_(weights),
+          plan_(std::move(plan)) {}
+
+public:
+    static std::optional<ExpertWork> make(const RouteLayout& layout,int layer,int rows,
+                                          const std::vector<int32_t>& ids,
+                                          const std::vector<float>& weights) {
+        if (layer < 0 || layer >= 28) return std::nullopt;
+        auto plan = plan_routes(layout,rows,ids.data(),ids.size(),weights.data(),weights.size());
+        if (!plan) return std::nullopt;
+        return ExpertWork(layout.policy,layer,rows,ids,weights,std::move(*plan));
+    }
+    RoutePolicy policy() const { return policy_; }
+    int layer() const { return layer_; }
+    int rows() const { return rows_; }
+    const auto& plan() const { return plan_; }
+    const auto& ids() const { return ids_; }
+    const auto& weights() const { return weights_; }
+};
+
+struct CpuPartial {
+    std::vector<float> input, sum;
+    int groups = 0, tasks = 0;
+    uint64_t bytes = 0;
+};
+
+// The ordered diagnostic uses a single synchronous caller to keep W2
+// column contributions in input group order. No worker may retain a
+// descriptor after run_groups returns. This is not a parallel fast path.
+template<class Pool>
+std::optional<CpuPartial> run_cold(Pool& pool,const ModelPlan& model,const ExpertWork& work,
+                                   const std::vector<uint16_t>& z) {
+    if (work.policy() != RoutePolicy::Split || pool.num_threads() != 1 ||
+        work.ids().size() != size_t(work.rows()*routes) ||
+        z.size() != size_t(work.rows()*latent) || model.experts_per_layer != experts ||
+        model.moe_ids.size() != 28 || model.experts.size() != 28*experts) return std::nullopt;
+    CpuPartial out;
+    out.input.reserve(z.size());
+    out.sum.resize(z.size());
+    for (uint16_t x : z) {
+        const float value = host_bf16_to_f32(x);
+        if (!std::isfinite(value)) return std::nullopt;
+        out.input.push_back(value);
+    }
+
+    std::vector<ExpertSlab> slabs;
+    std::vector<CpuExpertGroup> groups;
+    const auto& plan = work.plan();
+    slabs.reserve(plan.groups.size());
+    groups.reserve(plan.groups.size());
+    int previous = -1;
+    for (const auto& g : plan.groups) {
+        if (g.side == RouteSide::Resident) continue;
+        if (g.side != RouteSide::Cpu || g.count < 1 || g.count > 8) return std::nullopt;
+        if (previous != g.expert) {
+            const auto* x = model.expert(work.layer(),g.expert);
+            if (!x || x->w1.codec != WeightCodec::MXFP4_OCP ||
+                x->w2.codec != WeightCodec::MXFP4_OCP) return std::nullopt;
+            auto data = prepare_expert(*x);
+            if (!data) return std::nullopt;
+            out.bytes += data->data.size();
+            slabs.push_back(std::move(*data));
+            previous = g.expert;
+        }
+        const auto& slab = slabs.back();
+        auto& dst = groups.emplace_back();
+        constexpr size_t values = size_t(latent)*intermediate/2;
+        dst.w1_packed = slab.data.data();
+        dst.w1_scale = dst.w1_packed + values;
+        dst.w2_packed = dst.w1_packed + slab.info.w2off;
+        dst.w2_scale = dst.w2_packed + values;
+        dst.count = g.count;
+        for (int j=0; j<g.count; ++j) {
+            const int index = plan.pairs[g.begin+j];
+            dst.token_idx[j] = index/routes;
+            dst.weight[j] = work.weights()[index];
+        }
+        out.tasks += g.count;
+    }
+    out.groups = int(groups.size());
+    if (out.groups) {
+        pool.run_groups(groups.data(),out.groups,out.input.data(),out.sum.data(),
+                        work.rows(),latent,intermediate,16.f);
+        for (float x : out.sum) if (!std::isfinite(x)) return std::nullopt;
+    }
+    return out;
+}
+
+} // namespace strata::nemochonk::nano

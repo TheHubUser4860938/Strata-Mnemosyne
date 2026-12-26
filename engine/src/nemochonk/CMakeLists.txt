@@ -348,6 +348,7 @@ endif()
 if(NEMOCHONK_NANO_DIAGNOSTICS AND (_nc_standalone OR STRATA_BUILD_TESTS))
   find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
   add_executable(nc_nano_schedule_test tests/test_nano_schedule.cpp)
+  target_include_directories(nc_nano_schedule_test PRIVATE ${_engine_root}/include)
   target_link_libraries(nc_nano_schedule_test PRIVATE nc_weight_plan)
   add_test(NAME nc_nano_schedule COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_nano_schedule.py" $<TARGET_FILE:nc_nano_schedule_test>)
