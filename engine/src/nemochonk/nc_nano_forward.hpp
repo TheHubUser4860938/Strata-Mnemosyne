@@ -101,15 +101,29 @@ public:
         Submission guard(slot_);
         if (!supported() || !device_.reset()) return false;
         position_ = 0;
+        awaiting_final_ = false;
         slot_.valid_ = true;
         return true;
     }
 
     bool append(const int* ids, int rows, const std::atomic<bool>* cancel = nullptr) {
+        return submit(ids, rows, false, cancel);
+    }
+
+    // Commit the full trunk without projecting a token. Leave room for
+    // at least one final prefill chunk before accepting a decode step.
+    bool append_prefix(const int* ids, int rows, const std::atomic<bool>* cancel = nullptr) {
+        return submit(ids, rows, true, cancel);
+    }
+
+private:
+    bool submit(const int* ids, int rows, bool prefix, const std::atomic<bool>* cancel) {
         const auto running = [cancel] { return !cancel || !cancel->load(std::memory_order_relaxed); };
-        const bool step = rows==1 && shape_.single && position_>0;
+        const bool step = rows == 1 && shape_.single && position_ > 0 && !awaiting_final_ && !prefix;
         if (!ready() || !ids || (!step && rows < 9) || rows > 31 || rows > shape_.context - position_ ||
             !running()) return false;
+        if (prefix && (shape_.scope != Scope::Logits || shape_.context - position_ - rows < 9))
+            return false;
         for (int j = 0; j < rows; ++j)
             if (ids[j] < 0 || ids[j] >= vocabulary) return false;
 
@@ -143,15 +157,15 @@ public:
                     return false;
             }
         }
-        if (shape_.scope == Scope::Logits &&
+        if (!prefix && shape_.scope == Scope::Logits &&
             (!issue(int(blocks.size()), A::Readout) || !issue(int(blocks.size()), A::Logits))) return false;
         if (!issue(-1, A::Fence)) return false;
         position_ += rows;
+        awaiting_final_ = prefix;
         slot_.valid_ = true;
         return true;
     }
 
-private:
     bool supported() const {
         const auto s = device_.shape();
         // Multi-row decode and sparse attention are not supported here.
@@ -176,6 +190,7 @@ private:
     const ForwardShape shape_;
     RequestSlot& slot_;
     int position_ = 0;
+    bool awaiting_final_ = false;
 };
 
 }  // namespace strata::nemochonk::nano

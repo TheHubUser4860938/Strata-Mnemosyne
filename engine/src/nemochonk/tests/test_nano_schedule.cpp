@@ -346,6 +346,63 @@ Trace continuation(const Target& t, Recurrence math) {
     return d.seen;
 }
 
+Trace chunked(const Target& t, Recurrence math) {
+    const auto projected = expected(Scope::Logits);
+    auto trunk = projected;
+    trunk.erase(trunk.end() - 3, trunk.end() - 1);
+    CHECK(trunk.size() == 466 && trunk.back().second == A::Fence);
+    int input[32]{};
+    Recorder d(t, {89, 41, math, Scope::Logits, true});
+    ShortForward r(d);
+    CHECK(!r.append_prefix(input, 31) && r.reset());
+    CHECK(!r.append_prefix(nullptr, 9) && !r.append_prefix(input, 8) &&
+          !r.append_prefix(input, 32) && !r.append_prefix(input, 1));
+    input[30] = vocabulary;
+    CHECK(!r.append_prefix(input, 31) && d.seen.empty());
+    input[30] = 0;
+    CHECK(r.append_prefix(input, 31) && d.seen == trunk && r.position() == 31);
+    CHECK(!r.append(input, 1) && !r.append_prefix(input, 9) && r.ready() &&
+          d.start == 31 && !r.append(input, 1));
+    CHECK(r.append(input, 9) && d.seen == projected && r.position() == 40);
+    CHECK(r.append(input, 1) && d.seen == projected && r.position() == 41);
+    CHECK(r.reset() && r.append_prefix(input, 9) && r.append_prefix(input, 9));
+    CHECK(!r.append_prefix(input, 15) && r.append_prefix(input, 14));
+    CHECK(r.position() == 32 && d.seen == trunk && r.append(input, 9));
+    CHECK(d.seen == projected && r.position() == 41);
+    CHECK(r.reset() && r.append_prefix(input, 9) && r.reset());
+    CHECK(r.append(input, 11) && r.append(input, 1) && d.seen == projected);
+    d.cancel = true;
+    CHECK(!r.append_prefix(input, 9, &d.cancel) && r.ready() && r.position() == 12);
+    d.cancel = false;
+    CHECK(r.append(input, 1) && d.seen == projected);
+
+    for (auto fault : {Recorder::Fail, Recorder::Cancel, Recorder::Throw}) {
+        d.fault = fault;
+        for (size_t step = 1; step <= trunk.size(); ++step) {
+            d.stop = 0;
+            CHECK(r.reset() && r.append(input, 12));
+            d.stop = step;
+            bool ok = false, threw = false;
+            try { ok = r.append_prefix(input, 9, &d.cancel); }
+            catch (const std::runtime_error&) { threw = true; }
+            CHECK(!ok && threw == (fault == Recorder::Throw));
+            CHECK(!r.ready() && r.position() == 12 && !r.append_prefix(input, 9) &&
+                  !r.append(input, 9) && !r.append(input, 1));
+            CHECK(d.seen.size() == step && std::equal(d.seen.begin(), d.seen.end(), trunk.begin()));
+        }
+    }
+    d.stop = 0;
+    CHECK(r.reset() && r.append_prefix(input, 31) && r.append(input, 9));
+    Recorder partial(t, {89, 41, math, Scope::FirstShared});
+    ShortForward p(partial);
+    CHECK(p.reset() && !p.append_prefix(input, 9) && p.ready() && partial.seen.empty());
+    Recorder prefill(t, {89, 18, math, Scope::Logits});
+    ShortForward q(prefill);
+    CHECK(q.reset() && q.append_prefix(input, 9) && prefill.seen == trunk);
+    CHECK(q.append(input, 9) && prefill.seen == projected);
+    return d.seen;
+}
+
 Target load(const char* path, bool fused) {
     std::string error;
     auto p = load_model_plan(path, error);
@@ -373,6 +430,7 @@ int main(int argc, char** argv) {
     check_single_split(fused);
     for (auto math : {Recurrence::Serial, Recurrence::Scan}) {
         CHECK(continuation(split,math)==continuation(fused,math));
+        CHECK(chunked(split,math)==chunked(fused,math));
         for (auto scope : {Scope::FirstShared, Scope::Logits}) {
             ForwardShape s{89, 40, math, scope};
             CHECK(exercise(split, s) == exercise(fused, s));
