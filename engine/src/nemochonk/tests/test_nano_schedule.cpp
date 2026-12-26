@@ -63,6 +63,7 @@ struct Recorder final : RequestSlot {
     ForwardShape config;
     Trace seen;
     int start = 0;
+    bool admitted = true;
     size_t stop = 0;
     enum Fault { Fail, Cancel, Throw } fault = Fail;
     std::atomic<bool> cancel{false};
@@ -70,7 +71,7 @@ struct Recorder final : RequestSlot {
     Recorder(const Target& t, ForwardShape s) : target(t), config(s) {}
     ForwardShape shape() const { return config; }
     const auto& blocks() const { return target.blocks; }
-    bool accepts() const { return true; }
+    bool accepts() const { return admitted; }
     bool reset() {
         start = 0;
         seen.clear();
@@ -442,6 +443,33 @@ Trace chunked(const Target& t, Recurrence math) {
     ShortForward q(prefill);
     CHECK(q.reset() && q.append_prefix(input, 9) && prefill.seen == trunk);
     CHECK(q.append(input, 9) && prefill.seen == projected);
+
+    for (auto scope : {Scope::FirstShared, Scope::Logits}) {
+        Recorder limited(t, {89, 2048, math, scope});
+        CHECK(ShortForward(limited).reset());
+        limited.config.context = 2049;
+        CHECK(!ShortForward(limited).reset());  // no single-row support
+    }
+
+    // Recorder keeps only the current frame. Cancel the crossing at its
+    // fence: no position advance, no continuation until a fresh reset.
+    Recorder wide(t, {89, 32769, math, Scope::Logits, true});
+    ShortForward tail(wide);
+    wide.admitted = false;
+    CHECK(!tail.reset());
+    wide.admitted = true;
+    CHECK(tail.reset());
+    for (int i = 0; i < 1056; ++i) CHECK(tail.append_prefix(input, 31) && wide.seen == trunk);
+    CHECK(tail.position() == 32736 && !tail.append_prefix(input, 25) && tail.ready());
+    CHECK(tail.append_prefix(input, 24) && !tail.append(input, 1));
+    wide.stop = projected.size();
+    wide.fault = Recorder::Cancel;
+    CHECK(!tail.append(input, 9, &wide.cancel) && wide.cancel && wide.seen == projected);
+    CHECK(tail.position() == 32760 && !tail.ready() && !tail.append(input, 9));
+    wide.stop = 0;
+    CHECK(tail.reset() && tail.position() == 0 && tail.append(input, 9) && tail.append(input, 1));
+    wide.admitted = false;
+    CHECK(!tail.append(input, 1) && !tail.ready() && wide.start == 10);
     return d.seen;
 }
 
@@ -586,14 +614,37 @@ void check_greedy() {
         catch (const std::invalid_argument& e) { CHECK(std::string(e.what()) == reason); }
     };
     reject("GEN 1 " + csv, "invalid_context", 8);
-    reject("GEN 1 " + csv, "invalid_context", 2049);
+    reject("GEN 1 " + csv, "invalid_context", 1048577);
+    reject("GEN 1 " + csv, "invalid_context", std::numeric_limits<int>::max());
     reject("GEN 2 " + csv, "output_exceeds_ctx", 9);
     reject("GEN 2041 " + csv, "output_exceeds_ctx");
     reject("GEN 2147483647 " + csv, "output_exceeds_ctx");
-    std::string full = "262143";
-    for (int i = 1; i < 2048; ++i) full += ",262143";
-    CHECK(parse_greedy("GEN 1 " + full, 2048).prompt == std::vector<int>(2048, 262143));
-    reject("GEN 0 " + full + ",0", "prompt_exceeds_ctx");
+    for (int context : {9, 2047, 2048, 2049, 32767, 32768, 32769, 1048576}) {
+        const size_t limit = std::max(16384, 7 * context + 2048);
+        std::string line = "GEN 1 262143";
+        line.reserve(limit + 1);
+        for (int i = 1; i < context; ++i) line += ",262143";
+        try {
+            const auto full = parse_greedy(line, context);
+            CHECK(full.generate == 1 && full.prompt == std::vector<int>(context, 262143));
+        } catch (const std::invalid_argument& e) {
+            std::fprintf(stderr, "valid GEN at context %d rejected: %s\n", context, e.what());
+            CHECK(false);
+        }
+        line[4] = '2';
+        reject(line, "output_exceeds_ctx", context);
+        line[4] = '0';
+        reject(line + ",0", "prompt_exceeds_ctx", context);
+
+        // The pipe strips CRLF. Pad the decimal count without changing
+        // the request, so only the byte limit can reject the extra zero.
+        line.insert(4, limit - line.size(), '0');
+        CHECK(parse_greedy(line, context).prompt.size() == size_t(context));
+        line.insert(4, 1, '0');
+        reject(line, "invalid_command", context);
+    }
+    CHECK(parse_greedy("GEN 1048568 " + csv, 1048576).generate == 1048568);
+    reject("GEN 1048569 " + csv, "output_exceeds_ctx", 1048576);
 
     reject("GENX 1 " + csv, "invalid_command");
     for (const char* count : {"-1", "1.0", "2x", "2147483648", "18446744073709551616"})
@@ -730,6 +781,7 @@ void check_request(const Target& t, Recurrence math) {
         const int prefixes=int(chunks.size())-1;
         chunks.insert(chunks.end(),projections-1,1);
         int frame=0, position=0, before=d.resets;
+        const auto lookups = d.counts.second;
         auto collect=[&](int start,int rows,const std::vector<float>& logits,int id) {
             CHECK(start==position && rows==chunks.at(frame) && !d.stop);
             CHECK(int(logits.size())==(frame<prefixes ? 0 : vocabulary));
@@ -744,6 +796,7 @@ void check_request(const Target& t, Recurrence math) {
         CHECK(frame==int(chunks.size()) && position==r.processed && d.resets==before+1);
         CHECK(d.widths==chunks && d.inputs==expected && ids==prompt(n));
         CHECK(d.fences==frame && d.reads==projections && d.heads==projections);
+        CHECK(d.counts.second - lookups == std::uint64_t(r.processed) * 28 * 10);
         CHECK(d.logits().empty());  // borrowing request ended
     };
     success(9,0,{9},{},false);
@@ -753,9 +806,6 @@ void check_request(const Target& t, Recurrence math) {
     success(40,8,{31,9},{71,5,2},true);
     success(62,1,{31,31},{71},false);
     success(63,2,{31,23,9},{71,5},false);
-    std::vector<int> full(65,31);
-    full.insert(full.end(),{24,9});
-    success(2048,1,full,{71},false);
     d.eos_at=1;
     success(13,4,{13},{2},true);
     d.eos_at=3;
@@ -801,6 +851,29 @@ void check_request(const Target& t, Recurrence math) {
         d.stop=false;
         success(40,2,{31,9},{71,5},false);
     }
+
+    // A full prompt can predict once. One extra row admits exactly one
+    // feedback step. Pin the prefill cuts independently of the scheduler.
+    const auto at_limit = [&](int n, int whole, std::initializer_list<int> tail) {
+        std::vector<int> chunks(whole, 31);
+        chunks.insert(chunks.end(), tail);
+        d.config.context = n;
+        success(n, 1, chunks, {71}, false);
+        bad(prompt(n), 2, true);
+        ++d.config.context;
+        success(n, 2, chunks, {71, 5}, false);
+    };
+    at_limit(2047, 65, {23, 9});
+    at_limit(2048, 65, {24, 9});
+    at_limit(2049, 65, {25, 9});
+    at_limit(32767, 1057, {});
+    at_limit(32768, 1056, {23, 9});
+    at_limit(32769, 1056, {24, 9});
+    d.config.context = 1048576;
+    success(9, 2, {9}, {71, 5}, false);
+    d.config.context = 1048577;
+    CHECK(!ShortForward(d).reset());
+    bad(prompt(9), 1, true);
 }
 
 Target load(const char* path, bool fused) {

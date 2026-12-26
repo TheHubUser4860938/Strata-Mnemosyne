@@ -8,6 +8,8 @@
 
 namespace strata::nemochonk::nano {
 
+constexpr int max_greedy_context = 1048576;
+
 enum class Recurrence { Serial, Scan };
 enum class Scope { FirstShared, Logits };
 enum class Action {
@@ -170,8 +172,9 @@ private:
 
     bool supported() const {
         const auto s = device_.shape();
-        // Multi-row decode and sparse attention are not supported here.
-        return s.sm == 89 && s.context >= 9 && s.context <= 2048 &&
+        // Only single-row-capable Logits requests may use a long context.
+        // The backend must still accept the configured shape.
+        return s.sm == 89 && s.context >= 9 && s.context <= (s.single ? max_greedy_context : 2048) &&
                (s.recurrence == Recurrence::Serial || s.recurrence == Recurrence::Scan) &&
                (s.scope == Scope::FirstShared || s.scope == Scope::Logits) &&
                s.single==shape_.single && (!s.single || s.scope==Scope::Logits) &&

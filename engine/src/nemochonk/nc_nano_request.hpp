@@ -27,13 +27,14 @@ struct GreedyRequest {
     int generate = 0;
 };
 
-// One text-only serve line, without its newline. Never clamp a request or
+// One text-only serve line, without CRLF. Never clamp a request or
 // silently ignore a field that could change the generation mode.
 inline GreedyRequest parse_greedy(const std::string& line, int context) {
     using View = std::string_view;
-    if (context < 9 || context > 2048) throw std::invalid_argument("invalid_context");
-    // 2048 six-digit IDs plus separators leave over 2 KiB for the header.
-    if (line.size() > 16 * 1024 || line.compare(0, 4, "GEN ") != 0)
+    if (context < 9 || context > max_greedy_context) throw std::invalid_argument("invalid_context");
+    // Match serve_input: six digits and a separator per ID, plus header space.
+    const size_t line_limit = std::max(size_t(16 * 1024), 7 * size_t(context) + 2048);
+    if (line.size() > line_limit || line.compare(0, 4, "GEN ") != 0)
         throw std::invalid_argument("invalid_command");
     View rest(line);
     rest.remove_prefix(4);
@@ -121,7 +122,8 @@ ShortResult run_short(Backend& device, const std::vector<int>& prompt, int gener
                       Sink&& sink, const std::atomic<bool>* cancel = nullptr) {
     ShortForward request(device);
     const auto shape = request.shape();
-    if (shape.scope != Scope::Logits || !shape.single || shape.context < 9 || shape.context > 2048 ||
+    if (shape.scope != Scope::Logits || !shape.single ||
+        shape.context < 9 || shape.context > max_greedy_context ||
         prompt.size() < 9 || prompt.size() > size_t(shape.context) || generate < 0 ||
         generate > shape.context - int(prompt.size()) + 1 ||
         std::any_of(prompt.begin(), prompt.end(), [](int id) { return id < 0 || id >= vocabulary; }))
