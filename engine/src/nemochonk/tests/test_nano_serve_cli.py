@@ -39,6 +39,8 @@ if __name__ == "__main__":
         for context in ("2049", "32768", "1048576"):
             check(["--serve", *options[:3], context, *options[4:], "--kv", "bf16", flag],
                   1, "Nano shared: model:")
+            check(["--serve", *options[:3], context, *options[4:], "--kv", "q8_0", flag],
+                  1, "Nano shared: model:")
         check(["--serve", *options[:3], "1048577", *options[4:], flag],
               2, "Nano shared: invalid arguments")
         check(["--serve", *options[:-1], "40", flag], 1, "Nano shared: model:")
@@ -54,6 +56,8 @@ if __name__ == "__main__":
                      ["--version", flag], ["--help", flag],
                      ["--version", "--unknown", flag], ["--vram-gib", flag],
                      ["--kv", "bad", flag, "--serve", *options],
+                     ["--serve", *options, flag, "--kv", "q4_0"],
+                     ["--serve", flag, *options, "--kv", "bf16", "--kv", "q8_0"],
                      ["--prompt", flag, "--serve", flag, *options],
                      ["--serve", flag, *options, "--cpu-threads", "6"],
                      ["--serve", flag, *options, "--expert-profile", "auto"],

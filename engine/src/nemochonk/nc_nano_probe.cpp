@@ -96,9 +96,9 @@ struct Trace final : Observer {
               << '\t' << t << '\t' << n << '\t' << k << '\t' << rotate << '\n';
     }
     void tap(int i,const char* name,char type,int rows,int cols,const void* bytes) override {
-        if (!bytes || rows<=0 || cols<=0 || (type!='b' && type!='f' && type!='i'))
+        if (!bytes || rows<=0 || cols<=0 || (type!='b' && type!='f' && type!='i' && type!='u'))
             throw std::runtime_error("bad Nano tap");
-        const size_t size = size_t(rows)*cols*(type=='b' ? 2 : 4);
+        const size_t size = size_t(rows)*cols*(type=='u' ? 1 : type=='b' ? 2 : 4);
         if (size>(size_t(2)<<30)-offset) throw std::runtime_error("Nano trace budget exceeded");
         data.write(static_cast<const char*>(bytes),std::streamsize(size));
         index << request << '\t' << position << '\t' << i << '\t' << name << '\t'

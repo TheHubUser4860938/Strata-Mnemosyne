@@ -20,6 +20,7 @@ struct ServeArgs {
     bool mapped_upload = false;
     bool ordered_batches = false;
     bool overlap = false;
+    bool q8_kv = false;
 };
 
 inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
@@ -49,7 +50,6 @@ inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
         return whole * gib + fraction;
     };
     const auto compatible = [](View key, View value) {
-        if (key == "--kv") return value == "bf16";
         if (key == "--gpus") return value == "1";
         if (key == "--dflash2") return value == "off";
         if (key == "--tmax") return value == "31";
@@ -72,6 +72,9 @@ inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
             args.model = value;
         } else if (key == "--ctx") {
             if (!integer(value, args.context) || args.context < 9 || args.context > 1048576) return {};
+        } else if (key == "--kv") {
+            if (value != "bf16" && value != "q8_0") return {};
+            args.q8_kv = value == "q8_0";
         } else if (key == "--ram-gib") {
             args.ram = gib_bytes(value);
             if (!args.ram && value != "0") return {};

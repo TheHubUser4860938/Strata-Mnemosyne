@@ -20,6 +20,10 @@ struct IndexCounts {
     uint64_t prefill_rows = 0, decode_rows = 0, tiles = 0, parallel = 0;
 };
 
+struct KvCounts {
+    uint64_t appended = 0, prefill = 0, decode = 0;
+};
+
 struct FullLimits {
     SlotLimits experts;
     size_t arena;  // includes the expert pool; excludes library scratch
@@ -30,6 +34,7 @@ struct FullLimits {
     bool mapped_upload = false;
     bool ordered_batches = false;
     bool overlap = false;
+    bool q8_kv = false;
 
     bool automatic() const { return cap || reserve; }
 };
@@ -53,7 +58,8 @@ struct DeviceBlock {
     BF *conv, *o_norm, *history;
     float *a_log, *bias, *ssm;
     Matrix key, value, index, index_query, index_weights;
-    BF *k_norm, *k_bias, *kc, *vc, *ikc, *q_norm, *q_bias;
+    BF *k_norm, *k_bias, *ikc, *q_norm, *q_bias;
+    void *kc, *vc;  // BF16 or packed Q8_0; the index is always BF16
     BF *shortcut_norm;
     float *shortcut_read, *router_bias;
     Matrix gate, down, up;
@@ -77,6 +83,9 @@ class CudaTarget : private RequestSlot {
     const Target target_;
     const ForwardShape shape_;
     const MqaMath mqa_math_;
+    const NcKvType kv_type_;
+    const size_t kv_stride_ = nc_kv_row_bytes(attention_dim,kv_type_);
+    KvCounts kv_counts_;
     std::vector<DeviceBlock> blocks_;
     std::optional<prefill::DevicePool> pool_;
     std::optional<prefill::SplitLeaf> split_leaf_;
@@ -193,8 +202,8 @@ class CudaTarget : private RequestSlot {
             if (p.in.n != dsa_rows)
                 p.index_weights = matrix(&d.index_weights,1,index_heads,hidden);
         }
-        p.kc = mem_.allocate<BF>(shape_.context*attention_dim);
-        p.vc = mem_.allocate<BF>(shape_.context*attention_dim);
+        p.kc = mem_.allocate<uint8_t>(shape_.context*kv_stride_);
+        p.vc = mem_.allocate<uint8_t>(shape_.context*kv_stride_);
         p.ikc = mem_.allocate<BF>(shape_.context*index_dim);
     }
 
@@ -234,12 +243,21 @@ class CudaTarget : private RequestSlot {
 
     template<class T>
     void tap(int i, const char* name, const T* p, int n, int k) {
-        static_assert(std::is_same_v<T,float> || std::is_same_v<T,BF> || std::is_same_v<T,int32_t>);
+        static_assert(std::is_same_v<T,float> || std::is_same_v<T,BF> ||
+                      std::is_same_v<T,int32_t> || std::is_same_v<T,uint8_t>);
         if (!observer_) return;
         sample_.resize(size_t(n)*k*sizeof(T));
         mem_.download(sample_.data(),p,sample_.size());
-        constexpr char type = std::is_same_v<T,float> ? 'f' : std::is_same_v<T,BF> ? 'b' : 'i';
+        constexpr char type = std::is_same_v<T,float> ? 'f' : std::is_same_v<T,BF> ? 'b'
+                            : std::is_same_v<T,uint8_t> ? 'u' : 'i';
         observer_->tap(i,name,type,n,k,sample_.data());
+    }
+
+    void tap_kv(int i, const char* name, const void* p, int rows) {
+        if (kv_type_ == NcKvType::Q8_0)
+            tap(i,name,static_cast<const uint8_t*>(p),rows,int(kv_stride_));
+        else
+            tap(i,name,static_cast<const BF*>(p),rows,attention_dim);
     }
 
     void linear(int i, const char* name, const Matrix& w, const BF* x, BF* y, bool act=false) {
@@ -278,7 +296,7 @@ class CudaTarget : private RequestSlot {
                 prefill::check(cudaMemsetAsync(p.history,0,hist*conv_rows*sizeof(BF),stream()));
                 prefill::check(cudaMemsetAsync(p.ssm,0,heads*state_width*sizeof(float),stream()));
             } else {
-                const size_t bytes = shape_.context*attention_dim*sizeof(BF);
+                const size_t bytes = shape_.context*kv_stride_;
                 prefill::check(cudaMemsetAsync(p.kc,0,bytes,stream()));
                 prefill::check(cudaMemsetAsync(p.vc,0,bytes,stream()));
                 prefill::check(cudaMemsetAsync(p.ikc,0,shape_.context*index_dim*sizeof(BF),stream()));
@@ -434,35 +452,39 @@ class CudaTarget : private RequestSlot {
         // The index must advance even when every preceding row is visible.
         const int end = pos_ + rows_;
         if (rows_==1) {
-            tap(i,"kc0",p.kc,pos_,attention_dim);
-            tap(i,"vc0",p.vc,pos_,attention_dim);
+            tap_kv(i,"kc0",p.kc,pos_);
+            tap_kv(i,"vc0",p.vc,pos_);
             tap(i,"ikc0",p.ikc,pos_,index_dim);
         }
-        nc_kv_cache_append(k_,v_,p.kc,p.vc,pos_,rows_,attention_dim,stream(),NcKvType::BF16);
-        op(i,"kv","nc_kv_cache_append",attention_dim);
+        const bool q8 = kv_type_ == NcKvType::Q8_0;
+        nc_kv_cache_append(k_,v_,p.kc,p.vc,pos_,rows_,attention_dim,stream(),kv_type_);
+        op(i,"kv",q8 ? "nc_kv_cache_append.q8_0" : "nc_kv_cache_append",attention_dim);
+        kv_counts_.appended += rows_;
         nc_layernorm_bf16(ik_,p.k_norm,p.k_bias,kn_,rows_,index_dim,1e-6f,stream());
         op(i,"kn","nc_layernorm_bf16",index_dim);
         nc_idx_k_cache_append(kn_,p.ikc,pos_,rows_,index_dim,stream());
         op(i,"ikc","nc_idx_k_cache_append",index_dim);
-        tap(i,"kc",p.kc,end,attention_dim);
-        tap(i,"vc",p.vc,end,attention_dim);
+        tap_kv(i,"kc",p.kc,end);
+        tap_kv(i,"vc",p.vc,end);
         tap(i,"ikc",p.ikc,end,index_dim);
         const auto* sparse = select_keys(i,p);
-        if (rows_==1) {
-            nc_mqa_attention(q_,p.kc,p.vc,sparse,indexing::top,mqa_,split_out_,split_ml_,pos_,1,
-                             attention_heads,attention_dim,stream(),nullptr,NcKvType::BF16,true);
-            op(i,"mqa","nc_mqa_attention",q_width);
-            tap(i,"mqa",mqa_,1,q_width);
-            return true;
+        if (rows_==1 || q8) {
+            nc_mqa_attention(q_,p.kc,p.vc,sparse,indexing::top,mqa_,split_out_,split_ml_,pos_,rows_,
+                             attention_heads,attention_dim,stream(),nullptr,kv_type_,true);
+            op(i,"mqa",q8 ? "nc_mqa_attention.q8_0" : "nc_mqa_attention",q_width);
+        } else {
+            const bool fast = mqa_math_ == MqaMath::Fast;
+            const auto* k = static_cast<const BF*>(p.kc);
+            const auto* v = static_cast<const BF*>(p.vc);
+            const bool submitted = fast
+                ? nc_mqa_prefill_whole_row(q_,k,v,sparse,indexing::top,mqa_,pos_,rows_,
+                                           attention_heads,attention_dim,shape_.sm,stream())
+                : ncx::launch_mqa_prefill_whole_row(q_,k,v,sparse,indexing::top,mqa_,pos_,rows_,
+                                                    attention_heads,shape_.sm,stream());
+            prefill::require(submitted,"whole-row MQA unavailable");
+            op(i,"mqa",fast ? "nc_mqa_prefill_whole_row" : "launch_mqa_prefill_whole_row",q_width);
         }
-        const bool fast = mqa_math_ == MqaMath::Fast;
-        const bool submitted = fast
-            ? nc_mqa_prefill_whole_row(q_,p.kc,p.vc,sparse,indexing::top,mqa_,pos_,rows_,
-                                       attention_heads,attention_dim,shape_.sm,stream())
-            : ncx::launch_mqa_prefill_whole_row(q_,p.kc,p.vc,sparse,indexing::top,mqa_,pos_,rows_,
-                                                attention_heads,shape_.sm,stream());
-        prefill::require(submitted,"whole-row MQA unavailable");
-        op(i,"mqa",fast ? "nc_mqa_prefill_whole_row" : "launch_mqa_prefill_whole_row",q_width);
+        (rows_==1 ? kv_counts_.decode : kv_counts_.prefill) += rows_;
         tap(i,"mqa",mqa_,rows_,q_width);
         return true;
     }
@@ -605,6 +627,8 @@ class CudaTarget : private RequestSlot {
                          (limits ? s.scope==Scope::Logits : s.scope==Scope::FirstShared) &&
                          (s.recurrence == R::Serial || s.recurrence == R::Scan), "unsupported scope");
         if (limits) prefill::require(limits->experts.budget<=limits->arena,"invalid pool budget");
+        if (limits && limits->q8_kv)
+            prefill::require(limits->automatic() && s.single,"Q8_0 requires automatic placement");
         if (limits && limits->mapped_upload)
             prefill::require(limits->automatic(),"mapped upload requires automatic placement");
         if (limits && (limits->ordered_batches || limits->overlap))
@@ -666,7 +690,8 @@ public:
     CudaTarget(std::shared_ptr<const ModelPlan> plan, LatentNorm mode, ForwardShape shape,
                std::optional<FullLimits> limits=std::nullopt, MqaMath mqa_math=MqaMath::Fast)
         : mem_(limits ? limits->arena : size_t(1)<<30),
-          target_(bind(std::move(plan),mode,shape,limits)), shape_(shape), mqa_math_(mqa_math) {
+          target_(bind(std::move(plan),mode,shape,limits)), shape_(shape), mqa_math_(mqa_math),
+          kv_type_(limits && limits->q8_kv ? NcKvType::Q8_0 : NcKvType::BF16) {
         prefill::require(mqa_math==MqaMath::Fast || mqa_math==MqaMath::Standard,"invalid MQA math");
         if (shape.single)
             prefill::require(mqa_math==(shape.recurrence==R::Scan ? MqaMath::Standard : MqaMath::Fast) &&
@@ -734,8 +759,8 @@ public:
                 selector_ = {mem_.allocate<uint32_t>(w->scratch_words),w->scratch_words};
         }
         if (shape.single) {
-            // nc_mqa_attention selects up to 128 splits for T=1 on
-            // NC_ADA at 512+ keys, not the multi-row limit of 32.
+            // NC_ADA: T=1 uses at most 128 splits. Q8_0 prefill
+            // needs at most 16 rows x 8 splits, then one per row.
             constexpr int splits = 128;
             split_out_ = mem_.allocate<float>(splits*q_width);
             split_ml_ = mem_.allocate<float>(splits*attention_heads*2);
@@ -777,6 +802,8 @@ public:
     }
     int cpu_workers() const { return cpu_ ? cpu_->num_threads() : 0; }
     IndexCounts index_counts() const { return indexed_; }
+    KvCounts kv_counts() const { return kv_counts_; }
+    NcKvType kv_type() const { return kv_type_; }
     std::pair<uint64_t,uint64_t> expert_counts() const { return {hits_,lookups_}; }
     std::pair<int,int> pool_counts() const {
         if (!mem_.open || !pool_) return {};

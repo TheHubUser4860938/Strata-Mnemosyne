@@ -39,6 +39,7 @@ int serve_shared(int argc, char** argv) try {
     limits.mapped_upload = args->mapped_upload;
     limits.ordered_batches = args->ordered_batches;
     limits.overlap = args->overlap;
+    limits.q8_kv = args->q8_kv;
     if (!args->expert_profile.empty()) {
         if (!split) throw std::runtime_error("--expert-profile requires split placement");
         if (!read_expert_profile(args->expert_profile, 28, experts, limits.seed))
@@ -63,6 +64,9 @@ int serve_shared(int argc, char** argv) try {
         serve_greedy(device, line, stop, std::cout);
     }, args->context);
     device.close();
+    const auto kv = device.kv_counts();
+    std::cerr << "[nano] " << nc_kv_type_name(device.kv_type()) << " KV layer rows: "
+              << kv.appended << " appended, " << kv.prefill << " prefill, " << kv.decode << " decode\n";
     if (args->context > indexing::top) {
         const auto c = device.index_counts();
         std::cerr << "[nano] indexed layer rows: " << c.prefill_rows << " prefill, " << c.decode_rows

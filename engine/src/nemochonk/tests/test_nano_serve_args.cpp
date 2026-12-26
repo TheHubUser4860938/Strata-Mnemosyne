@@ -37,6 +37,15 @@ int main() {
     CHECK(!cap->cpu_threads && !cold->cpu_threads);
     CHECK(cap->expert_profile.empty());
     CHECK(!cap->mapped_upload && !cap->ordered_batches && !cap->overlap);
+    for (auto args : {pack, backed}) {
+        args[6] = "1048576";
+        args.insert(args.end(), {"--kv", "q8_0"});
+        const auto packed = parse(args);
+        CHECK(packed && packed->context == 1048576 && packed->cap == cap->cap);
+        CHECK(packed->q8_kv && !cap->q8_kv);
+        args.back() = "bf16";
+        CHECK(parse(args) && !parse(args)->q8_kv);
+    }
     for (const char* value : {"0", "1"}) {
         auto upload = pack;
         upload.insert(upload.end(), {"--mapped-upload", value});
@@ -96,7 +105,8 @@ int main() {
 
     const Args refused[] = {
         {"--vram-reserve-gb", "1"}, {"--kv", "bf16", "--kv", "bf16"}, {"--spec", "0", "--spec", "1"},
-        {"--kv", "f16"}, {"--kv", "q8_0"}, {"--gpus", "2"}, {"--spec", "1"}, {"--mtp", "1"},
+        {"--kv", "f16"}, {"--kv", "q4_0"}, {"--kv", "q8"}, {"--kv", "q8_0", "--kv", "bf16"},
+        {"--gpus", "2"}, {"--spec", "1"}, {"--mtp", "1"},
         {"--dflash2", "auto"}, {"--prefix-cache", "1"}, {"--conversation-cache-mib", "1"},
         {"--elastic", "1"}, {"--tmax", "32"}, {"--tmax", "031"}, {"--chunk", "31"}, {"--lookup", "0"},
         {"--ram-gib", "-1"}, {"--ram-gib", "0", "--ram-gib", "0"}, {"--ram-gib", "0.5x"},
