@@ -93,6 +93,7 @@ public:
     ShortForward(const ShortForward&) = delete;
     ShortForward& operator=(const ShortForward&) = delete;
 
+    ForwardShape shape() const { return shape_; }
     int position() const { return position_; }
     bool ready() const { return slot_.valid_ && !slot_.busy_; }
 

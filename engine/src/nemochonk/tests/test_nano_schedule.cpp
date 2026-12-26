@@ -2,6 +2,7 @@
 // backend. A dependency on a legacy model loop cannot link into this test.
 #include "nc_load_plan.hpp"
 #include "nc_nano_forward.hpp"
+#include "nc_nano_request.hpp"
 #include "nc_nano_placement.hpp"
 #include "nc_nano_slab.hpp"
 #include "nc_nano_prepare.hpp"
@@ -403,6 +404,145 @@ Trace chunked(const Target& t, Recurrence math) {
     return d.seen;
 }
 
+// Only the scores are synthetic. Drive the actual request, scheduler,
+// reset and greedy sampler with both operand layouts.
+struct ScoringBackend final : RequestSlot {
+    const Target& target;
+    ForwardShape config;
+    std::vector<int> inputs, widths;
+    enum Fault { None, Abort, Fail, NoScores, Partial, Infinite, Nan, Stale } fault = None;
+    int resets = 0, fences = 0, heads = 0, reads = 0, eos_at = 3;
+    std::atomic<bool> stop{false};
+    bool projected = false;
+
+    ScoringBackend(const Target& t, Recurrence math) : target(t), config{89,2048,math,Scope::Logits,true} {}
+    ForwardShape shape() const { return config; }
+    const auto& blocks() const { return target.blocks; }
+    bool accepts() const { return true; }
+    bool reset() {
+        ++resets;
+        inputs.clear(); widths.clear();
+        fences = heads = reads = 0;
+        projected = false;
+        return true;
+    }
+    bool begin(const int* ids, int n, int pos) {
+        CHECK(!committed() && pos == int(inputs.size()));
+        widths.push_back(n);
+        inputs.insert(inputs.end(),ids,ids+n);
+        projected = false;
+        return true;
+    }
+    bool issue(int, A op) {
+        CHECK(!committed());
+        if (op == A::Readout) ++reads;
+        if (op == A::Logits) { ++heads; projected = true; }
+        if (op == A::Fence) ++fences;
+        if (op == A::Gdp && fault == Abort) stop = true;
+        return op != A::Fence || fault != Fail;
+    }
+    std::vector<float> logits() const {
+        if (!committed() || (!projected && fault != Stale) || fault == NoScores) return {};
+        std::vector<float> scores(vocabulary,-1.f);
+        // Untie a non-EOS prediction from the emitted count, and check
+        // the sampler chooses the first ID on an exact tie.
+        scores[heads == eos_at ? 2 : heads == 1 ? 71 : 5] = scores[99] = 1.f;
+        if (fault == Partial) scores.pop_back();
+        if (fault == Infinite) scores[24] = -std::numeric_limits<float>::infinity();
+        if (fault == Nan) scores.back() = std::numeric_limits<float>::quiet_NaN();
+        return scores;
+    }
+};
+
+void check_request(const Target& t, Recurrence math) {
+    using B = ScoringBackend;
+    B d(t,math);
+    auto prompt=[](int n) {
+        std::vector<int> ids(n);
+        for (int i=0; i<n; ++i) ids[i]=(37*i+29)%vocabulary;
+        if (n) ids.back()=vocabulary-1;
+        return ids;
+    };
+    auto success=[&](int n, int count, std::vector<int> chunks, std::vector<int> tokens, bool eos) {
+        auto ids=prompt(n), expected=ids;
+        const int projections=std::max(1,int(tokens.size()));
+        if (!tokens.empty()) expected.insert(expected.end(),tokens.begin(),tokens.end()-1);
+        const int prefixes=int(chunks.size())-1;
+        chunks.insert(chunks.end(),projections-1,1);
+        int frame=0, position=0, before=d.resets;
+        auto collect=[&](int start,int rows,const std::vector<float>& logits,int id) {
+            CHECK(start==position && rows==chunks.at(frame) && !d.stop);
+            CHECK(int(logits.size())==(frame<prefixes ? 0 : vocabulary));
+            CHECK(id==(frame<prefixes || !count ? -1 : tokens.at(frame-prefixes)));
+            if (id>=0) CHECK(logits[id]==1.f);
+            ++frame;
+            position+=rows;
+            return true;
+        };
+        const auto r=run_short(d,ids,count,collect,&d.stop);
+        CHECK(r.tokens==tokens && r.processed==int(expected.size()) && r.eos==eos);
+        CHECK(frame==int(chunks.size()) && position==r.processed && d.resets==before+1);
+        CHECK(d.widths==chunks && d.inputs==expected && ids==prompt(n));
+        CHECK(d.fences==frame && d.reads==projections && d.heads==projections);
+        CHECK(d.logits().empty());  // borrowing request ended
+    };
+    success(9,0,{9},{},false);
+    success(31,1,{31},{71},false);
+    success(32,2,{23,9},{71,5},false);
+    success(39,3,{30,9},{71,5,2},true);
+    success(40,8,{31,9},{71,5,2},true);
+    success(62,1,{31,31},{71},false);
+    success(63,2,{31,23,9},{71,5},false);
+    std::vector<int> full(65,31);
+    full.insert(full.end(),{24,9});
+    success(2048,1,full,{71},false);
+    d.eos_at=1;
+    success(13,4,{13},{2},true);
+    d.eos_at=3;
+    d.config.context=41;
+    success(40,2,{31,9},{71,5},false);
+    enum Sink { Accept, Stop, Throw, Cancel };
+    auto bad=[&](std::vector<int> ids,int count,bool before_reset,Sink how=Accept) {
+        int resets=d.resets, events=0;
+        auto sink=[&](int,int,const std::vector<float>&,int) {
+            ++events;
+            if (how==Throw) throw std::runtime_error("broken sink");
+            if (how==Cancel) d.stop=true;
+            return how!=Stop;
+        };
+        bool refused=false;
+        try { (void) run_short(d,ids,count,sink,&d.stop); }
+        catch (const std::runtime_error&) { refused=true; }
+        catch (const std::invalid_argument&) { refused=true; }
+        CHECK(refused && d.logits().empty() && d.resets==resets+!before_reset);
+        CHECK(events==(how==Accept ? 0 : 1));
+    };
+    for (int n : {0,1,8,42,2049}) bad(prompt(n),1,true);
+    for (int count : {-1,3,std::numeric_limits<int>::max()}) bad(prompt(40),count,true);
+    for (int id : {-1,vocabulary}) {
+        auto v=prompt(40); v.back()=id;
+        bad(v,2,true);
+    }
+    d.config.single=false; bad(prompt(12),1,true); d.config.single=true;
+    d.config.scope=Scope::FirstShared; bad(prompt(12),1,true); d.config.scope=Scope::Logits;
+    d.stop=true; bad(prompt(12),1,true); d.stop=false;
+    for (auto f : {B::Abort,B::Fail,B::NoScores,B::Partial,B::Infinite,B::Nan,B::Stale}) {
+        d.fault=f;
+        bad(prompt(f==B::Stale ? 40 : 12),2,false);
+        d.fault=B::None; d.stop=false;
+        success(12,2,{12},{71,5},false);
+    }
+    for (auto how : {Stop,Throw,Cancel}) {
+        bad(prompt(40),2,false,how);
+        CHECK(d.fences==1 && !d.heads);
+        d.stop=false;
+        bad(prompt(12),2,false,how);
+        CHECK(d.fences==1 && d.heads==1);
+        d.stop=false;
+        success(40,2,{31,9},{71,5},false);
+    }
+}
+
 Target load(const char* path, bool fused) {
     std::string error;
     auto p = load_model_plan(path, error);
@@ -429,6 +569,8 @@ int main(int argc, char** argv) {
     check_single_split(split);
     check_single_split(fused);
     for (auto math : {Recurrence::Serial, Recurrence::Scan}) {
+        check_request(split,math);
+        check_request(fused,math);
         CHECK(continuation(split,math)==continuation(fused,math));
         CHECK(chunked(split,math)==chunked(fused,math));
         for (auto scope : {Scope::FirstShared, Scope::Logits}) {
