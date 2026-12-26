@@ -352,6 +352,10 @@ if(NEMOCHONK_NANO_DIAGNOSTICS AND (_nc_standalone OR STRATA_BUILD_TESTS))
   target_link_libraries(nc_nano_schedule_test PRIVATE nc_weight_plan)
   add_test(NAME nc_nano_schedule COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_nano_schedule.py" $<TARGET_FILE:nc_nano_schedule_test>)
+  add_executable(nc_nano_slots_test tests/test_nano_slots.cpp)
+  target_include_directories(nc_nano_slots_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_features(nc_nano_slots_test PRIVATE cxx_std_17)
+  add_test(NAME nc_nano_slots COMMAND nc_nano_slots_test)
 endif()
 
 add_executable(ncx ncx/ncx_main.cu ncx/ncx_peer.cu ncx/ncx_kernels.cu ncx/ncx_vision.cu ncx/ncx_vision_cpu.cpp ncx/ncx_vision_img.cpp)

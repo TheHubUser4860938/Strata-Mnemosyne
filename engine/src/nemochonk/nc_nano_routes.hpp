@@ -9,7 +9,7 @@
 namespace strata::nemochonk::nano {
 
 enum class RoutePolicy { Split, Paged };
-enum class RouteSide { Resident, Cpu, Scratch };
+enum class RouteSide { Resident, Cpu, Scratch, Admit };
 
 struct RouteLayout {
     RoutePolicy policy;
