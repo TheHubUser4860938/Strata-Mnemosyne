@@ -1,12 +1,13 @@
 #pragma once
 
+#include "nc_nano_batches.hpp"
 #include "nc_nano_pool.hpp"
 #include "nc_kernels.cuh"
 
 namespace strata::nemochonk::nano::prefill {
 
-// Ordered short diagnostic: one MXFP4 group per launch, with the same
-// global token offsets, maximum bucket size, and scratch as a full batch.
+// Short prefill defaults to one MXFP4 group per launch. Ordered batches
+// may share a launch only among groups that write disjoint token rows.
 // The host worker has a separate FP32 partial. It is added once, last.
 class SplitLeaf {
     static constexpr int max_rows = 31;
@@ -69,7 +70,7 @@ public:
 
     template<class Pool>
     const float* submit(DevicePool& pool,Pool& cpu,const ExpertWork& work,
-                        const BF* z,int block,Observer* observer) {
+                        const BF* z,int block,Observer* observer,bool ordered_batches=false) {
         require(mem_.open && work.policy()==RoutePolicy::Split,"split leaf unavailable");
         const int rows = work.rows();
         require(rows!=1 || (pointers_ && partials_),"split continuation disabled");
@@ -98,17 +99,13 @@ public:
                 if (observer) observer->op(block,"gpu","nc_mxfp4_experts_gpu_batched",1,hot,1,false);
                 return;
             }
-            std::vector<GpuExpertGroup> groups;
             std::vector<int32_t> tokens;
             std::vector<float> weights;
             int largest = 0;
-            constexpr size_t plane = size_t(latent)*intermediate/2;
             for (const auto& v : batch) {
                 const auto& g = v.route;
                 require(g.side==RouteSide::Resident && g.begin==hot && g.count>0 && g.count<=8,
                         "invalid resident group");
-                const auto* w2 = v.data+v.info.w2off;
-                groups.push_back({v.data,v.data+plane,w2,w2+plane,g.begin,g.count});
                 largest = std::max(largest,g.count);
                 for (int j=0;j<g.count;++j) {
                     const int rank = work.plan().pairs[hot++];
@@ -116,12 +113,44 @@ public:
                     weights.push_back(work.weights()[rank]);
                 }
             }
+
+            // Only descriptors move. Both non-TC kernels address the full
+            // intermediate by global pair offset, even for nonadjacent groups.
+            const auto schedule = ordered_batches ? resident_batches(work) : std::nullopt;
+            const int n = int(batch.size());
+            require(!ordered_batches || (schedule && schedule->num_groups==n && schedule->largest==largest),
+                    "resident batch mismatch");
+            std::vector<GpuExpertGroup> groups;
+            groups.reserve(n);
+            constexpr size_t plane = size_t(latent)*intermediate/2;
+            for (int j=0;j<n;++j) {
+                const auto& v = batch[schedule ? schedule->order[j] : j];
+                const auto& g = v.route;
+                const auto* w2 = v.data+v.info.w2off;
+                groups.push_back({v.data,v.data+plane,w2,w2+plane,g.begin,g.count});
+            }
             copies(groups,tokens,weights);
-            for (size_t j=0;j<groups.size();++j) {
-                nc_mxfp4_experts_gpu_grouped(z,groups_+j,1,tokens_,weights_,inter_,sum_,
+            const auto launch = [&](int begin,int count,int tasks) {
+                nc_mxfp4_experts_gpu_grouped(z,groups_+begin,count,tokens_,weights_,inter_,sum_,
                                              latent,intermediate,16.f,mem_.stream,false,
-                                             rows,groups[j].count,largest,0,false);
+                                             rows,tasks,largest,0,false);
                 check(cudaGetLastError());
+            };
+            if (schedule) {
+                // Stream order preserves the original W2 additions for each row.
+                int submitted = 0;
+                for (int j=0;j<schedule->num_batches;++j) {
+                    const auto& b = schedule->batches[j];
+                    launch(b.begin,b.count,b.tasks);
+                    submitted += b.tasks;
+                    if (observer) observer->op(block,"gpu","nc_mxfp4_experts_gpu_grouped.ordered",rows,
+                                                b.tasks,b.count,false);
+                }
+                require(submitted==hot,"incomplete resident batches");
+                return;
+            }
+            for (int j=0;j<n;++j) {
+                launch(j,1,groups[j].count);
                 if (observer) observer->op(block,"gpu","nc_mxfp4_experts_gpu_grouped",rows,
                                             groups[j].count,largest,false);
             }
