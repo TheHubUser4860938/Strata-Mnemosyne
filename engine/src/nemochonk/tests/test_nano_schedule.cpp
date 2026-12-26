@@ -2,9 +2,13 @@
 // backend. A dependency on a legacy model loop cannot link into this test.
 #include "nc_load_plan.hpp"
 #include "nc_nano_forward.hpp"
+#include "nc_nano_placement.hpp"
+#include "nc_nano_slab.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
+#include <limits>
 #include <utility>
 
 using namespace strata::nemochonk;
@@ -124,6 +128,82 @@ Trace exercise(const Target& t, ForwardShape shape) {
     return device.seen;
 }
 
+// The two files place the same slab bytes in different source ranges.
+// A fixed footprint admits exactly IDs 0..2 at all 28 layers in either
+// policy. The other seven experts must neither alias a resident nor drop
+// a rank at the eight-row native limit or a paged scratch wave boundary.
+void check_routes(const ModelPlan& model) {
+    constexpr uint32_t bytes = 3342336;
+    std::vector<uint32_t> sizes;
+    for (const auto& x : model.experts) {
+        auto s = slab_info(x);
+        CHECK(s && s->bytes == bytes && s->w2off == bytes / 2 && s->flags == 0);
+        sizes.push_back(s->bytes);
+    }
+    auto last = prepare_expert(model.experts.back());
+    CHECK(last && last->data.size() == bytes &&
+          std::all_of(last->data.begin(), last->data.end(), [](uint8_t b) { return b == 0; }));
+    using P = RoutePolicy;
+    CHECK(!place_experts({P::Split, 3, 0, 84ULL * bytes - 1}, sizes, {}));
+    CHECK(!place_experts({P::Paged, 0, 4, 8ULL * bytes - 1}, sizes, {}));
+
+    constexpr int rank_ids[] = {8, 2, 7, 0, 9, 6, 1, 5, 4, 3};
+    constexpr int split_order[] = {2, 0, 1, 8, 7, 9, 6, 5, 4, 3};
+    for (bool split : {false, true}) {
+        SlotLimits limits = split ? SlotLimits{P::Split, 3, 0, 84ULL * bytes}
+                                  : SlotLimits{P::Paged, 0, 4, 88ULL * bytes};
+        auto p = place_experts(limits, sizes, model.routing_prior);
+        CHECK(p && p->bytes == limits.budget);
+        for (int rows : {9, 31}) {
+            std::vector<int32_t> ids;
+            for (int i = 0; i < rows; ++i)
+                ids.insert(ids.end(), std::begin(rank_ids), std::end(rank_ids));
+            std::vector<float> weights(ids.size(), 0.1f);
+            auto plan = [&](const RouteLayout& m) {
+                return plan_routes(m, rows, ids.data(), ids.size(), weights.data(), weights.size());
+            };
+            for (int layer = 0; layer < 28; ++layer) {
+                auto work = plan(p->layers[layer]);
+                CHECK(work && work->pairs.size() == ids.size());
+                size_t group = 0;
+                for (int n = 0; n < 10; ++n) {
+                    const int e = split ? split_order[n] : n;
+                    const int rank = int(std::find(rank_ids, rank_ids + 10, e) - rank_ids);
+                    const int step = split ? 8 : rows;
+                    for (int r = 0; r < rows; r += step) {
+                        CHECK(group < work->groups.size());
+                        const auto& g = work->groups[group++];
+                        CHECK(g.expert == e && g.begin == n * rows + r && g.count == std::min(step, rows - r));
+                        for (int j = 0; j < g.count; ++j)
+                            CHECK(work->pairs[g.begin + j] == (r + j) * 10 + rank);
+                        const auto* slot = p->resolve(layer, g.slot);
+                        if (e < 3) {
+                            CHECK(g.side == RouteSide::Resident && g.wave == -1);
+                            CHECK(slot && slot->occupant == layer * 512 + e);
+                        } else if (split) {
+                            CHECK(g.side == RouteSide::Cpu && g.wave == -1 && g.slot == -1 && !slot);
+                        } else {
+                            CHECK(g.side == RouteSide::Scratch && g.wave == (e - 3) / 2);
+                            CHECK(slot && slot->occupant == -1 && slot->offset == (e - 3) % 4 * bytes);
+                        }
+                    }
+                }
+                CHECK(group == work->groups.size());
+            }
+            auto layout = p->layers[0];
+            ids[0] = ids[1];
+            CHECK(!plan(layout));
+            ids[0] = rank_ids[0];
+            weights.back() = std::numeric_limits<float>::infinity();
+            CHECK(!plan(layout));
+            weights.back() = 0.1f;
+            layout.slots[1] = layout.slots[0];
+            CHECK(!plan(layout));
+            CHECK(!plan_routes(p->layers[0], 8, ids.data(), 80, weights.data(), 80));
+        }
+    }
+}
+
 Target load(const char* path, bool fused) {
     std::string error;
     auto p = load_model_plan(path, error);
@@ -143,6 +223,8 @@ int main(int argc, char** argv) {
     if (argc != 3) return 2;
     auto split = load(argv[1], false);
     auto fused = load(argv[2], true);
+    check_routes(*split.weights);
+    check_routes(*fused.weights);
     for (auto math : {Recurrence::Serial, Recurrence::Scan}) {
         for (auto scope : {Scope::FirstShared, Scope::Logits}) {
             ForwardShape s{89, 40, math, scope};
