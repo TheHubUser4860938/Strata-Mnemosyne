@@ -2,9 +2,11 @@
 #pragma once
 
 #ifdef __linux__
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <condition_variable>
+#include <cstddef>
 #include <deque>
 #include <exception>
 #include <mutex>
@@ -21,12 +23,21 @@ namespace strata::nemochonk::nano {
 // Borrow fd as its sole reader. The handler borrows both arguments only
 // for the call. Only a clean EOF drains the queue on shutdown.
 template<class Handle>
-void serve_input(int fd, Handle&& handle) {
+void serve_input(int fd, Handle&& handle, int context = 2048) {
+    if (context < 9 || context > 1048576) throw std::invalid_argument("invalid_context");
+    constexpr size_t short_limit = 16 * 1024, queue_limit = 16;
+    // Six digits and a separator per token, plus header space, excluding CRLF.
+    const size_t line_limit = std::max(short_limit, 7 * size_t(context) + 2048);
+    // Only waiting commands share this budget. The active command and the
+    // line being assembled are each bounded separately by line_limit.
+    const size_t queue_bytes = line_limit + (queue_limit - 1) * short_limit;
+
     struct Command {
         std::string line;
         bool stopped = false;
     };
     std::deque<Command> pending;
+    size_t pending_bytes = 0;
     std::mutex mutex;
     std::condition_variable ready;
     std::atomic<bool> cancel{false}, done{false};
@@ -61,7 +72,7 @@ void serve_input(int fd, Handle&& handle) {
                 if (c == '\0' || (cr && c != '\n')) throw std::runtime_error("invalid Nano text frame");
                 if (c == '\r') { cr = true; continue; }
                 if (c != '\n') {
-                    if (line.size() == 16 * 1024) throw std::overflow_error("Nano command too long");
+                    if (line.size() == line_limit) throw std::overflow_error("Nano command too long");
                     line.push_back(c);
                     continue;
                 }
@@ -75,8 +86,10 @@ void serve_input(int fd, Handle&& handle) {
                     cancel = true;
                     for (auto& cmd : pending) cmd.stopped = true;
                 } else {
-                    if (pending.size() == 16) throw std::overflow_error("Nano command queue full");
-                    pending.push_back({line});
+                    if (pending.size() == queue_limit || line.size() > queue_bytes - pending_bytes)
+                        throw std::overflow_error("Nano command queue full");
+                    pending.push_back({std::move(line)});
+                    pending_bytes += pending.back().line.size();
                     ready.notify_one();
                 }
                 line.clear();
@@ -93,6 +106,7 @@ void serve_input(int fd, Handle&& handle) {
         if (!drain) {
             cancel = true;
             pending.clear();
+            pending_bytes = 0;
         }
         done = true;
         ready.notify_one();
@@ -104,6 +118,7 @@ void serve_input(int fd, Handle&& handle) {
             if (pending.empty()) break;
             const auto cmd = std::move(pending.front());
             pending.pop_front();
+            pending_bytes -= cmd.line.size();
             cancel = cmd.stopped;
             lock.unlock();
             handle(cmd.line, std::as_const(cancel));
