@@ -150,6 +150,7 @@ namespace strata::nemochonk::nano::indexing {
 struct Dispatch {
     Plan plan;
     const int32_t* sparse = nullptr;
+    int parallel = 0;
     struct Leaves {
         const char* scores = nullptr;
         const char* selection = nullptr; // null for combined scoring + selection
@@ -194,6 +195,7 @@ struct Dispatch {
         } else if (r.rows<=8 && ncx::launch_topk_par(scores,t.stride(),ids,t.pos,t.rows,top,
                                                       work,next.plan.scratch_words,stream)) {
             leaf.selection = "launch_topk_par";
+            ++next.parallel;
         } else {
             ncx::launch_topk_det_fast(scores,t.stride(),ids,t.pos,t.rows,top,stream);
             leaf.selection = "launch_topk_det_fast";

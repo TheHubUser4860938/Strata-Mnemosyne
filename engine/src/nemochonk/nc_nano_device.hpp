@@ -1,10 +1,11 @@
-// Opt-in Nano short-forward backend. Uses the existing CUDA launchers only.
+// Opt-in Nano target backend. Uses the existing CUDA launchers only.
 #pragma once
 
 #include "nc_nano_forward.hpp"
 #include "nc_nano_split.hpp"
 #include "nc_nano_pairs.hpp"
 #include "nc_nano_head.hpp"
+#include "nc_nano_index.hpp"
 
 namespace strata::nemochonk::nano {
 
@@ -12,6 +13,12 @@ namespace strata::nemochonk::nano {
 // uses approximate division and flushes subnormals; the standard build
 // rounds division to nearest. Select the numerical contract, not a reader.
 enum class MqaMath { Fast, Standard };
+
+struct IndexCounts {
+    // One submission per DSA layer. Crossing frames include dense causal
+    // rows, whose spare ID slots are filled with -1 by the selector.
+    uint64_t prefill_rows = 0, decode_rows = 0, tiles = 0, parallel = 0;
+};
 
 struct FullLimits {
     SlotLimits experts;
@@ -45,8 +52,8 @@ struct DeviceBlock {
     // One mixer state is live. An absent operand is never a fallback.
     BF *conv, *o_norm, *history;
     float *a_log, *bias, *ssm;
-    Matrix key, value, index;
-    BF *k_norm, *k_bias, *kc, *vc, *ikc;
+    Matrix key, value, index, index_query, index_weights;
+    BF *k_norm, *k_bias, *kc, *vc, *ikc, *q_norm, *q_bias;
     BF *shortcut_norm;
     float *shortcut_read, *router_bias;
     Matrix gate, down, up;
@@ -62,6 +69,7 @@ class CudaTarget : private RequestSlot {
     using R = Recurrence;
     static constexpr int capacity = 31;
     static constexpr int q_width = attention_heads*attention_dim;
+    static constexpr int iq_width = index_heads*index_dim;
     static constexpr int dsa_rows = q_width + 2*attention_dim + index_dim + index_heads;
     static constexpr int state_width = qk_dim * v_dim, hist = taps - 1;
     static constexpr float eps = 1e-5f, lower = -1e30f, clamp = 16.0f, forget = 0.1f;
@@ -92,6 +100,11 @@ class CudaTarget : private RequestSlot {
     BF *gated_ = nullptr, *update_ = nullptr, *inter_ = nullptr;
     BF *q_ = nullptr, *k_ = nullptr, *v_ = nullptr, *ik_ = nullptr;
     BF *iw_ = nullptr, *kn_ = nullptr, *mqa_ = nullptr;
+    BF *iq_in_ = nullptr, *iq_ = nullptr;
+    indexing::Buffer<float> scores_;
+    indexing::Buffer<int32_t> winners_;
+    indexing::Buffer<uint32_t> selector_;
+    IndexCounts indexed_;
     float *split_out_ = nullptr, *split_ml_ = nullptr;
     BF *shortcut_ = nullptr, *latent_ = nullptr, *shared_ = nullptr;
     float *router_ = nullptr, *weights_ = nullptr;
@@ -99,6 +112,9 @@ class CudaTarget : private RequestSlot {
     std::array<BF*,6> split_{};
     std::array<BF*,3> conv_{};
     cudaStream_t stream() const { return mem_.stream; }
+    indexing::Policy index_policy() const {
+        return mqa_math_==MqaMath::Fast ? indexing::Policy::Internal : indexing::Policy::Deterministic;
+    }
     bool scan_step() const { return rows_==1 && shape_.recurrence==R::Scan; }
 
     template<class T>
@@ -169,6 +185,14 @@ class CudaTarget : private RequestSlot {
         p.out = matrix(&d.out,1,hidden,q_width);
         p.k_norm = vector<BF>(d.k_norm,index_dim);
         p.k_bias = vector<BF>(d.k_bias,index_dim);
+        if (shape_.context > indexing::top) {
+            bf16(d.index_q);
+            p.index_query = matrix(&d.index_q,1,iq_width,hidden);
+            p.q_norm = vector<BF>(d.q_norm,hidden);
+            p.q_bias = vector<BF>(d.q_bias,hidden);
+            if (p.in.n != dsa_rows)
+                p.index_weights = matrix(&d.index_weights,1,index_heads,hidden);
+        }
         p.kc = mem_.allocate<BF>(shape_.context*attention_dim);
         p.vc = mem_.allocate<BF>(shape_.context*attention_dim);
         p.ikc = mem_.allocate<BF>(shape_.context*index_dim);
@@ -362,6 +386,35 @@ class CudaTarget : private RequestSlot {
         tap(i,"gated",gated_,rows_,dg);
         return true;
     }
+    const int32_t* select_keys(int i, const DeviceBlock& p) {
+        const int end = pos_ + rows_;
+        if (end <= indexing::top) return nullptr;
+        // The fused projection already wrote the four weights. The query
+        // uses a separate layer-normalized input, not the attention query.
+        if (p.in.n != dsa_rows) linear(i,"iw",p.index_weights,norm_,iw_);
+        else tap(i,"iw",iw_,rows_,index_heads);
+        nc_layernorm_bf16(norm_,p.q_norm,p.q_bias,iq_in_,rows_,hidden,1e-6f,stream());
+        op(i,"iq_in","nc_layernorm_bf16",hidden);
+        linear(i,"iq",p.index_query,iq_in_,iq_);
+        const indexing::Buffers<BF> buffers{{iq_,size_t(rows_)*iq_width},
+            {iw_,size_t(rows_)*index_heads},{p.ikc,size_t(end)*index_dim},scores_,winners_,selector_};
+        indexing::Dispatch submitted;
+        prefill::check(indexing::submit({index_policy(),pos_,rows_,shape_.context,shape_.sm},
+                                        buffers,stream(),submitted));
+        prefill::require(submitted.sparse && submitted.plan.count,"missing sparse selection");
+        if (observer_) for (int j=0; j<submitted.plan.count; ++j) {
+            const auto& t = submitted.plan.tiles[j];
+            const auto& leaf = submitted.leaves[j];
+            observer_->op(i,"scores",leaf.scores,t.rows,t.stride(),index_dim,false);
+            if (leaf.selection)
+                observer_->op(i,"select",leaf.selection,t.rows,indexing::top,t.stride(),false);
+        }
+        indexed_.tiles += submitted.plan.count;
+        indexed_.parallel += submitted.parallel;
+        (rows_==1 ? indexed_.decode_rows : indexed_.prefill_rows) += rows_;
+        tap(i,"idx_topk",submitted.sparse,rows_,indexing::top);
+        return submitted.sparse;
+    }
     bool attention(int i, const DeviceBlock& p) {
         if (p.in.n == dsa_rows) {
             linear(i,"qkv",p.in,norm_,fused_);
@@ -394,8 +447,9 @@ class CudaTarget : private RequestSlot {
         tap(i,"kc",p.kc,end,attention_dim);
         tap(i,"vc",p.vc,end,attention_dim);
         tap(i,"ikc",p.ikc,end,index_dim);
+        const auto* sparse = select_keys(i,p);
         if (rows_==1) {
-            nc_mqa_attention(q_,p.kc,p.vc,nullptr,2048,mqa_,split_out_,split_ml_,pos_,1,
+            nc_mqa_attention(q_,p.kc,p.vc,sparse,indexing::top,mqa_,split_out_,split_ml_,pos_,1,
                              attention_heads,attention_dim,stream(),nullptr,NcKvType::BF16,true);
             op(i,"mqa","nc_mqa_attention",q_width);
             tap(i,"mqa",mqa_,1,q_width);
@@ -403,9 +457,9 @@ class CudaTarget : private RequestSlot {
         }
         const bool fast = mqa_math_ == MqaMath::Fast;
         const bool submitted = fast
-            ? nc_mqa_prefill_whole_row(q_,p.kc,p.vc,nullptr,2048,mqa_,pos_,rows_,
+            ? nc_mqa_prefill_whole_row(q_,p.kc,p.vc,sparse,indexing::top,mqa_,pos_,rows_,
                                        attention_heads,attention_dim,shape_.sm,stream())
-            : ncx::launch_mqa_prefill_whole_row(q_,p.kc,p.vc,nullptr,2048,mqa_,pos_,rows_,
+            : ncx::launch_mqa_prefill_whole_row(q_,p.kc,p.vc,sparse,indexing::top,mqa_,pos_,rows_,
                                                 attention_heads,shape_.sm,stream());
         prefill::require(submitted,"whole-row MQA unavailable");
         op(i,"mqa",fast ? "nc_mqa_prefill_whole_row" : "launch_mqa_prefill_whole_row",q_width);
@@ -546,7 +600,8 @@ class CudaTarget : private RequestSlot {
 
     static Target bind(std::shared_ptr<const ModelPlan> plan, LatentNorm mode, ForwardShape s,
                        const std::optional<FullLimits>& limits) {
-        prefill::require(s.sm == 89 && s.context >= 9 && s.context <= 2048 &&
+        prefill::require(s.sm == 89 && s.context >= 9 && s.context <= max_greedy_context &&
+                         (s.context <= indexing::top || (s.single && limits && limits->automatic())) &&
                          (limits ? s.scope==Scope::Logits : s.scope==Scope::FirstShared) &&
                          (s.recurrence == R::Serial || s.recurrence == R::Scan), "unsupported scope");
         if (limits) prefill::require(limits->experts.budget<=limits->arena,"invalid pool budget");
@@ -620,6 +675,9 @@ public:
         prefill::require(!std::getenv("NCX_GDP_SCAN") && !std::getenv("NCX_PP_SM86") &&
                          !std::getenv("NCX_MQA_WR") && !std::getenv("STRATA_NC_MQA_WR"),
                          "implicit leaf override not supported");
+        if (shape.context > indexing::top)
+            prefill::require(!std::getenv("NCX_IDX_FAST") && !std::getenv("NCX_TOPK_FAST") &&
+                             !std::getenv("STRATA_NC_IDX_FAST"),"implicit index override not supported");
         mem_.start(shape.sm);
         if (limits) {
             if (!limits->automatic())
@@ -665,6 +723,16 @@ public:
         iw_ = mem_.allocate<BF>(capacity*index_heads);
         kn_ = mem_.allocate<BF>(capacity*index_dim);
         mqa_ = mem_.allocate<BF>(capacity*q_width);
+        if (shape.context > indexing::top) {
+            const auto w = indexing::workspace(index_policy(),shape.context);
+            prefill::require(w.has_value(),"unsupported sparse workspace");
+            iq_in_ = mem_.allocate<BF>(capacity*hidden);
+            iq_ = mem_.allocate<BF>(capacity*iq_width);
+            scores_ = {mem_.allocate<float>(w->score_floats),w->score_floats};
+            winners_ = {mem_.allocate<int32_t>(w->id_count),w->id_count};
+            if (w->scratch_words)
+                selector_ = {mem_.allocate<uint32_t>(w->scratch_words),w->scratch_words};
+        }
         if (shape.single) {
             // nc_mqa_attention selects up to 128 splits for T=1 on
             // NC_ADA at 512+ keys, not the multi-row limit of 32.
@@ -708,6 +776,7 @@ public:
         return pool_ ? pool_->uploads() : std::pair<uint64_t,uint64_t>{};
     }
     int cpu_workers() const { return cpu_ ? cpu_->num_threads() : 0; }
+    IndexCounts index_counts() const { return indexed_; }
     std::pair<uint64_t,uint64_t> expert_counts() const { return {hits_,lookups_}; }
     std::pair<int,int> pool_counts() const {
         if (!mem_.open || !pool_) return {};

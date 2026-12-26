@@ -82,7 +82,11 @@ int main() {
         return parse(args);
     };
     for (auto bad : {"", "-x", "--info"}) CHECK(!replace(4, bad));
-    for (auto bad : {"", "8", "2049", "9x", "9.0", "+9", " 9", "4294967305"}) CHECK(!replace(6, bad));
+    for (auto bad : {"", "8", "1048577", "9x", "9.0", "+9", " 9", "4294967305"}) CHECK(!replace(6, bad));
+    for (auto good : {"2049", "8193", "32769", "262144", "524288", "1048576"}) {
+        const auto window = replace(6, good);
+        CHECK(window && window->context == std::atoi(good) && window->cap == cap->cap);
+    }
     for (auto bad : {"", "0", "0.0", "-1", "+1", " 1", "1 ", "1e2", "0x1", "inf", "nan",
                      "1.5x", "1.2.3", ".", "0.0000000009", "17179869184", "18446744073709551617"})
         CHECK(!replace(8, bad));

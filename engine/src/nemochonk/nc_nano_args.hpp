@@ -1,4 +1,4 @@
-// Strict opt-in arguments for the short, target-only Nano serve path.
+// Strict opt-in arguments for the target-only Nano serve path.
 #pragma once
 
 #include <charconv>
@@ -71,7 +71,7 @@ inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
         if (key == "--model") {
             args.model = value;
         } else if (key == "--ctx") {
-            if (!integer(value, args.context) || args.context < 9 || args.context > 2048) return {};
+            if (!integer(value, args.context) || args.context < 9 || args.context > 1048576) return {};
         } else if (key == "--ram-gib") {
             args.ram = gib_bytes(value);
             if (!args.ram && value != "0") return {};

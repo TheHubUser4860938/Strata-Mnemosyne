@@ -36,6 +36,11 @@ if __name__ == "__main__":
 
     if enabled:
         check(["--serve", *options, flag], 1, "Nano shared: model:")
+        for context in ("2049", "32768", "1048576"):
+            check(["--serve", *options[:3], context, *options[4:], "--kv", "bf16", flag],
+                  1, "Nano shared: model:")
+        check(["--serve", *options[:3], "1048577", *options[4:], flag],
+              2, "Nano shared: invalid arguments")
         check(["--serve", *options[:-1], "40", flag], 1, "Nano shared: model:")
         for workers in ("7", "8", "1"):
             check(["--serve", *options, "--cpu-threads", workers, flag], 1, "Nano shared: model:")

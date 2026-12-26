@@ -15,7 +15,7 @@ int serve_shared(int argc, char** argv) try {
     const auto args = parse_serve_args(argc, argv);
     if (!args) {
         std::cerr << "Nano shared: invalid arguments; require --serve --nano-shared --model PATH "
-                     "--ctx 9..2048 and one of --vram-gib or --vram-reserve-gb (greedy text only)\n";
+                     "--ctx 9..1048576 and one of --vram-gib or --vram-reserve-gb (greedy text only)\n";
         return 2;
     }
     std::string error;
@@ -61,8 +61,13 @@ int serve_shared(int argc, char** argv) try {
     serve_ready(device, split, device.pool_counts(), device.resident_bytes(), std::cout);
     serve_input(STDIN_FILENO, [&](const std::string& line, const std::atomic<bool>& stop) {
         serve_greedy(device, line, stop, std::cout);
-    });
+    }, args->context);
     device.close();
+    if (args->context > indexing::top) {
+        const auto c = device.index_counts();
+        std::cerr << "[nano] indexed layer rows: " << c.prefill_rows << " prefill, " << c.decode_rows
+                  << " decode, " << c.tiles << " tiles, " << c.parallel << " parallel selections\n";
+    }
     if (args->overlap) {
         const auto c = device.split_counts();
         std::cerr << "[nano] async CPU: " << c.published << " submissions, " << c.mixed
