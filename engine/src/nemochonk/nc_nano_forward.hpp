@@ -20,6 +20,7 @@ struct ForwardShape {
     int sm, context;
     Recurrence recurrence;
     Scope scope;
+    bool single = false;  // also accept one row after a committed prefill
 };
 
 // Validate the whole sequence even when stopping at a diagnostic boundary.
@@ -106,7 +107,8 @@ public:
 
     bool append(const int* ids, int rows, const std::atomic<bool>* cancel = nullptr) {
         const auto running = [cancel] { return !cancel || !cancel->load(std::memory_order_relaxed); };
-        if (!ready() || !ids || rows < 9 || rows > 31 || rows > shape_.context - position_ ||
+        const bool step = rows==1 && shape_.single && position_>0;
+        if (!ready() || !ids || (!step && rows < 9) || rows > 31 || rows > shape_.context - position_ ||
             !running()) return false;
         for (int j = 0; j < rows; ++j)
             if (ids[j] < 0 || ids[j] >= vocabulary) return false;
@@ -152,11 +154,11 @@ public:
 private:
     bool supported() const {
         const auto s = device_.shape();
-        // Below nine the projection path changes; from 32 the recurrence
-        // may require a different workspace. No sparse attention here.
+        // Multi-row decode and sparse attention are not supported here.
         return s.sm == 89 && s.context >= 9 && s.context <= 2048 &&
                (s.recurrence == Recurrence::Serial || s.recurrence == Recurrence::Scan) &&
                (s.scope == Scope::FirstShared || s.scope == Scope::Logits) &&
+               s.single==shape_.single && (!s.single || s.scope==Scope::Logits) &&
                s.sm == shape_.sm && s.context == shape_.context &&
                s.recurrence == shape_.recurrence && s.scope == shape_.scope &&
                ordered_blocks(device_.blocks()) && device_.accepts();

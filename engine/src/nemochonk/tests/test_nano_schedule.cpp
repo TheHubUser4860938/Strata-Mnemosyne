@@ -260,6 +260,43 @@ void check_staging(const Target& t) {
     CHECK(result->sum.size() == z.size() && result->sum[8 * 768] == 9.f);
 }
 
+Trace continuation(const Target& t, Recurrence math) {
+    const auto want = expected(Scope::Logits);
+    int input[11]{};
+    ForwardShape s{89,13,math,Scope::Logits};
+    Recorder disabled(t,s);
+    ShortForward off(disabled);
+    CHECK(off.reset() && off.append(input,11) && !off.append(input,1) && off.ready());
+    s.single = true;
+    Recorder d(t,s);
+    ShortForward r(d);
+    CHECK(r.reset() && !r.append(input,1) && r.position()==0 && d.seen.empty());
+    CHECK(r.append(input,11));
+    CHECK(!r.append(input,2) && !r.append(input,8) && r.position()==11);
+    for (int pos : {12,13})
+        CHECK(r.append(input,1) && d.seen==want && r.position()==pos);
+    CHECK(!r.append(input,1) && r.ready() && r.position()==13);
+    for (size_t step=1; step<=want.size(); ++step) {
+        d.stop = 0;
+        CHECK(r.reset() && r.append(input,9));
+        d.stop = step;
+        d.fault = Recorder::Cancel;
+        CHECK(!r.append(input,1,&d.cancel) && d.seen.size()==step && !r.ready());
+        CHECK(r.position()==9 && !r.append(input,1));
+    }
+    d.stop = 0;
+    CHECK(r.reset() && r.append(input,11));
+    d.config.single = false;
+    CHECK(!r.append(input,1) && !r.ready() && d.start==11);
+    d.config = s;
+    CHECK(r.reset() && r.append(input,11) && r.append(input,1) && d.seen==want);
+    s.scope = Scope::FirstShared;
+    Recorder partial(t,s);
+    ShortForward early(partial);
+    CHECK(!early.reset());
+    return d.seen;
+}
+
 Target load(const char* path, bool fused) {
     std::string error;
     auto p = load_model_plan(path, error);
@@ -284,6 +321,7 @@ int main(int argc, char** argv) {
     check_staging(split);
     check_staging(fused);
     for (auto math : {Recurrence::Serial, Recurrence::Scan}) {
+        CHECK(continuation(split,math)==continuation(fused,math));
         for (auto scope : {Scope::FirstShared, Scope::Logits}) {
             ForwardShape s{89, 40, math, scope};
             CHECK(exercise(split, s) == exercise(fused, s));

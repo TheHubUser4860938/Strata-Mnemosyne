@@ -463,7 +463,7 @@ class CudaTarget : private RequestSlot {
 
     static Target bind(std::shared_ptr<const ModelPlan> plan, LatentNorm mode, ForwardShape s,
                        const std::optional<FullLimits>& limits) {
-        prefill::require(s.sm == 89 && s.context >= 9 && s.context <= 2048 &&
+        prefill::require(!s.single && s.sm == 89 && s.context >= 9 && s.context <= 2048 &&
                          (limits ? s.scope==Scope::Logits : s.scope==Scope::FirstShared) &&
                          (s.recurrence == R::Serial || s.recurrence == R::Scan), "unsupported scope");
         if (limits) prefill::require(limits->experts.budget<=limits->arena,"invalid pool budget");
