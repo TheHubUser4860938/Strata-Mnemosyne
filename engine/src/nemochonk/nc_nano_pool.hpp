@@ -1,7 +1,7 @@
 #pragma once
 
 #include "nc_nano_cold.hpp"
-#include "nc_nano_placement.hpp"
+#include "nc_nano_slots.hpp"
 #include "nc_nano_runtime.hpp"
 
 namespace strata::nemochonk::nano::prefill {
@@ -19,11 +19,12 @@ using ExpertBatch = std::vector<LiveExpert>;
 class DevicePool {
     Resources& mem_;
     const ModelPlan& model_;
-    const Placement layout_;
+    SlotState slots_;
+    const bool single_;
     uint8_t* data_ = nullptr;
-    bool active_ = false;
+    bool active_ = false, valid_ = true;
 
-    static Placement layout(const ModelPlan& model,SlotLimits limits) {
+    static SlotState layout(const ModelPlan& model,SlotLimits limits) {
         require(model.moe_ids.size()==28 && model.experts_per_layer==experts &&
                 model.experts.size()==28*experts,"invalid expert roster");
         std::vector<uint32_t> sizes;
@@ -36,7 +37,7 @@ class DevicePool {
                         g->w2off==1671168 && g->bytes==3342336,"split requires planar MXFP4");
             sizes.push_back(g->bytes);
         }
-        auto p = place_experts(limits,sizes,model.routing_prior);
+        auto p = SlotState::make(limits,std::move(sizes),model.routing_prior);
         require(p.has_value(),"invalid fixed placement");
         return std::move(*p);
     }
@@ -48,7 +49,7 @@ class DevicePool {
     }
 
     void validate(const ExpertWork& w) const {
-        const auto& m = layout_.layers.at(w.layer());
+        const auto& m = slots_.view().layers.at(w.layer());
         const auto n = size_t(w.rows()*routes);
         require(m.policy==w.policy() && w.ids().size()==n && w.weights().size()==n &&
                 w.plan().pairs.size()==n && !w.plan().groups.empty(),"stale route batch");
@@ -56,37 +57,63 @@ class DevicePool {
         for (const auto& g : w.plan().groups) {
             const int hit = m.slots.at(g.expert);
             if (hit>=0) {
-                require(g.side==RouteSide::Resident && g.slot==hit,"resident mismatch");
+                const bool admission = single_ && w.rows()==1 && g.side==RouteSide::Admit;
+                require((g.side==RouteSide::Resident || admission) && g.slot==hit,"resident mismatch");
             } else if (m.policy==RoutePolicy::Split) {
                 require(g.side==RouteSide::Cpu,"CPU ownership mismatch");
             } else {
+                const int wave = w.rows()==1 ? 0 : misses/(m.scratch/2);
                 require(g.side==RouteSide::Scratch && g.slot==m.resident+misses%m.scratch &&
-                        g.wave==misses/(m.scratch/2),"scratch mismatch");
+                        g.wave==wave,"scratch mismatch");
                 ++misses;
             }
         }
     }
 
 public:
-    DevicePool(Resources& mem,const ModelPlan& model,SlotLimits limits)
-        : mem_(mem),model_(model),layout_(layout(model,limits)) {
+    DevicePool(Resources& mem,const ModelPlan& model,SlotLimits limits,bool single=false)
+        : mem_(mem),model_(model),slots_(layout(model,limits)),single_(single) {
         require(mem_.open && mem_.blas,"pool requires a live arena");
-        if (layout_.bytes) data_ = mem_.allocate<uint8_t>(layout_.bytes);
-        for (const auto& s : layout_.pool)
+        require(!single || limits.policy==RoutePolicy::Paged,"single row requires paged experts");
+        if (slots_.view().bytes) data_ = mem_.allocate<uint8_t>(slots_.view().bytes);
+        for (const auto& s : slots_.view().pool)
             if (s.occupant>=0) load(s,s.occupant);
     }
     DevicePool(const DevicePool&) = delete;
     DevicePool& operator=(const DevicePool&) = delete;
 
+    bool valid() const { return valid_; }
+
+    void snapshot(Observer& sink,int block,const char* name) const {
+        std::vector<int32_t> occupants;
+        for (const auto& s : slots_.view().pool) occupants.push_back(s.occupant);
+        sink.tap(block,name,'i',1,int(occupants.size()),occupants.data());
+    }
+
     std::optional<ExpertWork> plan(int layer,int rows,const std::vector<int32_t>& ids,
-                                   const std::vector<float>& weights) const {
-        if (!mem_.open || layer<0 || layer>=int(layout_.layers.size())) return std::nullopt;
-        return ExpertWork::make(layout_.layers[layer],layer,rows,ids,weights);
+                                   const std::vector<float>& weights) {
+        if (!mem_.open || active_ || !valid_ || layer<0 || layer>=int(slots_.view().layers.size()))
+            return std::nullopt;
+        if (rows!=1 || !single_) {
+            auto work = ExpertWork::make(slots_.view().layers[layer],layer,rows,ids,weights);
+            if (work && single_ && !slots_.prefill(layer,ids)) return std::nullopt;
+            return work;
+        }
+        auto plan = slots_.decode(layer,ids,weights);
+        if (!plan) return std::nullopt;
+        // Publish no partially loaded resident map, even across request
+        // reset. The single stream orders each refill after prior readers.
+        valid_ = false;
+        for (const auto& g : plan->groups)
+            if (g.side==RouteSide::Admit)
+                load(slots_.view().pool.at(g.slot),layer*experts+g.expert);
+        valid_ = true;
+        return ExpertWork(RoutePolicy::Paged,layer,rows,ids,weights,std::move(*plan));
     }
 
     template<class F>
     void visit(const ExpertWork& work,F&& consume) {
-        require(mem_.open && !active_,"invalid pool visit");
+        require(mem_.open && !active_ && valid_,"invalid pool visit");
         validate(work);
         struct Visit {
             bool& flag;
@@ -104,7 +131,7 @@ public:
         for (const auto& g : work.plan().groups) {
             if (g.side==RouteSide::Cpu) continue;
             if (!batch.empty() && batch.front().route.wave!=g.wave) flush();
-            const auto* dest = layout_.resolve(work.layer(),g.slot);
+            const auto* dest = slots_.view().resolve(work.layer(),g.slot);
             const int global = work.layer()*experts+g.expert;
             const bool scratch = g.side==RouteSide::Scratch;
             require(dest && dest->occupant==(scratch ? -1 : global),"wrong occupant");

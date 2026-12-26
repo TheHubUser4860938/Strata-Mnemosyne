@@ -1,4 +1,4 @@
-// Opt-in Nano short-prefill backend. Uses the existing CUDA launchers only.
+// Opt-in Nano short-forward backend. Uses the existing CUDA launchers only.
 #pragma once
 
 #include "nc_nano_forward.hpp"
@@ -81,6 +81,7 @@ class CudaTarget : private RequestSlot {
     BF *gated_ = nullptr, *update_ = nullptr, *inter_ = nullptr;
     BF *q_ = nullptr, *k_ = nullptr, *v_ = nullptr, *ik_ = nullptr;
     BF *iw_ = nullptr, *kn_ = nullptr, *mqa_ = nullptr;
+    float *split_out_ = nullptr, *split_ml_ = nullptr;
     BF *shortcut_ = nullptr, *latent_ = nullptr, *shared_ = nullptr;
     float *router_ = nullptr, *weights_ = nullptr;
     int32_t* ids_ = nullptr;
@@ -210,6 +211,13 @@ class CudaTarget : private RequestSlot {
             prefill::require(!act, "unexpected fused activation");
             nc_bf16_linear(mem_.blas,x,w.bf,y,rows_,w.n,w.k,stream());
             op(i,name,"nc_bf16_linear",w.n,w.k);
+        } else if (rows_==1) {
+            {
+                prefill::TrunkMode mode;
+                prefill::require(w.q && w.scale && ncx::gemv_dm_supported(w.k),"S8_K GEMV unavailable");
+                ncx::launch_gemv_dm_bf16(w.q,w.scale,x,1,w.n,w.k,w.rotate,act,clamp,y,stream());
+            }
+            op(i,name,act ? "launch_gemv_dm_bf16.act" : "launch_gemv_dm_bf16",w.n,w.k,w.rotate);
         } else {
             prefill::require(w.q && w.scale && ncx::pp_trunk_ready(rows_,w.k), "S8_K PP unavailable");
             ncx::launch_pp_gemm_bf16(w.q,w.scale,x,rows_,w.n,w.k,w.rotate,act,clamp,y,stream());
@@ -219,7 +227,9 @@ class CudaTarget : private RequestSlot {
     }
 
     friend class ShortForward<CudaTarget>;
-    bool accepts() const { return mem_.open && (shape_.scope==Scope::FirstShared || head_.has_value()); }
+    bool accepts() const {
+        return mem_.open && (shape_.scope==Scope::FirstShared || (head_ && pool_ && pool_->valid()));
+    }
     ForwardShape shape() const { return shape_; }
     const std::vector<Block>& blocks() const { return target_.blocks; }
     bool reset() {
@@ -245,6 +255,7 @@ class CudaTarget : private RequestSlot {
         output_.clear();
         rows_ = t;
         pos_ = pos;
+        if (observer_ && t==1) pool_->snapshot(*observer_,-1,"initial");
         const auto& table = target_.embeddings;
         raw_.resize(t*table.row_bytes());
         std::string err;
@@ -272,8 +283,16 @@ class CudaTarget : private RequestSlot {
         return true;
     }
     bool read(int i, const char* name, const float* a, const BF* w, BF* dst) {
-        nc_wide_read_rmsnorm(streams_,a,w,dst,rows_,hidden,residuals,eps,stream());
-        op(i,name,"nc_wide_read_rmsnorm",hidden);
+        if (rows_==1) {
+            // Read the already committed residual. Do not carry a deferred
+            // write across a cancellation point or over a diagnostic tap.
+            ncx::launch_wide_step(streams_,nullptr,nullptr,nullptr,nullptr,forget,
+                                  a,w,dst,nullptr,nullptr,nullptr,1,hidden,eps,stream());
+            op(i,name,"launch_wide_step.read",hidden);
+        } else {
+            nc_wide_read_rmsnorm(streams_,a,w,dst,rows_,hidden,residuals,eps,stream());
+            op(i,name,"nc_wide_read_rmsnorm",hidden);
+        }
         tap(i,name,dst,rows_,hidden);
         return true;
     }
@@ -293,7 +312,19 @@ class CudaTarget : private RequestSlot {
         tap(i,"histq0",hq,hist,dq);
         tap(i,"histk0",hk,hist,dk);
         tap(i,"histv0",hv,hist,dv);
-        if (contract == R::Serial) {
+        if (rows_==1) {
+            // One row has contiguous Q,K,V,gate,decay,beta subranges.
+            // The fused leaf updates all four state planes in place and
+            // produces the gated output, not a separate recurrence tap.
+            const BF *q=fused_, *k=q+dq, *v=k+dk, *gate=v+dv, *decay=gate+dg, *beta=decay+dd;
+            static_assert(qk_dim==128 && v_dim==64 && reflections==3 && taps==4);
+            prefill::require(reinterpret_cast<uintptr_t>(p.ssm)%16==0,"unaligned GDP state");
+            for (const BF* a : {q,k,v,gate,decay,beta,static_cast<const BF*>(gated_)})
+                prefill::require(reinterpret_cast<uintptr_t>(a)%4==0,"unaligned GDP row");
+            nc_gdp_t1_fused(q,hq,p.conv,k,hk,p.conv+dq*taps,v,hv,p.conv+(dq+dk)*taps,
+                            decay,beta,p.a_log,p.bias,p.ssm,gate,p.o_norm,gated_,heads,lower,eps,stream());
+            op(i,"gdp","nc_gdp_t1_fused",dg);
+        } else if (contract == R::Serial) {
             const auto& c = conv_;
             nc_gdp_conv1d_silu_qkv(x[0],c[0],hq,p.conv,dq,x[1],c[1],hk,p.conv+dq*taps,dk,
                                    x[2],c[2],hv,p.conv+(dq+dk)*taps,dv,rows_,stream());
@@ -311,7 +342,7 @@ class CudaTarget : private RequestSlot {
                                           p.o_norm,rec_,gated_,nullptr,0,rows_,heads,lower,eps,stream());
             op(i,"gdp","launch_gdp_prefill_fused",dg);
         }
-        tap(i,"rec",rec_,rows_,dg);
+        if (rows_!=1) tap(i,"rec",rec_,rows_,dg);
         tap(i,"ssm",p.ssm,heads,state_width);
         tap(i,"histq",hq,hist,dq);
         tap(i,"histk",hk,hist,dk);
@@ -337,6 +368,11 @@ class CudaTarget : private RequestSlot {
         }
         // The index must advance even when every preceding row is visible.
         const int end = pos_ + rows_;
+        if (rows_==1) {
+            tap(i,"kc0",p.kc,pos_,attention_dim);
+            tap(i,"vc0",p.vc,pos_,attention_dim);
+            tap(i,"ikc0",p.ikc,pos_,index_dim);
+        }
         nc_kv_cache_append(k_,v_,p.kc,p.vc,pos_,rows_,attention_dim,stream(),NcKvType::BF16);
         op(i,"kv","nc_kv_cache_append",attention_dim);
         nc_layernorm_bf16(ik_,p.k_norm,p.k_bias,kn_,rows_,index_dim,1e-6f,stream());
@@ -346,6 +382,13 @@ class CudaTarget : private RequestSlot {
         tap(i,"kc",p.kc,end,attention_dim);
         tap(i,"vc",p.vc,end,attention_dim);
         tap(i,"ikc",p.ikc,end,index_dim);
+        if (rows_==1) {
+            nc_mqa_attention(q_,p.kc,p.vc,nullptr,2048,mqa_,split_out_,split_ml_,pos_,1,
+                             attention_heads,attention_dim,stream(),nullptr,NcKvType::BF16,true);
+            op(i,"mqa","nc_mqa_attention",q_width);
+            tap(i,"mqa",mqa_,1,q_width);
+            return true;
+        }
         const bool fast = mqa_math_ == MqaMath::Fast;
         const bool submitted = fast
             ? nc_mqa_prefill_whole_row(q_,p.kc,p.vc,nullptr,2048,mqa_,pos_,rows_,
@@ -375,6 +418,21 @@ class CudaTarget : private RequestSlot {
         mem_.download(weights.data(),weights_,weights.size()*sizeof(float));
         auto work = pool_->plan(m.slot,rows_,ids,weights);
         prefill::require(work.has_value(),"invalid expert routes");
+        if (observer_ && rows_==1) {
+            // Present the actual submission in router rank order, not in
+            // the resident/miss order used to issue the pair batches.
+            std::array<int32_t,4*routes> ledger{};
+            for (const auto& g : work->plan().groups) {
+                const int rank = work->plan().pairs.at(g.begin);
+                const auto info = slab_info(target_.weights->experts.at(m.slot*experts+g.expert));
+                prefill::require(info && info->bytes<=INT32_MAX && ids.at(rank)==g.expert,"route ledger");
+                ledger.at(4*rank) = g.expert;
+                ledger.at(4*rank+1) = g.side==RouteSide::Resident ? g.slot : -1;
+                ledger.at(4*rank+2) = g.slot;
+                ledger.at(4*rank+3) = int32_t(info->bytes);
+            }
+            observer_->tap(i,"route",'i',routes,4,ledger.data());
+        }
         if (split_leaf_) {
             sum_ = split_leaf_->submit(*pool_,*target_.weights,*cpu_,*work,latent_,i,observer_);
         } else {
@@ -396,8 +454,14 @@ class CudaTarget : private RequestSlot {
         return true;
     }
     bool write(int i, const Connection& c, const char* name, const BF* extra=nullptr) {
-        nc_wide_write(streams_,update_,extra,c.write,c.retention,forget,rows_,hidden,residuals,stream());
-        op(i,name,"nc_wide_write",residuals*hidden);
+        if (rows_==1) {
+            ncx::launch_wide_step(streams_,update_,extra,c.write,c.retention,forget,
+                                  nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,1,hidden,eps,stream());
+            op(i,name,"launch_wide_step.write",residuals*hidden);
+        } else {
+            nc_wide_write(streams_,update_,extra,c.write,c.retention,forget,rows_,hidden,residuals,stream());
+            op(i,name,"nc_wide_write",residuals*hidden);
+        }
         tap(i,name,streams_,rows_,residuals*hidden);
         return true;
     }
@@ -424,6 +488,7 @@ class CudaTarget : private RequestSlot {
                 const char* leaf = head_->packed() ? "launch_gemv_dm_f32" : "nc_bf16_linear_f32";
                 observer_->op(i,"logits",leaf,1,vocabulary,hidden,head_->rotates());
                 observer_->tap(i,"logits",'f',1,vocabulary,output_.data());
+                if (rows_==1) pool_->snapshot(*observer_,i,"slots");
             }
             return true;
         }
@@ -444,8 +509,9 @@ class CudaTarget : private RequestSlot {
                 break;
             case A::Ffn: return read(i,"ffn",p.ffn.read,p.ffn.norm,norm_);
             case A::DenseUp: linear(i,"dense1",p.w1,norm_,inter_); break;
-            case A::Activate: activate(i,dense); break;
-            case A::DenseDown: linear(i,"dense2",p.w2,inter_,update_); break;
+            // For one row the S8_K down projection activates on load.
+            case A::Activate: if (rows_!=1) activate(i,dense); break;
+            case A::DenseDown: linear(i,"dense2",p.w2,inter_,update_,rows_==1); break;
             case A::WriteDense: return write(i,p.ffn,"post");
             case A::Shared:
                 linear(i,"shared1",p.w1,norm_,inter_);
@@ -463,7 +529,7 @@ class CudaTarget : private RequestSlot {
 
     static Target bind(std::shared_ptr<const ModelPlan> plan, LatentNorm mode, ForwardShape s,
                        const std::optional<FullLimits>& limits) {
-        prefill::require(!s.single && s.sm == 89 && s.context >= 9 && s.context <= 2048 &&
+        prefill::require(s.sm == 89 && s.context >= 9 && s.context <= 2048 &&
                          (limits ? s.scope==Scope::Logits : s.scope==Scope::FirstShared) &&
                          (s.recurrence == R::Serial || s.recurrence == R::Scan), "unsupported scope");
         if (limits) prefill::require(limits->experts.budget<=limits->arena,"invalid pool budget");
@@ -471,6 +537,28 @@ class CudaTarget : private RequestSlot {
         auto target = bind_target(std::move(plan),mode,error);
         if (!target) throw std::runtime_error(error);
         prefill::require(ordered_blocks(target->blocks), "invalid target order");
+        if (s.single) {
+            // A packed head initializes global DM scratch, including the
+            // K=12288 case with no shared-memory fallback.
+            const auto packed = [](const Linear& w) { return w.weight.codec==WeightCodec::S8_K; };
+            prefill::require(limits && limits->experts.policy==RoutePolicy::Paged &&
+                             s.recurrence==R::Scan && mode==LatentNorm::Unit &&
+                             target->embeddings.codec==WeightCodec::S8_K && packed(target->head),
+                             "unsupported single-row contract");
+            for (const auto& b : target->blocks) {
+                if (auto* g = std::get_if<Gdp>(&b.mixer))
+                    prefill::require(std::all_of(g->in.begin(),g->in.end(),packed) && packed(g->out),
+                                     "unpacked GDP");
+                else {
+                    const auto& d = std::get<Dsa>(b.mixer);
+                    prefill::require(packed(d.q) && packed(d.out),"unpacked attention");
+                }
+                if (auto* f = std::get_if<Dense>(&b.ffn))
+                    prefill::require(packed(f->w1) && packed(f->w2),"unpacked dense");
+                if (auto* m = std::get_if<Moe>(&b.ffn))
+                    prefill::require(packed(m->shared1) && packed(m->shared2),"unpacked shared");
+            }
+        }
         return std::move(*target);
     }
 
@@ -480,12 +568,15 @@ public:
         : mem_(limits ? limits->arena : size_t(1)<<30),
           target_(bind(std::move(plan),mode,shape,limits)), shape_(shape), mqa_math_(mqa_math) {
         prefill::require(mqa_math==MqaMath::Fast || mqa_math==MqaMath::Standard,"invalid MQA math");
+        if (shape.single)
+            prefill::require(mqa_math==MqaMath::Standard && !std::getenv("NCX_GDP_FUSE"),
+                             "unsupported single-row arithmetic");
         prefill::require(!std::getenv("NCX_GDP_SCAN") && !std::getenv("NCX_PP_SM86") &&
                          !std::getenv("NCX_MQA_WR") && !std::getenv("STRATA_NC_MQA_WR"),
                          "implicit leaf override not supported");
         mem_.start(shape.sm);
         if (limits) {
-            pool_.emplace(mem_,*target_.weights,limits->experts);
+            pool_.emplace(mem_,*target_.weights,limits->experts,shape.single);
             if (limits->experts.policy==RoutePolicy::Split) {
                 cpu_.emplace(1);
                 split_leaf_.emplace(mem_);
@@ -522,6 +613,13 @@ public:
         iw_ = mem_.allocate<BF>(capacity*index_heads);
         kn_ = mem_.allocate<BF>(capacity*index_dim);
         mqa_ = mem_.allocate<BF>(capacity*q_width);
+        if (shape.single) {
+            // nc_mqa_attention selects up to 128 splits for T=1 on
+            // NC_ADA at 512+ keys, not the multi-row limit of 32.
+            constexpr int splits = 128;
+            split_out_ = mem_.allocate<float>(splits*q_width);
+            split_ml_ = mem_.allocate<float>(splits*attention_heads*2);
+        }
         shortcut_ = mem_.allocate<BF>(capacity*hidden);
         latent_ = mem_.allocate<BF>(capacity*latent);
         shared_ = mem_.allocate<BF>(capacity*hidden);

@@ -7,9 +7,12 @@
 
 namespace strata::nemochonk::nano {
 
+namespace prefill { class DevicePool; }
+
 // A single validated partition owns the rank/weight arrays for both sides
 // of a submission. The GPU and CPU must not regroup the routes separately.
 class ExpertWork {
+    friend class prefill::DevicePool;
     RoutePolicy policy_;
     int layer_, rows_;
     std::vector<int32_t> ids_;

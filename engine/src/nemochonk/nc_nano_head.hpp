@@ -7,6 +7,18 @@
 
 namespace strata::nemochonk::nano::prefill {
 
+// The arena owns the exclusive process lease. Scope this switch to a
+// single matrix submission, including when the launcher rejects a shape.
+struct TrunkMode {
+    TrunkMode() {
+        require(!ncx::g_trunk_dp,"trunk mode already active");
+        ncx::g_trunk_dp = 1;
+    }
+    ~TrunkMode() { ncx::g_trunk_dp = 0; }
+    TrunkMode(const TrunkMode&) = delete;
+    TrunkMode& operator=(const TrunkMode&) = delete;
+};
+
 class OutputHead {
     static constexpr int tile = 4096;
     static_assert(vocabulary%tile==0);
@@ -51,14 +63,6 @@ class OutputHead {
         }
         logits_ = mem_.allocate<float>(vocabulary);
     }
-
-    struct TrunkMode {
-        TrunkMode() {
-            require(!ncx::g_trunk_dp,"trunk mode already active");
-            ncx::g_trunk_dp = 1;
-        }
-        ~TrunkMode() { ncx::g_trunk_dp = 0; }
-    };
 
 public:
     OutputHead(Resources& mem,const Linear& w) : mem_(mem),rotate_(w.weight.fwht128) {
