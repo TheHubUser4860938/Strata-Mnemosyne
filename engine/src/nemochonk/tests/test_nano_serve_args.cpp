@@ -23,6 +23,11 @@ int main() {
     auto pack = base;
     pack.insert(pack.end(), {"--ram-gib", "0"});
     CHECK(parse(pack) && parse(pack)->cap == cap->cap);
+    auto backed = pack;
+    backed.back() = "40.5";
+    const auto cold = parse(backed);
+    CHECK(cold && cold->ram == 81*gib/2 && cold->cap == cap->cap);
+    CHECK(!cap->ram && !parse(pack)->ram);
     const auto reserve = parse({"renamed", "--kv", "bf16", "--ctx", "2048", "--spec", "0",
         "--vram-reserve-gb", "1.7", "--serve", "--dflash2", "off", "--model", "x.strata",
         "--gpus", "1", "--nano-shared", "--mtp", "0", "--conversation-cache-mib", "0",
@@ -58,7 +63,8 @@ int main() {
         {"--kv", "f16"}, {"--kv", "q8_0"}, {"--gpus", "2"}, {"--spec", "1"}, {"--mtp", "1"},
         {"--dflash2", "auto"}, {"--prefix-cache", "1"}, {"--conversation-cache-mib", "1"},
         {"--elastic", "1"}, {"--tmax", "32"}, {"--tmax", "031"}, {"--chunk", "31"}, {"--lookup", "0"},
-        {"--ram-gib", "1"}, {"--ram-gib", "0", "--ram-gib", "0"}, {"--ram-gib", "0.5"},
+        {"--ram-gib", "-1"}, {"--ram-gib", "0", "--ram-gib", "0"}, {"--ram-gib", "0.5x"},
+        {"--ram-gib", "0.0000000001"}, {"--ram-gib", "17179869184"}, {"--ram-gib", "nan"},
         {"--native", "path"}, {"--port", "80"}, {"--info"}, {"--kv"}, {"--bogus", "0"}, {"extra"}
     };
     for (auto args : refused) {

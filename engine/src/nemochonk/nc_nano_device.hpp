@@ -18,6 +18,7 @@ struct FullLimits {
     size_t arena;  // includes the expert pool; excludes library scratch
     int ordered_workers = 0;  // default: serial split or no CPU pool for paged work
     uint64_t cap = 0, reserve = 0;  // bytes; both zero retain fixed placement
+    uint64_t cold_limit = 0; // optional host payload, separate from the device arena
 
     bool automatic() const { return cap || reserve; }
 };
@@ -440,7 +441,7 @@ class CudaTarget : private RequestSlot {
             observer_->tap(i,"route",'i',routes,4,ledger.data());
         }
         if (split_leaf_) {
-            sum_ = split_leaf_->submit(*pool_,*target_.weights,*cpu_,*work,latent_,i,observer_);
+            sum_ = split_leaf_->submit(*pool_,*cpu_,*work,latent_,i,observer_);
         } else {
             sum_ = pair_leaf_->submit(*pool_,*work,latent_,i,observer_);
         }
@@ -544,6 +545,9 @@ class CudaTarget : private RequestSlot {
                          (limits ? s.scope==Scope::Logits : s.scope==Scope::FirstShared) &&
                          (s.recurrence == R::Serial || s.recurrence == R::Scan), "unsupported scope");
         if (limits) prefill::require(limits->experts.budget<=limits->arena,"invalid pool budget");
+        if (limits && limits->cold_limit)
+            prefill::require(limits->automatic() && limits->experts.policy==RoutePolicy::Split,
+                             "positive --ram-gib requires automatic split placement");
         if (limits && limits->automatic()) {
             const auto& slots = limits->experts;
             prefill::require(s.single && !(limits->cap && limits->reserve) && !limits->ordered_workers &&
@@ -673,7 +677,8 @@ public:
             size_t free, total;
             prefill::check(cudaMemGetInfo(&free,&total));
             pool_.emplace(mem_,*target_.weights,limits->experts,shape.single,
-                          PoolBudget{total,free,mem_.bytes,limits->arena,limits->cap,limits->reserve});
+                          PoolBudget{total,free,mem_.bytes,limits->arena,limits->cap,limits->reserve},
+                          limits->cold_limit);
         }
     }
     void observe(Observer* sink) {
@@ -681,6 +686,7 @@ public:
         observer_ = sink;
     }
     size_t resident_bytes() const { return mem_.bytes; }  // owner allocations, not library caches
+    uint64_t cold_bytes() const { return pool_ ? pool_->cold_bytes() : 0; }
     std::pair<uint64_t,uint64_t> expert_counts() const { return {hits_,lookups_}; }
     std::pair<int,int> pool_counts() const {
         if (!mem_.open || !pool_) return {};

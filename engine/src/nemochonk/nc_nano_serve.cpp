@@ -31,10 +31,13 @@ int serve_shared(int argc, char** argv) try {
     const ForwardShape shape{89, args->context, split ? Recurrence::Serial : Recurrence::Scan,
                              Scope::Logits, true};
     const FullLimits limits{{split ? RoutePolicy::Split : RoutePolicy::Paged, 0, 0, 0},
-                            size_t(20) << 30, 0, args->cap, args->reserve};
+                            size_t(20) << 30, 0, args->cap, args->reserve, args->ram};
     CudaTarget device(std::move(plan), split ? LatentNorm::Learned : LatentNorm::Unit,
                       shape, limits, split ? MqaMath::Fast : MqaMath::Standard);
     prefill::check(cudaDeviceSynchronize());
+    if (args->ram)
+        std::cerr << "[nano] fixed CPU experts: " << device.cold_bytes()
+                  << " payload bytes, limit " << args->ram << '\n';
     std::signal(SIGPIPE, SIG_IGN);
     std::cout.exceptions(std::ios::failbit | std::ios::badbit);
     serve_ready(device, split, device.pool_counts(), device.resident_bytes(), std::cout);

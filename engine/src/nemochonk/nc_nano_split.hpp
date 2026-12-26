@@ -68,14 +68,14 @@ public:
     SplitLeaf& operator=(const SplitLeaf&) = delete;
 
     template<class Pool>
-    const float* submit(DevicePool& pool,const ModelPlan& model,Pool& cpu,const ExpertWork& work,
+    const float* submit(DevicePool& pool,Pool& cpu,const ExpertWork& work,
                         const BF* z,int block,Observer* observer) {
         require(mem_.open && work.policy()==RoutePolicy::Split,"split leaf unavailable");
         const int rows = work.rows();
         require(rows!=1 || (pointers_ && partials_),"split continuation disabled");
         std::vector<uint16_t> input(rows*latent);
         mem_.download(input.data(),z,input.size()*sizeof(uint16_t));
-        auto part = run_cold(cpu,model,work,input);
+        auto part = pool.submit_cold(cpu,work,input);
         require(part.has_value(),"failed CPU contribution");
         const size_t bytes = input.size()*sizeof(float);
         if (observer) {

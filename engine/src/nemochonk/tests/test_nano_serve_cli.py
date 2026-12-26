@@ -36,6 +36,7 @@ if __name__ == "__main__":
 
     if enabled:
         check(["--serve", *options, flag], 1, "Nano shared: model:")
+        check(["--serve", *options[:-1], "40", flag], 1, "Nano shared: model:")
         for args in ([flag, *options], ["--serve", flag, *options, flag],
                      ["--version", flag], ["--help", flag],
                      ["--version", "--unknown", flag], ["--vram-gib", flag],

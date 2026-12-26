@@ -22,6 +22,7 @@ class DevicePool {
     Resources& mem_;
     const ModelPlan& model_;
     SlotState slots_;
+    std::optional<ColdBacking> cold_;
     const bool single_;
     uint8_t* data_ = nullptr;
     bool active_ = false, valid_ = true;
@@ -80,9 +81,15 @@ class DevicePool {
 
 public:
     DevicePool(Resources& mem,const ModelPlan& model,SlotLimits limits,bool single=false,
-               std::optional<PoolBudget> live=std::nullopt)
+               std::optional<PoolBudget> live=std::nullopt,uint64_t cold_limit=0)
         : mem_(mem),model_(model),slots_(layout(model,limits,live)),single_(single) {
         require(mem_.open && mem_.blas,"pool requires a live arena");
+        if (cold_limit) {
+            // Split never admits or evicts. Bind the CPU complement to
+            // exactly the same placement that supplies the device uploads.
+            cold_ = ColdBacking::make(model,slots_.view(),cold_limit);
+            require(cold_.has_value(),"cannot load CPU experts within --ram-gib");
+        }
         if (slots_.view().bytes) data_ = mem_.allocate<uint8_t>(slots_.view().bytes);
         for (const auto& s : slots_.view().pool)
             if (s.occupant>=0) load(s,s.occupant);
@@ -91,6 +98,14 @@ public:
     DevicePool& operator=(const DevicePool&) = delete;
 
     bool valid() const { return valid_; }
+    uint64_t cold_bytes() const { return cold_ ? cold_->bytes() : 0; }
+
+    template<class Pool>
+    std::optional<CpuPartial> submit_cold(Pool& cpu,const ExpertWork& work,
+                                          const std::vector<uint16_t>& z) const {
+        require(mem_.open && !active_ && valid_,"invalid CPU submission");
+        return cold_ ? run_cold(cpu,*cold_,work,z) : run_cold(cpu,model_,work,z);
+    }
 
     std::pair<int,int> counts() const {
         // Split stores all layers consecutively; paged shares one scratch suffix.

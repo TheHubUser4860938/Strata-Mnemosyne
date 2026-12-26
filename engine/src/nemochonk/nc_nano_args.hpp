@@ -14,6 +14,7 @@ struct ServeArgs {
     std::string model;
     int context = 0;
     std::uint64_t cap = 0, reserve = 0;  // bytes; exactly one is set
+    std::uint64_t ram = 0;  // optional host expert payload ceiling, bytes
 };
 
 inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
@@ -48,8 +49,7 @@ inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
         if (key == "--dflash2") return value == "off";
         if (key == "--tmax") return value == "31";
         return value == "0" && (key == "--spec" || key == "--mtp" || key == "--prefix-cache" ||
-                                key == "--conversation-cache-mib" || key == "--elastic" ||
-                                key == "--ram-gib");  // no pinned host cache on this path
+                                key == "--conversation-cache-mib" || key == "--elastic");
     };
 
     if (argc < 1 || !argv || !argv[0]) return {};
@@ -67,6 +67,9 @@ inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
             args.model = value;
         } else if (key == "--ctx") {
             if (!integer(value, args.context) || args.context < 9 || args.context > 2048) return {};
+        } else if (key == "--ram-gib") {
+            args.ram = gib_bytes(value);
+            if (!args.ram && value != "0") return {};
         } else if (key == "--vram-gib" || key == "--vram-reserve-gb") {
             auto& bytes = key == "--vram-gib" ? args.cap : args.reserve;
             bytes = gib_bytes(value);

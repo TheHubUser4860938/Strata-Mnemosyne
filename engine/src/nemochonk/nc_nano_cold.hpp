@@ -2,8 +2,10 @@
 
 #include "nc_cpu_mxfp4.hpp"
 #include "nc_host_qscale.hpp"
+#include "nc_nano_backing.hpp"
 #include "nc_nano_routes.hpp"
 #include "nc_nano_slab.hpp"
+#include <type_traits>
 
 namespace strata::nemochonk::nano {
 
@@ -46,21 +48,26 @@ public:
 struct CpuPartial {
     std::vector<float> input, sum;
     int groups = 0, tasks = 0;
-    uint64_t bytes = 0;
+    uint64_t bytes = 0; // distinct cold payload used, not bytes read from files
 };
 
 // Only the tested fixed-owner teams preserve serial W2 group order here.
 // Slabs and descriptors stay alive until the synchronous submission returns.
-template<class Pool>
-std::optional<CpuPartial> run_cold(Pool& pool,const ModelPlan& model,const ExpertWork& work,
+template<class Pool, class Source>
+std::optional<CpuPartial> run_cold(Pool& pool,const Source& source,const ExpertWork& work,
                                    const std::vector<uint16_t>& z) {
+    constexpr bool backed = std::is_same_v<Source,ColdBacking>;
+    if constexpr (!backed) {
+        static_assert(std::is_same_v<Source,ModelPlan>);
+        if (source.experts_per_layer != experts || source.moe_ids.size() != 28 ||
+            source.experts.size() != 28*experts) return std::nullopt;
+    }
     const int workers = pool.num_threads();
     const bool fixed = (workers == 7 || workers == 8) &&
                        pool.reduction() == CpuMxfp4Pool::Reduction::Ordered;
     if (work.policy() != RoutePolicy::Split || (workers != 1 && !fixed) ||
         work.ids().size() != size_t(work.rows()*routes) ||
-        z.size() != size_t(work.rows()*latent) || model.experts_per_layer != experts ||
-        model.moe_ids.size() != 28 || model.experts.size() != 28*experts) return std::nullopt;
+        z.size() != size_t(work.rows()*latent)) return std::nullopt;
     CpuPartial out;
     out.input.reserve(z.size());
     out.sum.resize(z.size());
@@ -73,28 +80,37 @@ std::optional<CpuPartial> run_cold(Pool& pool,const ModelPlan& model,const Exper
     std::vector<ExpertSlab> slabs;
     std::vector<CpuExpertGroup> groups;
     const auto& plan = work.plan();
-    slabs.reserve(plan.groups.size());
+    if constexpr (!backed) slabs.reserve(plan.groups.size());
     groups.reserve(plan.groups.size());
     int previous = -1;
+    const ExpertSlab* slab = nullptr;
     for (const auto& g : plan.groups) {
-        if (g.side == RouteSide::Resident) continue;
+        if (g.side == RouteSide::Resident) {
+            if constexpr (backed)
+                if (source.lookup(work.layer(),g.expert)) return std::nullopt;
+            continue;
+        }
         if (g.side != RouteSide::Cpu || g.count < 1 || g.count > 8) return std::nullopt;
         if (previous != g.expert) {
-            const auto* x = model.expert(work.layer(),g.expert);
-            if (!x || x->w1.codec != WeightCodec::MXFP4_OCP ||
-                x->w2.codec != WeightCodec::MXFP4_OCP) return std::nullopt;
-            auto data = prepare_expert(*x);
-            if (!data) return std::nullopt;
-            out.bytes += data->data.size();
-            slabs.push_back(std::move(*data));
+            if constexpr (backed) {
+                slab = source.lookup(work.layer(),g.expert);
+                if (!slab) return std::nullopt; // never reread a missing entry
+            } else {
+                const auto* x = source.expert(work.layer(),g.expert);
+                if (!x || x->w1.codec != WeightCodec::MXFP4_OCP ||
+                    x->w2.codec != WeightCodec::MXFP4_OCP) return std::nullopt;
+                auto data = prepare_expert(*x);
+                if (!data) return std::nullopt;
+                slab = &slabs.emplace_back(std::move(*data));
+            }
+            out.bytes += slab->data.size();
             previous = g.expert;
         }
-        const auto& slab = slabs.back();
         auto& dst = groups.emplace_back();
         constexpr size_t values = size_t(latent)*intermediate/2;
-        dst.w1_packed = slab.data.data();
+        dst.w1_packed = slab->data.data();
         dst.w1_scale = dst.w1_packed + values;
-        dst.w2_packed = dst.w1_packed + slab.info.w2off;
+        dst.w2_packed = dst.w1_packed + slab->info.w2off;
         dst.w2_scale = dst.w2_packed + values;
         dst.count = g.count;
         for (int j=0; j<g.count; ++j) {
