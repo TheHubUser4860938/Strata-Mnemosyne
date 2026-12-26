@@ -228,6 +228,55 @@ struct ColdRecorder {
     }
 };
 
+struct SingleCold {
+    int calls = 0;
+    int num_threads() const { return 1; }
+    void run_groups(const CpuExpertGroup* g, int count, const float* in, float* out,
+                    int rows, int width, int inner, float clamp) {
+        ++calls;
+        CHECK(count==3 && rows==1 && width==768 && inner==4096 && clamp==16.f);
+        CHECK(in[0]==1.f && in[767]==-2.f && out[767]==0.f);
+        for (int i=0;i<3;++i) {
+            CHECK(g[i].count==1 && g[i].token_idx[0]==0 && g[i].fmt==ExpertFmt::MXFP4);
+            CHECK(g[i].weight[0]==float(2*i+1)/16.f);
+            CHECK(g[i].w1_packed && g[i].w1_scale && g[i].w2_packed && g[i].w2_scale);
+            if (i) CHECK(g[i].w1_packed!=g[i-1].w1_packed);
+        }
+        out[767]=3.f;
+    }
+};
+
+void check_single_split(const Target& t) {
+    RouteLayout m{RoutePolicy::Split,7,0,{}};
+    m.slots.fill(-1);
+    for (int i=0;i<7;++i) m.slots[i] = 6-i;
+    std::vector<int32_t> ids{5,8,6,7,3,9,0,4,2,1};
+    std::vector<float> weights;
+    for (int r=0;r<10;++r) weights.push_back(float(r)/16.f);
+    CHECK(!ExpertWork::make(m,27,1,ids,weights));
+    auto work = ExpertWork::make(m,27,1,ids,weights,true);
+    CHECK(work && work->plan().groups.size()==10 && work->rows()==1);
+    const std::vector<int32_t> ranks{0,2,4,6,7,8,9,1,3,5};
+    CHECK(work->plan().pairs==ranks);
+    for (int k=0;k<10;++k) {
+        const auto& g=work->plan().groups[k];
+        CHECK(g.count==1 && g.begin==k && g.wave==-1 && g.expert==ids[ranks[k]]);
+        CHECK(g.side==(k<7 ? RouteSide::Resident : RouteSide::Cpu));
+        CHECK(g.slot==m.slots[g.expert]);
+    }
+    m.policy=RoutePolicy::Paged;
+    m.scratch=2;
+    CHECK(!ExpertWork::make(m,27,1,ids,weights,true));
+    std::fill(ids.begin(),ids.end(),-1);
+    std::fill(weights.begin(),weights.end(),0.f);
+    SingleCold pool;
+    std::vector<uint16_t> z(latent,0x3f80);
+    z.back()=0xc000;
+    auto partial=run_cold(pool,*t.weights,*work,z);
+    CHECK(partial && pool.calls==1 && partial->tasks==3 && partial->groups==3);
+    CHECK(partial->bytes==3*3342336 && partial->sum.back()==3.f);
+}
+
 void check_staging(const Target& t) {
     const auto& parts = std::get<Gdp>(t.blocks.front().mixer).in;
     auto rows = prepare_matrix(parts.data(), parts.size(), 18528, 3072);
@@ -320,6 +369,8 @@ int main(int argc, char** argv) {
     check_routes(*fused.weights);
     check_staging(split);
     check_staging(fused);
+    check_single_split(split);
+    check_single_split(fused);
     for (auto math : {Recurrence::Serial, Recurrence::Scan}) {
         CHECK(continuation(split,math)==continuation(fused,math));
         for (auto scope : {Scope::FirstShared, Scope::Logits}) {

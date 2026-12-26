@@ -27,9 +27,11 @@ class ExpertWork {
 public:
     static std::optional<ExpertWork> make(const RouteLayout& layout,int layer,int rows,
                                           const std::vector<int32_t>& ids,
-                                          const std::vector<float>& weights) {
+                                          const std::vector<float>& weights,
+                                          bool allow_single_split=false) {
         if (layer < 0 || layer >= 28) return std::nullopt;
-        auto plan = plan_routes(layout,rows,ids.data(),ids.size(),weights.data(),weights.size());
+        auto plan = plan_routes(layout,rows,ids.data(),ids.size(),weights.data(),weights.size(),
+                                allow_single_split);
         if (!plan) return std::nullopt;
         return ExpertWork(layout.policy,layer,rows,ids,weights,std::move(*plan));
     }

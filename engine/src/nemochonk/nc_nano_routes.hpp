@@ -1,4 +1,4 @@
-// Short target prefill only. One stable partition of row * routes + rank
+// Short prefill and opt-in fixed-split continuation. One stable partition of row * routes + rank
 // feeds either grouped reductions or independent pair outputs. No mutation
 // of resident slots or learned statistics while planning a submission.
 #pragma once
@@ -19,7 +19,7 @@ struct RouteLayout {
     bool valid() const {
         if (resident < 0 || resident > 28*experts) return false;
         if (policy == RoutePolicy::Split) {
-            if (scratch != 0) return false;
+            if (resident > experts || scratch != 0) return false;
         } else if (policy == RoutePolicy::Paged) {
             if (scratch < 2 || scratch > experts || scratch % 2) return false;
         } else {
@@ -48,8 +48,13 @@ struct RoutePlan {
 
 inline std::optional<RoutePlan> plan_routes(const RouteLayout& m, int rows,
                                              const int32_t* ids, size_t num_ids,
-                                             const float* weights, size_t num_weights) {
-    if (rows < 9 || rows > 31 || !ids || !weights ||
+                                             const float* weights, size_t num_weights,
+                                             bool allow_single_split = false) {
+    // At one row all counts tie. The stable order below is exactly
+    // the resident subsequence followed by the CPU subsequence.
+    // Paged continuations instead need the stateful SlotState::decode.
+    const bool step = allow_single_split && rows == 1 && m.policy == RoutePolicy::Split;
+    if ((!step && rows < 9) || rows > 31 || !ids || !weights ||
         num_ids != size_t(rows*routes) || num_weights != num_ids ||
         reinterpret_cast<uintptr_t>(ids) % alignof(int32_t) ||
         reinterpret_cast<uintptr_t>(weights) % alignof(float) || !m.valid()) return std::nullopt;
