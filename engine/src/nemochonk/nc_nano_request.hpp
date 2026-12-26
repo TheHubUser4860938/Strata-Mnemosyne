@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace strata::nemochonk::nano {
@@ -169,6 +170,21 @@ ShortResult run_short(Backend& device, const std::vector<int>& prompt, int gener
     while (!result.eos && int(result.tokens.size()) < generate)
         submit(&result.tokens.back(), 1, false);
     return result;
+}
+
+// INFO describes execution blocks, not the reader's storage IDs.
+template<class Backend>
+void serve_ready(Backend& device, bool split, std::pair<int,int> pool, uint64_t arena_bytes,
+                 std::ostream& out) {
+    const ShortForward request(device);
+    const auto [resident, scratch] = pool;
+    out << "INFO engine=strata-nano-shared-0 arch=nemochonk backend=cuda gpus=1 blocks="
+        << request.block_count() << " vocab=" << vocabulary << " chunk=31 vram_experts="
+        << resident << '/' << 28 * experts << " expert_slots=" << resident << " experts="
+        << 28 * experts << " scratch_slots=" << scratch << " arena_bytes=" << arena_bytes
+        << " placement=" << (split ? "split" : "paged")
+        << " mtp=0 images=0 prefix_cache=0 conversation_cache_mib=0\n"
+        << "READY " << request.shape().context << " stop\n" << std::flush;
 }
 
 template<class Backend>

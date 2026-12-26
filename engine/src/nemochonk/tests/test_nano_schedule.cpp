@@ -623,6 +623,18 @@ void check_serve(const Target& t, Recurrence math) {
     using B = ScoringBackend;
     B d(t, math);
     d.config.context = 43;
+    // Storage includes four extra dense FFN IDs. INFO counts the 32 GDP
+    // and eight DSA blocks actually visited by the shared forward pass.
+    for (bool split : {false, true}) {
+        std::ostringstream ready;
+        serve_ready(d, split, {3528, split ? 0 : 128}, 18000000000ULL, ready);
+        CHECK(ready.str() ==
+              std::string("INFO engine=strata-nano-shared-0 arch=nemochonk backend=cuda gpus=1 blocks=40"
+                          " vocab=262144 chunk=31 vram_experts=3528/14336 expert_slots=3528 experts=14336"
+                          " scratch_slots=") + (split ? "0" : "128") +
+              " arena_bytes=18000000000 placement=" + (split ? "split" : "paged") +
+              " mtp=0 images=0 prefix_cache=0 conversation_cache_mib=0\nREADY 43 stop\n");
+    }
     // Each flush must publish exactly one complete line. Strip only the
     // variable clock fields before comparing the literal protocol.
     struct Wire : std::stringbuf {

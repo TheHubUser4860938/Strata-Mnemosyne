@@ -94,6 +94,7 @@ public:
     ShortForward& operator=(const ShortForward&) = delete;
 
     ForwardShape shape() const { return shape_; }
+    size_t block_count() const { return device_.blocks().size(); }
     int position() const { return position_; }
     bool ready() const { return slot_.valid_ && !slot_.busy_; }
 

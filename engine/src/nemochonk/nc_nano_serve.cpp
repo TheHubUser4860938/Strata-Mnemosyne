@@ -35,15 +35,9 @@ int serve_shared(int argc, char** argv) try {
     CudaTarget device(std::move(plan), split ? LatentNorm::Learned : LatentNorm::Unit,
                       shape, limits, split ? MqaMath::Fast : MqaMath::Standard);
     prefill::check(cudaDeviceSynchronize());
-    const auto [resident, scratch] = device.pool_counts();
     std::signal(SIGPIPE, SIG_IGN);
     std::cout.exceptions(std::ios::failbit | std::ios::badbit);
-    std::cout << "INFO engine=strata-nano-shared-0 arch=nemochonk backend=cuda gpus=1 blocks=44"
-              << " vocab=" << vocabulary << " chunk=31 vram_experts=" << resident << '/' << 28 * experts
-              << " expert_slots=" << resident << " experts=" << 28 * experts << " scratch_slots=" << scratch
-              << " arena_bytes=" << device.resident_bytes() << " placement=" << (split ? "split" : "paged")
-              << " mtp=0 images=0 prefix_cache=0 conversation_cache_mib=0\n"
-              << "READY " << shape.context << " stop\n" << std::flush;
+    serve_ready(device, split, device.pool_counts(), device.resident_bytes(), std::cout);
     serve_input(STDIN_FILENO, [&](const std::string& line, const std::atomic<bool>& stop) {
         serve_greedy(device, line, stop, std::cout);
     });
