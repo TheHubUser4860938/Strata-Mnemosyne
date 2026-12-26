@@ -1,6 +1,6 @@
 // engine/src/nemochonk/nc_main.cpp - `strata-nemochonk` native Strata CLI, benchmark runner, and --serve protocol.
 #include "nc_config.hpp"
-#include "nc_ram_cache.hpp"
+#include "nc_ram_trace.hpp"
 #include "nc_engine.hpp"
 #include "nc_tekken.hpp"
 #include "nc_http_server.hpp"
@@ -328,7 +328,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
     const size_t spill_budget = (size_t)std::max<int64_t>(0, opts.conv_cache_spill_mib) * 1024 * 1024;
     const bool ram_only = pl.ram_cache;
     ram_cache::Ring ram(conv_budget, opts.conv_cache_slots);
-    auto switch_ram = [&](const std::vector<int>& ids) {
+    auto switch_ram = [&](const std::vector<int>& ids, ram_cache::RestoreTrace& trace) {
         std::string why;
         ram_cache::Snapshot outgoing;
         const int pos = eng.cur_pos();
@@ -342,8 +342,8 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
 #endif
             if (!captured) std::fprintf(stderr, "strata serve: conversation cache: skip parking (%s)\n", why.c_str());
         }
-        const size_t hit = ram.restore(ids, [&](const ram_cache::Snapshot& s) {
-            return eng.restore_ram(s, why);
+        const size_t hit = trace.restore(ram, ids, [&](const ram_cache::Snapshot& s, size_t* submitted) {
+            return eng.restore_ram(s, why, submitted);
         });
         auto report = [&](const char* operation, size_t tokens) {
             std::fprintf(stderr, "strata serve: conversation cache: %s %zu tokens parked=%zu bytes=%zu evictions=%zu\n",
@@ -656,11 +656,13 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                 pp_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0).count();
             } else {
+                ram_cache::RestoreTrace restore_trace;
                 if (ram_only && !ids.empty()) {
                     const auto& live = eng.active_tokens();
                     if (live.empty() || ids.size() < live.size() ||
-                        !std::equal(live.begin(), live.end(), ids.begin())) switch_ram(ids);
+                        !std::equal(live.begin(), live.end(), ids.begin())) switch_ram(ids, restore_trace);
                 }
+                restore_trace.report(my_seq, pl.ram_policy, ram_cache::Legacy::none);
                 reused = eng.reuse_prefix(ids.data(), (int)ids.size(), err);
                 if (reused < 0) {
                     std::printf("ERR %s\n", err.c_str());

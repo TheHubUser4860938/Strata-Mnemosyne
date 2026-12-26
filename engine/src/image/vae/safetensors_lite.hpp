@@ -97,7 +97,7 @@ struct Parser {
 }  // namespace st_detail
 
 // Parse the header of `path` into `out`.  Returns an empty string on success, else the reason.
-inline std::string st_read_header(const std::string& path, StFile& out) {
+inline std::string st_read_header_impl(const std::string& path, StFile& out, bool reject_duplicates) {
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return "cannot open " + path;
     unsigned char len8[8];
@@ -134,10 +134,15 @@ inline std::string st_read_header(const std::string& path, StFile& out) {
             } while (p.eat(','));
             if (!p.eat('}')) return "header: } expected";
         }
+        if (reject_duplicates && out.tensors.count(name)) return "header: duplicate tensor " + name;
         out.tensors[name] = t;
     } while (p.eat(','));
     if (!p.eat('}')) return "header: } expected at the end";
     return "";
+}
+
+inline std::string st_read_header(const std::string& path, StFile& out) {
+    return st_read_header_impl(path, out, false);
 }
 
 // Read the whole data section (one sequential read; the decoder converts from memory).

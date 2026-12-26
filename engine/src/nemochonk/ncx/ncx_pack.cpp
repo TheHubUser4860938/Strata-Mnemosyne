@@ -36,6 +36,7 @@ struct P {
     const char* s;
     const char* e;
     std::string err;
+    bool finite_only = false;
     void ws() { while (s < e && (*s == ' ' || *s == '\n' || *s == '\r' || *s == '\t')) ++s; }
     bool fail(const char* m) { if (err.empty()) err = m; return false; }
     bool lit(const char* w) {
@@ -120,12 +121,14 @@ struct P {
         if (lit("true")) { j.type = Json::Bool; j.b = true; return true; }
         if (lit("false")) { j.type = Json::Bool; j.b = false; return true; }
         if (lit("null")) { j.type = Json::Null; return true; }
-        if (lit("NaN")) { j.type = Json::Num; j.num = 0; return true; }
-        if (lit("Infinity")) { j.type = Json::Num; j.num = 1e300; return true; }
-        if (lit("-Infinity")) { j.type = Json::Num; j.num = -1e300; return true; }
+        if (!finite_only) {
+            if (lit("NaN")) { j.type = Json::Num; j.num = 0; return true; }
+            if (lit("Infinity")) { j.type = Json::Num; j.num = 1e300; return true; }
+            if (lit("-Infinity")) { j.type = Json::Num; j.num = -1e300; return true; }
+        }
         char* endp = nullptr;
         double d = std::strtod(s, &endp);
-        if (endp == s) return fail("number expected");
+        if (endp == s || (finite_only && !std::isfinite(d))) return fail("number expected");
         s = endp;
         j.type = Json::Num; j.num = d;
         return true;
@@ -307,11 +310,100 @@ void Pack::close() {
     if (fd >= 0) ::close(fd);
     fd = -1;
 #endif
+    // All offsets, derived data and pointers belong to this mapping only.
+    path.clear();
+    size = 0;
+    profile = 0;
+    std::memset(sec_off, 0, sizeof(sec_off));
+    std::memset(sec_len, 0, sizeof(sec_len));
+    manifest_text.clear();
+    manifest = Json{};
+    tensors.clear();
+    index.clear();
+    layer_ids.clear();
+    moe_ids.clear();
+    n_experts = 0;
+    experts.clear();
+    have_e8p = false;
+    std::memset(e8p, 0, sizeof(e8p));
+    s5.clear();
+    s5_blob = nullptr;
+    s5_x_off = 0;
+}
+
+// Validate each span in its own section before adding the section base.
+static bool fits_span(uint64_t off, uint64_t bytes, uint64_t capacity) {
+    return off <= capacity && bytes <= capacity - off;
+}
+
+static bool golden_uint(const Json& obj, const char* field, uint64_t& value) {
+    const auto* v = obj.get(field);
+    if (!v || v->type != Json::Num || v->num < 0 || v->num > 9007199254740991.0 ||
+        std::floor(v->num) != v->num) return false;
+    value = static_cast<uint64_t>(v->num);
+    return true;
+}
+
+// The byte immediately after the JSON is the origin of every vector offset.
+// There is no alignment or padding guarantee, including for FP16 and FP32.
+static bool read_golden(Pack& pack, const uint8_t* section, uint64_t size) {
+    if (size < 4) return false;
+    const uint32_t n = rd32(section);
+    if (!n || !fits_span(4, n, size)) return false;
+    const std::string text(reinterpret_cast<const char*>(section + 4), n);
+    P parser{text.data(), text.data() + n, {}, true};
+    Json header;
+    if (!parser.val(header)) return false;
+    parser.ws();
+    uint64_t x;
+    const auto* records = header.get("records");
+    if (parser.s != parser.e || !golden_uint(header, "x_offset", x) ||
+        !records || records->arr.empty()) return false;
+    const uint64_t bytes = size - 4 - n;
+    std::vector<S5Record> checked;
+    for (const auto& r : records->arr) {
+        const auto* name = r.get("code");
+        const auto* dot = r.get("dot_f32");
+        const auto* rotated = r.get("dot_fwht128");
+        S5Record s;
+        uint64_t id, count;
+        if (!name || !dot || dot->type != Json::Num || !rotated || rotated->type != Json::Num ||
+            !golden_uint(r, "code_id", id) || !golden_uint(r, "n_elems", count) ||
+            !golden_uint(r, "enc_offset", s.enc_off) || !golden_uint(r, "enc_bytes", s.enc_bytes) ||
+            !golden_uint(r, "dec_f16_offset", s.dec_off)) return false;
+        s.code = name->str;
+        s.code_id = code_from_name(s.code);
+        if (!s.code_id || id != uint64_t(s.code_id) || (id == C_S2_E8P && !pack.have_e8p)) return false;
+        // The golden check uses a full FWHT128 and consumes whole codec blocks.
+        const uint64_t group = (id == C_MXFP4 || id == C_Q8_0) ? 128 : 256;
+        if (!count || count > INT32_MAX || count % group ||
+            s.enc_bytes != matrix_bytes(s.code_id, 1, count) ||
+            !fits_span(s.enc_off, s.enc_bytes, bytes) || !fits_span(s.dec_off, count * 2, bytes) ||
+            !fits_span(x, count * 4, bytes)) return false;
+        s.n_elems = int(count);
+        s.dot_f32 = dot->num;
+        s.dot_fwht = rotated->num;
+        checked.push_back(std::move(s));
+    }
+    pack.s5 = std::move(checked);
+    pack.s5_x_off = x;
+    pack.s5_blob = section + 4 + n;
+    return true;
 }
 
 bool Pack::open(const std::string& p, std::string& err) {
+    return open_impl(p, err, false);
+}
+
+bool Pack::open_strata(const std::string& p, std::string& err) {
+    return open_impl(p, err, true);
+}
+
+bool Pack::open_impl(const std::string& requested, std::string& err, bool strata_only) {
+    std::string next_path(requested);  // May refer to our own path.
     close();
-    path = p;
+    path.swap(next_path);
+    const auto& p = path;
 #if defined(_WIN32)
     HANDLE hf = ::CreateFileA(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -338,9 +430,17 @@ bool Pack::open(const std::string& p, std::string& err) {
     posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
 #endif
     if (size >= 32 && std::memcmp(map, "GGUF", 4) == 0) {
+        if (strata_only) {
+            is_gguf = true;
+            err = "not a .strata file";
+            return false;
+        }
         return open_gguf(err);
     }
-    if (size < 16384 || std::memcmp(map, "STRATA\0\1", 8) != 0) { err = "not a .strata or .gguf file"; return false; }
+    if (size < 16384 || std::memcmp(map, "STRATA\0\1", 8) != 0) {
+        err = strata_only ? "not a .strata file" : "not a .strata or .gguf file";
+        return false;
+    }
     profile = rd16(map + 12);
     const int nsec = rd16(map + 14);
     if (nsec != 6 || rd64(map + 0x10) >= 4096) { err = "unexpected section table (nsec=" + std::to_string(nsec) + ")"; return false; }
@@ -348,7 +448,7 @@ bool Pack::open(const std::string& p, std::string& err) {
         const uint8_t* e = map + 0x20 + 64 * i;
         sec_off[i] = rd64(e);
         sec_len[i] = rd64(e + 8);
-        if (sec_off[i] + sec_len[i] > size) { err = "section " + std::to_string(i) + " beyond end of file"; return false; }
+        if (!fits_span(sec_off[i], sec_len[i], size)) { err = "section " + std::to_string(i) + " beyond end of file"; return false; }
     }
     // Section 0: zstd manifest (+ skippable padding frame)
     {
@@ -378,10 +478,14 @@ bool Pack::open(const std::string& p, std::string& err) {
             if (const Json* v = j.get("format")) t.fmt = v->str;
             t.code = code_from_name(t.fmt);
             if (const Json* v = j.get("shape")) for (auto& d : v->arr) t.shape.push_back(d.i64());
-            if (const Json* v = j.get("offset")) t.off = sec_off[1] + (uint64_t)v->i64();
+            const Json* offset = j.get("offset");
+            if (offset) t.off = (uint64_t)offset->i64();
             if (const Json* v = j.get("bytes")) t.bytes = (uint64_t)v->i64();
             if (const Json* v = j.get("fwht128")) t.fwht = v->b;
-            if (t.off + t.bytes > size) { err = "tensor " + t.name + " beyond end of file"; return false; }
+            if (!offset || !fits_span(t.off, t.bytes, sec_len[1])) {
+                err = "tensor " + t.name + " outside Section 1"; return false;
+            }
+            t.off += sec_off[1];
             index[t.name] = (int)tensors.size();
             tensors.push_back(std::move(t));
         }
@@ -399,16 +503,19 @@ bool Pack::open(const std::string& p, std::string& err) {
             Expert& x = experts[i];
             x.c1 = r[2]; x.c2 = r[3];
             x.flags = rd16(r + 6);
-            x.off = sec_off[4] + rd64(r + 8);
+            const uint64_t offset = rd64(r + 8);
             x.bytes = rd32(r + 0x10);
             x.w2off = rd32(r + 0x14);
+            if (!fits_span(offset, x.bytes, sec_len[4]) || x.w2off > x.bytes) {
+                err = "invalid expert slab in Section 4"; return false;
+            }
+            x.off = sec_off[4] + offset;
             x.w2_file_off = x.off + x.w2off;
             x.w1_raw_bytes = x.w2off;
             x.w2_raw_bytes = x.bytes - x.w2off;
             x.lid = rd32(r + 0x18);
             uint32_t pb = rd32(r + 0x1C);
             std::memcpy(&x.p_hit, &pb, 4);
-            if (x.off + x.bytes > sec_off[4] + sec_len[4]) { err = "expert slab beyond Section 4"; return false; }
         }
     }
     // nc-vast: the routing prior used for the residency order is the Section 2 blob `strp_prior_f32` (float32 [moe layers x experts],
@@ -425,7 +532,7 @@ bool Pack::open(const std::string& p, std::string& err) {
             const Json* of = item.get("offset");
             const Json* by = item.get("bytes");
             const uint64_t o = of ? (uint64_t)of->i64() : 0, nb = by ? (uint64_t)by->i64() : 0;
-            if (nb != need || o + nb > sec_len[2]) return;
+            if (nb != need || !fits_span(o, nb, sec_len[2])) return;
             for (size_t i = 0; i < experts.size(); ++i) {
                 uint32_t pb = rd32(map + sec_off[2] + o + i * 4);
                 std::memcpy(&experts[i].p_hit, &pb, 4);
@@ -447,32 +554,9 @@ bool Pack::open(const std::string& p, std::string& err) {
         }
         std::fprintf(stderr, "[ncx] routing prior: %s\n", done ? "Section 2 strp_prior_f32" : "NOT FOUND (Section 3 aux field, unreliable)");
     }
-    // Section 5: u32 json_len + json + blob
-    if (sec_len[5] > 4) {
-        const uint8_t* s5p = map + sec_off[5];
-        uint32_t jl = rd32(s5p);
-        if (jl > 0 && jl < sec_len[5]) {
-            Json h;
-            std::string e2;
-            if (json_parse((const char*)s5p + 4, jl, h, e2)) {
-                s5_blob = s5p + 4 + jl;
-                if (const Json* x = h.get("x_offset")) s5_x_off = (uint64_t)x->i64();
-                if (const Json* rs = h.get("records")) {
-                    for (auto& r : rs->arr) {
-                        S5Record s;
-                        if (const Json* v = r.get("code")) s.code = v->str;
-                        if (const Json* v = r.get("code_id")) s.code_id = (int)v->i64();
-                        if (const Json* v = r.get("n_elems")) s.n_elems = (int)v->i64();
-                        if (const Json* v = r.get("enc_offset")) s.enc_off = (uint64_t)v->i64();
-                        if (const Json* v = r.get("enc_bytes")) s.enc_bytes = (uint64_t)v->i64();
-                        if (const Json* v = r.get("dec_f16_offset")) s.dec_off = (uint64_t)v->i64();
-                        if (const Json* v = r.get("dot_f32")) s.dot_f32 = v->num;
-                        if (const Json* v = r.get("dot_fwht128")) s.dot_fwht = v->num;
-                        s5.push_back(s);
-                    }
-                }
-            }
-        }
+    if (sec_len[5] && !read_golden(*this, map + sec_off[5], sec_len[5])) {
+        err = "invalid Section 5 golden vectors";
+        return false;
     }
     return true;
 }

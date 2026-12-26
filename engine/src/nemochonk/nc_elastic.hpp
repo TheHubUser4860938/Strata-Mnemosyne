@@ -207,13 +207,15 @@ public:
     // A contiguous reservation can cover many distinct physical allocations.
     // Keep each restore upload inside one mapping, including a device/host
     // transition in the middle of a packed KV row. Never cross an unmapped gap.
-    cudaError_t upload_prefix(const uint8_t* src, size_t bytes, cudaStream_t stream) const {
+    cudaError_t upload_prefix(const uint8_t* src, size_t bytes, cudaStream_t stream,
+                              size_t* submitted = nullptr) const {
         if (!bytes) return cudaSuccess;
         if (!src || !base_ || !gran_ || bytes > mapped_bytes()) return cudaErrorInvalidValue;
         for (size_t off = 0; off < bytes;) {
             const size_t n = bytes - off < gran_ ? bytes - off : (size_t)gran_;
             const auto rc = cudaMemcpyAsync(base() + off, src + off, n, cudaMemcpyHostToDevice, stream);
             if (rc != cudaSuccess) return rc;
+            if (submitted) *submitted += n;
             off += n;
         }
         return cudaSuccess;

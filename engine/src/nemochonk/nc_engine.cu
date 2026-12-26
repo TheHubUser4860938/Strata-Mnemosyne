@@ -6421,7 +6421,7 @@ bool NcEngine::load(const NcEngineOpts& requested, std::string& err) {
         std::fputs(warning, stderr);
 #endif
     placement_.ram_cache = ram_cache::resolve(opts_, std::getenv("STRATA_NC_RAM_CACHE"),
-                                              nano_defaults, unsupported);
+                                              nano_defaults, unsupported, &placement_.ram_policy);
     reset_state();
 
 #ifdef NC_ADA
@@ -7050,13 +7050,13 @@ bool NcEngine::serialize_snapshot(std::vector<uint8_t>& out, ram_cache::Snapshot
     return true;
 }
 
-bool NcEngine::restore_ram(const ram_cache::Snapshot& ram, std::string& err) {
+bool NcEngine::restore_ram(const ram_cache::Snapshot& ram, std::string& err, size_t* submitted) {
     if (opts_.neural_draft()) { err = "cannot restore neural draft state"; return false; }
-    return deserialize_snapshot(ram.bytes.data(), ram.bytes.size(), &ram, err);
+    return deserialize_snapshot(ram.bytes.data(), ram.bytes.size(), &ram, err, submitted);
 }
 
 bool NcEngine::deserialize_snapshot(const uint8_t* data, size_t size, const ram_cache::Snapshot* ram,
-                                    std::string& err) {
+                                    std::string& err, size_t* submitted) {
     NcBlobReader r{data, size, 0};
     NcSessionHeader h{};
     if (!r.take(&h, sizeof(h))) { err = "session restore: truncated header"; return false; }
@@ -7235,11 +7235,12 @@ bool NcEngine::deserialize_snapshot(const uint8_t* data, size_t size, const ram_
 #if !defined(STRATA_USE_HIP)
         if (mapping && mapping->base()) {
             if (mapping->base() != dev_ptr) { err = "session restore: wrong KV mapping"; return false; }
-            copy = mapping->upload_prefix(src, bytes, g.stream);
+            copy = mapping->upload_prefix(src, bytes, g.stream, submitted);
         } else
 #endif
         {
             copy = cudaMemcpyAsync(dev_ptr, src, bytes, cudaMemcpyHostToDevice, g.stream);
+            if (copy == cudaSuccess && submitted) *submitted += bytes;
         }
         if (copy != cudaSuccess) {
             err = std::string("session restore: H2D copy failed: ") + cudaGetErrorString(copy);

@@ -123,9 +123,8 @@ if(NEMOCHONK_FULL)
   endif()
   target_sources(nemochonk_core PRIVATE nc_dmtp5_load.cpp)
   target_compile_definitions(nemochonk_core PUBLIC NEMOCHONK_FULL=1)
-  # Reuse the v0.2.41 pack reader, bundled zstd and existing top-eight GPU
-  # selector from the static ncx library, not a second fork of those symbols.
-  target_link_libraries(nemochonk_core PRIVATE ncx_vision)
+  # The draft loader needs the host reader; the GPU selector remains in ncx_vision.
+  target_link_libraries(nemochonk_core PRIVATE ncx_pack ncx_vision)
 endif()
 if(NEMOCHONK_ADA)
   if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT _nc_is_x86 OR NEMOCHONK_HIP
@@ -326,9 +325,25 @@ add_library(ncx_zstd STATIC
   ${_ncx_zd}/decompress/zstd_decompress.c ${_ncx_zd}/decompress/zstd_decompress_block.c)
 target_include_directories(ncx_zstd PUBLIC ${_ncx_zd} ${_ncx_zd}/common ${_ncx_zd}/decompress)
 target_compile_definitions(ncx_zstd PRIVATE ZSTD_DISABLE_ASM=1)
-add_executable(ncx ncx/ncx_main.cu ncx/ncx_peer.cu ncx/ncx_kernels.cu ncx/ncx_pack.cpp ncx/ncx_vision.cu ncx/ncx_vision_cpu.cpp ncx/ncx_vision_img.cpp)
+
+# One host reader for all pack consumers, independent of vision and draft policy.
+add_library(ncx_pack STATIC ncx/ncx_pack.cpp)
+target_link_libraries(ncx_pack PRIVATE ncx_zstd Threads::Threads)
+
+if(NOT NEMOCHONK_HIP)
+  # Host storage inspection only. Neither runtime depends on this target.
+  add_library(nc_weight_plan STATIC EXCLUDE_FROM_ALL nc_load_plan.cpp)
+  target_include_directories(nc_weight_plan PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_features(nc_weight_plan PUBLIC cxx_std_17)
+  target_link_libraries(nc_weight_plan PRIVATE ncx_pack)
+  if(NEMOCHONK_ADA)
+    target_compile_definitions(nc_weight_plan PUBLIC NC_ADA=1)
+  endif()
+endif()
+
+add_executable(ncx ncx/ncx_main.cu ncx/ncx_peer.cu ncx/ncx_kernels.cu ncx/ncx_vision.cu ncx/ncx_vision_cpu.cpp ncx/ncx_vision_img.cpp)
 target_include_directories(ncx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ncx ${_engine_root}/third_party/stb)
-target_link_libraries(ncx PRIVATE nemochonk_core ncx_zstd)
+target_link_libraries(ncx PRIVATE nemochonk_core ncx_pack)
 target_compile_options(ncx PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr -lineinfo>
   $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<BOOL:${NEMOCHONK_PTXAS_VERBOSE}>>:--ptxas-options=-v>)
 # `--version` prints the shared engine version (engine/CMakeLists.txt), as build.py and verify_pkg.py check
@@ -344,9 +359,9 @@ if(_nc_target_cuda_archs)
 endif()
 
 # ---- ncx_vision: Pixtral vision encoder of the NemoChonk Vision pack (GPU via cuBLAS, CPU via AVX2 threads) ----
-add_library(ncx_vision STATIC ncx/ncx_vision.cu ncx/ncx_vision_cpu.cpp ncx/ncx_vision_img.cpp ncx/ncx_kernels.cu ncx/ncx_pack.cpp)
+add_library(ncx_vision STATIC ncx/ncx_vision.cu ncx/ncx_vision_cpu.cpp ncx/ncx_vision_img.cpp ncx/ncx_kernels.cu)
 target_include_directories(ncx_vision PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ncx ${CMAKE_CURRENT_SOURCE_DIR} ${_engine_root}/include PRIVATE ${_engine_root}/third_party/stb)
-target_link_libraries(ncx_vision PUBLIC CUDA::cudart CUDA::cublas Threads::Threads ncx_zstd)
+target_link_libraries(ncx_vision PUBLIC CUDA::cudart CUDA::cublas Threads::Threads ncx_pack)
 target_compile_options(ncx_vision PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr -lineinfo>
   $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-O3>)
 add_executable(ncx_vision_test ncx/ncx_vision_test.cpp)
@@ -391,9 +406,9 @@ elseif(NOT MSVC)
 endif()
 target_link_libraries(ncx PRIVATE ncx_cpuexp)
 
-add_executable(ncx_cpu_expert_test ncx/ncx_cpu_expert_test.cpp ncx/ncx_kernels.cu ncx/ncx_pack.cpp)
+add_executable(ncx_cpu_expert_test ncx/ncx_cpu_expert_test.cpp ncx/ncx_kernels.cu)
 target_include_directories(ncx_cpu_expert_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ncx ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(ncx_cpu_expert_test PRIVATE ncx_cpuexp ncx_zstd CUDA::cudart)
+target_link_libraries(ncx_cpu_expert_test PRIVATE ncx_cpuexp ncx_pack CUDA::cudart)
 target_compile_options(ncx_cpu_expert_test PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr>
                        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-O2>)
 if(_nc_target_cuda_archs)

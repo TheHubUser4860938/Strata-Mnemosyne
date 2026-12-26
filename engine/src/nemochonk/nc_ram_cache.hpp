@@ -20,17 +20,26 @@ inline bool enabled(const char* flag, size_t budget, int slots, int64_t spill_mi
     return flag && flag[0] == '1' && !flag[1] && budget && slots > 0 && !spill_mib && !unsupported;
 }
 
+struct Policy {
+    bool requested = false;
+    bool eligible = false;
+};
+
 // Resolve only omitted arguments (-1). In particular an opt-out must not
 // allocate a default budget that would enable the legacy snapshot writer.
 template<class Options>
-inline bool resolve(Options& opts, const char* flag, bool default_on, bool unsupported) {
+inline bool resolve(Options& opts, const char* flag, bool default_on, bool unsupported,
+                    Policy* policy = nullptr) {
     const char* setting = !flag && default_on ? "1" : flag;
-    const bool requested = enabled(setting, 1, 1, opts.conv_cache_spill_mib, unsupported);
-    const bool automatic = default_on && requested && opts.conv_cache_mib != 0 && opts.conv_cache_slots != 0;
+    const bool requested = enabled(setting, 1, 1, 0, false);
+    const bool supported = !unsupported && !opts.conv_cache_spill_mib;
+    const bool automatic = default_on && requested && supported && opts.conv_cache_mib != 0 && opts.conv_cache_slots != 0;
     if (opts.conv_cache_mib < 0) opts.conv_cache_mib = automatic ? 512 : 0;
     if (opts.conv_cache_slots < 0) opts.conv_cache_slots = automatic ? 2 : 4;
     if (opts.conv_cache_min_tokens < 0) opts.conv_cache_min_tokens = automatic ? 16 : 1024;
-    return requested && opts.conv_cache_mib > 0 && opts.conv_cache_slots > 0;
+    const bool eligible = supported && opts.conv_cache_mib > 0 && opts.conv_cache_slots > 0;
+    if (policy) *policy = {requested, eligible};
+    return requested && eligible;
 }
 
 struct CheckpointState {

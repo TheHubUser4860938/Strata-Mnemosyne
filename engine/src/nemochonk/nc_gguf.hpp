@@ -574,6 +574,17 @@ public:
     }
 
     bool open(const std::string& path, std::string& err) {
+        return open_impl(path, err, false);
+    }
+    // Optional storage-only extension for inventorying non-native types.
+    // Their qtype stays UNKNOWN: never pass them to a native dequantizer.
+    using ExtraRowBytes = size_t (*)(uint32_t gguf_type, int64_t columns);
+    bool open_strict(const std::string& path, std::string& err, ExtraRowBytes extra = nullptr) {
+        return open_impl(path, err, true, extra);
+    }
+
+private:
+    bool open_impl(const std::string& path, std::string& err, bool strict, ExtraRowBytes extra = nullptr) {
         close();
         namespace fs = std::filesystem;
         std::error_code ec;
@@ -645,7 +656,7 @@ public:
         shard_sizes_.assign(shard_paths_.size(), 0);
         fds_.assign(shard_paths_.size(), -1);
         for (size_t si = 0; si < shard_paths_.size(); ++si) {
-            if (!parse_shard((int)si, shard_paths_[si], err)) {
+            if (!parse_shard((int)si, shard_paths_[si], err, strict, extra)) {
                 close();
                 return false;
             }
@@ -662,6 +673,7 @@ public:
         return true;
     }
 
+public:
     bool has(const std::string& name) const { return tensors_.find(name) != tensors_.end(); }
     const GgufTensorInfo* find(const std::string& name) const {
         auto it = tensors_.find(name);
@@ -861,7 +873,7 @@ private:
         return true;
     }
 
-    bool parse_shard(int shard_idx, const std::string& path, std::string& err) {
+    bool parse_shard(int shard_idx, const std::string& path, std::string& err, bool strict, ExtraRowBytes extra) {
         std::error_code ec;
         const uint64_t file_size = (uint64_t)std::filesystem::file_size(path, ec);
         if (ec) { err = "cannot stat GGUF file: " + path; return false; }
@@ -908,7 +920,15 @@ private:
                 return false;
             }
             if (key == "general.alignment") {
+                if (strict && vt != 4 && vt != 5) {
+                    err = "invalid GGUF alignment type";
+                    return false;
+                }
                 const int64_t a_raw = val.as_i64(32);
+                if (strict && (a_raw < 1 || uint64_t(a_raw) > kMaxAlignment || (a_raw & (a_raw - 1)))) {
+                    err = "invalid GGUF alignment";
+                    return false;
+                }
                 if (a_raw >= 1 && (uint64_t)a_raw <= kMaxAlignment) {
                     const uint64_t a = (uint64_t)a_raw;
                     if ((a & (a - 1)) == 0) alignment = a;
@@ -961,6 +981,11 @@ private:
                 rows *= d.info.dims[k];
             }
             size_t rb = nc_qtype_row_bytes(d.info.qtype, K);
+            if (extra && d.info.qtype == NcQuantType::UNKNOWN) rb = extra(d.info.gguf_type, K);
+            if (strict && (!rb || !nd || d.name.empty())) {
+                err = "unsupported GGUF tensor type or shape: " + d.name;
+                return false;
+            }
             if (rb > 0 && (uint64_t)rows > UINT64_MAX / (uint64_t)rb) {
                 err = "GGUF tensor byte size overflow for " + d.name + " in " + path;
                 return false;
@@ -990,6 +1015,10 @@ private:
             d.info.file_offset = data_base + d.rel_off;
             if (d.info.nbytes > file_size - d.info.file_offset) {
                 err = "GGUF tensor payload exceeds file size for " + d.name + " in " + path;
+                return false;
+            }
+            if (strict && has(d.name)) {
+                err = "duplicate GGUF tensor: " + d.name;
                 return false;
             }
             tensors_[std::move(d.name)] = std::move(d.info);

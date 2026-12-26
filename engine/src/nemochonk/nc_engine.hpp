@@ -5,6 +5,7 @@
 #include "nc_config.hpp"
 #include "nc_cpu_mxfp4.hpp"
 #include "nc_kernels.cuh"
+#include "nc_ram_cache.hpp"
 #include "nc_safetensors.hpp"
 #include "nc_sampling.hpp"
 #include "strata/core/serve_stop_bound.hpp"
@@ -22,8 +23,6 @@
 #include <vector>
 
 namespace strata::nemochonk {
-
-namespace ram_cache { struct Snapshot; }
 
 struct NcEngineOpts {
     std::string model_dir;
@@ -166,6 +165,7 @@ struct NcPlacementSummary {
     bool mtp_loaded = false;
     bool eprof_loaded = false;
     bool ram_cache = false;
+    ram_cache::Policy ram_policy;
 };
 
 
@@ -409,7 +409,7 @@ public:
 
     // RAM-only snapshots are not session files and must never be spilled.
     bool capture_ram(ram_cache::Snapshot& out, size_t budget, std::string& err);
-    bool restore_ram(const ram_cache::Snapshot& snapshot, std::string& err);
+    bool restore_ram(const ram_cache::Snapshot& snapshot, std::string& err, size_t* submitted = nullptr);
 #ifdef NEMOCHONK_FULL
     bool save_session(std::vector<uint8_t>& out, std::string& err);
     bool restore_session(const std::vector<uint8_t>& data, std::string& err);
@@ -479,7 +479,7 @@ private:
     bool serialize_snapshot(std::vector<uint8_t>& out, ram_cache::Snapshot* ram,
                             size_t budget, std::string& err);
     bool deserialize_snapshot(const uint8_t* data, size_t size, const ram_cache::Snapshot* ram,
-                              std::string& err);
+                              std::string& err, size_t* submitted = nullptr);
     bool step_mtp_impl(int last_token, int depth, const NcSamplingParams* sp, std::mt19937_64* rng,
                        std::vector<int>& out_tokens, std::string& err, const NcDraftConsumer& consume, int max_drafts);
     bool forward_input_impl(const int* token_ids, const uint16_t* emb_bf16, int T,
