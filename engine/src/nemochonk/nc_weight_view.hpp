@@ -55,7 +55,8 @@ enum class WeightCodec : uint8_t {
     Unknown, U8, U16, I16, I32, F16, BF16, F32, MXFP4_OCP, MXFP4_BLK,
     S2_E8P, S2_K, S3_K, S4_K, S5_K, S6_K, S8_K,
     IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS,
-    Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K
+    Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K,
+    IQ1_S
 };
 
 struct WeightBlock {
@@ -83,6 +84,7 @@ inline WeightBlock weight_block(WeightCodec codec) {
         case WeightCodec::S5_K:      return {256, 166, 0, 6};
         case WeightCodec::S6_K:      return {256, 198, 0, 6};
         case WeightCodec::S8_K:      return {256, 262, 0, 6};
+        case WeightCodec::IQ1_S:     return {256, 50, 0, 2};
         case WeightCodec::IQ1_M:     return {256, 56, 0, 0};
         case WeightCodec::IQ2_XXS:   return {256, 66, 0, 2};
         case WeightCodec::IQ2_XS:    return {256, 74, 0, 2};

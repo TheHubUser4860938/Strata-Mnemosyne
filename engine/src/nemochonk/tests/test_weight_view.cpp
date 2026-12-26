@@ -104,6 +104,19 @@ int main() {
     changed.codec = WeightCodec::Unknown;
     REQUIRE(!changed.valid());
 
+    // IQ1_S has an inline half scale. IQ1_M stores a different block.
+    TensorView iq;
+    iq.codec = WeightCodec::IQ1_S;
+    iq.shape = {2, 768};
+    iq.values = raw.slice(0, 300);
+    REQUIRE(iq.valid() && iq.row_bytes() == 150 && iq.row(1).offset == 150);
+    REQUIRE(weight_block(iq.codec).scale_prefix == 2 && !iq.scale_row_bytes());
+    iq.shape = {2, 767};
+    REQUIRE(!iq.valid());
+    iq.shape = {2, 768};
+    iq.codec = WeightCodec::IQ1_M;
+    REQUIRE(!iq.valid() && iq.row_bytes() == 168);
+
     TensorView s3;
     s3.codec = WeightCodec::S3_K;
     s3.shape = {4, 256};

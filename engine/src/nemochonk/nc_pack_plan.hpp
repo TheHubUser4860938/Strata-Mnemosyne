@@ -44,6 +44,7 @@ inline WeightCodec codec(int code) {
         case ncx::C_S5_K:    return WeightCodec::S5_K;
         case ncx::C_S6_K:    return WeightCodec::S6_K;
         case ncx::C_S8_K:    return WeightCodec::S8_K;
+        case ncx::C_IQ1_S:   return WeightCodec::IQ1_S;
         case ncx::C_IQ1_M:   return WeightCodec::IQ1_M;
         case ncx::C_IQ2_XXS: return WeightCodec::IQ2_XXS;
         case ncx::C_IQ2_XS:  return WeightCodec::IQ2_XS;

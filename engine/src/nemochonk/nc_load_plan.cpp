@@ -24,6 +24,7 @@ size_t iq_row_bytes(uint32_t id, int64_t columns) {
         case 16: codec = WeightCodec::IQ2_XXS; break;
         case 17: codec = WeightCodec::IQ2_XS; break;
         case 18: codec = WeightCodec::IQ3_XXS; break;
+        case 19: codec = WeightCodec::IQ1_S; break;
         case 21: codec = WeightCodec::IQ3_S; break;
         case 22: codec = WeightCodec::IQ2_S; break;
         case 23: codec = WeightCodec::IQ4_XS; break;
