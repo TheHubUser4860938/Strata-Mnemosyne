@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nc_nano_cold.hpp"
+#include "nc_nano_mapped.hpp"
 #include "nc_nano_slots.hpp"
 #include "nc_nano_runtime.hpp"
 #include <algorithm>
@@ -23,7 +24,8 @@ class DevicePool {
     const ModelPlan& model_;
     SlotState slots_;
     std::optional<ColdBacking> cold_;
-    const bool single_;
+    const bool single_, mapped_upload_;
+    uint64_t direct_ = 0, staged_ = 0;
     uint8_t* data_ = nullptr;
     bool active_ = false, valid_ = true;
 
@@ -53,9 +55,21 @@ class DevicePool {
     }
 
     void load(const PoolSlot& slot,int global) {
-        auto image = prepare_expert(model_.experts.at(global));
+        const auto& expert = model_.experts.at(global);
+        if (mapped_upload_) {
+            if (const auto span = mapped_expert(expert)) {
+                // The borrowed span pins the complete device image until
+                // store has synchronized the H2D and any previous use.
+                require(span->bytes<=slot.capacity,"oversize mapped expert");
+                mem_.store(data_+slot.offset,span->ptr(),span->bytes);
+                ++direct_;
+                return;
+            }
+        }
+        auto image = prepare_expert(expert);
         require(image && image->data.size()<=slot.capacity,"invalid expert refill");
         mem_.store(data_+slot.offset,image->data.data(),image->data.size());
+        if (mapped_upload_) ++staged_;
     }
 
     void validate(const ExpertWork& w) const {
@@ -83,8 +97,9 @@ class DevicePool {
 public:
     DevicePool(Resources& mem,const ModelPlan& model,SlotLimits limits,bool single=false,
                std::optional<PoolBudget> live=std::nullopt,uint64_t cold_limit=0,
-               const std::vector<uint64_t>& seed={})
-        : mem_(mem),model_(model),slots_(layout(model,limits,live,seed)),single_(single) {
+               const std::vector<uint64_t>& seed={},bool mapped_upload=false)
+        : mem_(mem),model_(model),slots_(layout(model,limits,live,seed)),
+          single_(single),mapped_upload_(mapped_upload) {
         require(mem_.open && mem_.blas,"pool requires a live arena");
         if (cold_limit) {
             // Split never admits or evicts. Bind the CPU complement to
@@ -102,6 +117,7 @@ public:
     bool valid() const { return valid_; }
     uint64_t cold_bytes() const { return cold_ ? cold_->bytes() : 0; }
     int promoted_by_seed() const { return slots_.promoted_by_seed(); }
+    std::pair<uint64_t,uint64_t> uploads() const { return {direct_,staged_}; }
 
     template<class Pool>
     std::optional<CpuPartial> submit_cold(Pool& cpu,const ExpertWork& work,

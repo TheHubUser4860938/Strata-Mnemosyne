@@ -36,6 +36,7 @@ int serve_shared(int argc, char** argv) try {
     FullLimits limits{{split ? RoutePolicy::Split : RoutePolicy::Paged, 0, 0, 0},
                       size_t(20) << 30, args->cpu_threads > 1 ? args->cpu_threads : 0,
                       args->cap, args->reserve, args->ram};
+    limits.mapped_upload = args->mapped_upload;
     if (!args->expert_profile.empty()) {
         if (!split) throw std::runtime_error("--expert-profile requires split placement");
         if (!read_expert_profile(args->expert_profile, 28, experts, limits.seed))
@@ -60,6 +61,10 @@ int serve_shared(int argc, char** argv) try {
         serve_greedy(device, line, stop, std::cout);
     });
     device.close();
+    if (args->mapped_upload) {
+        const auto [direct, staged] = device.uploads();
+        std::cerr << "[nano] expert uploads: " << direct << " mapped, " << staged << " staged\n";
+    }
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "Nano shared: " << e.what() << '\n';

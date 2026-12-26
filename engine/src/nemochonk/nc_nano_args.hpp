@@ -17,6 +17,7 @@ struct ServeArgs {
     std::uint64_t ram = 0;  // optional host expert payload ceiling, bytes
     int cpu_threads = 0;  // omitted: serial Split or no CPU experts
     std::string expert_profile;  // explicit, read-only Split counts, not a writable cache
+    bool mapped_upload = false;
 };
 
 inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
@@ -79,6 +80,9 @@ inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
             if (value == "auto") return {};
             if (value != "off" && value != "0" && value != "none")
                 args.expert_profile = value;
+        } else if (key == "--mapped-upload") {
+            if (value != "0" && value != "1") return {};
+            args.mapped_upload = value == "1";
         } else if (key == "--vram-gib" || key == "--vram-reserve-gb") {
             auto& bytes = key == "--vram-gib" ? args.cap : args.reserve;
             bytes = gib_bytes(value);
