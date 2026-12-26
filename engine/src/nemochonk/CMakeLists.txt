@@ -365,6 +365,9 @@ if(NEMOCHONK_NANO_DIAGNOSTICS AND (_nc_standalone OR STRATA_BUILD_TESTS))
   target_include_directories(nc_nano_slots_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_features(nc_nano_slots_test PRIVATE cxx_std_17)
   add_test(NAME nc_nano_slots COMMAND nc_nano_slots_test)
+  add_executable(nc_nano_order_test tests/test_nano_order.cpp)
+  target_link_libraries(nc_nano_order_test PRIVATE nemochonk_core)
+  add_test(NAME nc_nano_order COMMAND nc_nano_order_test)
   add_test(NAME nc_nano_link COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_nano_link.py" "${CMAKE_NM}"
     $<TARGET_OBJECTS:nc_nano_client> $<TARGET_FILE:nc_nano_probe>)

@@ -781,7 +781,11 @@ std::vector<int> nc_physical_primary_cpus(const std::vector<int>& cpus) {
     return std::vector<int>(cpus.begin(), cpus.begin() + static_cast<long>(n_prim));
 }
 
-CpuMxfp4Pool::CpuMxfp4Pool(int num_threads) {
+CpuMxfp4Pool::CpuMxfp4Pool(int num_threads)
+    : CpuMxfp4Pool(num_threads, Reduction::Dynamic) {}
+
+CpuMxfp4Pool::CpuMxfp4Pool(int num_threads, Reduction reduction)
+    : reduction_(reduction) {
     use_avx2_ = nc_cpu_has_avx2();
     if (num_threads <= 0) {
         num_threads_ = nc_auto_cpu_threads();
@@ -1125,9 +1129,26 @@ void CpuMxfp4Pool::run_single_range(int tid) {
         std::vector<float> sk_tile_out;
         int cached_sk_grp = -1;
 
+        // W2 adds to the same output across groups. With dynamic claims a
+        // different subset can land in each worker's partial sum on every
+        // run. Give the same worker the tile in every group, in input order.
+        const bool ordered = reduction_ == Reduction::Ordered && H == 768 && I == 4096
+                          && !has_sk_groups_ && !has_kq_groups_;
+        int next_group = 0, next_tile = tid;
         while (true) {
-            int w = next_work_.fetch_add(1, std::memory_order_relaxed);
-            if (w >= total_work) break;
+            int w;
+            if (ordered) {
+                if (next_group == n_groups || next_tile >= tiles_per_grp) break;
+                w = next_group * tiles_per_grp + next_tile;
+                next_tile += num_threads_;
+                if (next_tile >= tiles_per_grp) {
+                    ++next_group;
+                    next_tile = tid;
+                }
+            } else {
+                w = next_work_.fetch_add(1, std::memory_order_relaxed);
+                if (w >= total_work) break;
+            }
             int g_i = w / tiles_per_grp;
             int r0  = (w % tiles_per_grp) * TILE;
             int r1  = std::min(r0 + TILE, H);

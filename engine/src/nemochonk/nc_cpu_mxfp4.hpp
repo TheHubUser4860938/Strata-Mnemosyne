@@ -88,13 +88,19 @@ void nc_kquant_row_multi_tok_cpu(NcQuantType qt, const uint8_t* row,
 
 class CpuMxfp4Pool {
 public:
+    // Ordered assigns each Nano MXFP4 W2 output tile to one worker for
+    // all groups. Mixed formats and other shapes keep dynamic scheduling.
+    enum class Reduction : uint8_t { Dynamic, Ordered };
+
     explicit CpuMxfp4Pool(int num_threads = 0);
+    CpuMxfp4Pool(int num_threads, Reduction reduction);
     ~CpuMxfp4Pool();
 
     CpuMxfp4Pool(const CpuMxfp4Pool&) = delete;
     CpuMxfp4Pool& operator=(const CpuMxfp4Pool&) = delete;
 
     int num_threads() const { return num_threads_; }
+    Reduction reduction() const noexcept { return reduction_; }
 
     // Fast grouped execution (1..8 tokens per expert read): supports MXFP4 + K-quants + S4_K + S3_K + S2_K!
     void run_groups(const CpuExpertGroup* groups, int n_groups,
@@ -124,6 +130,7 @@ private:
 
     int num_threads_ = 1;
     bool use_avx2_ = false;
+    const Reduction reduction_;
     std::vector<std::thread> workers_;
     std::atomic<bool> stop_{false};
     std::atomic<uint64_t> epoch_{0};
