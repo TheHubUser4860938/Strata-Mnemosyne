@@ -1721,7 +1721,7 @@ struct Engine {
 
     bool load(const std::string& path, int ctx, int tmax);
     void setup_experts();
-    void run_moe_pool(Layer& l, int T, int phase = 0);  // phase 0: all at once; 1: request the router ids, 3: classify + start the copies, 2: finish (decode copy overlap)
+    void run_moe_pool(Layer& l, int T, int phase = 0, bool ids_posted = false);  // phase 0: all at once; 1: request the router ids, 3: classify + start the copies, 2: finish (decode copy overlap)
     bool ensure_stage();
     void fetch_expert(int g, int slot, cudaStream_t s = nullptr);
     void fetch_prefill_readahead(const int* experts, int count, int base_g, int slot0);
@@ -4574,7 +4574,7 @@ void Engine::pool_group(const std::vector<int>& experts, const std::vector<std::
     ncx::launch_expert_pairs(d_tab, d_topk_ids, d_pairs, npairs, TOPK, CLAMP, d_e8p, xs, st);
 }
 
-void Engine::run_moe_pool(Layer& l, int T, int phase) {
+void Engine::run_moe_pool(Layer& l, int T, int phase, bool ids_posted) {
     if (phase == 2) {  // finish of a decode step whose copies were issued by phase 3: wait for them, run the experts, collect the CPU experts, combine
         if (!pp.grp.empty() && !(kcopy_opt && !cpool)) CK(cudaStreamWaitEvent(st, ev_copy, 0));
         if (!pp.res_list.empty() || !pp.grp.empty()) {
@@ -4617,10 +4617,10 @@ void Engine::run_moe_pool(Layer& l, int T, int phase) {
             tab_flush(l.moe_slot);
         }
         pp.early = early_on && d_tab_all && decode_like && !peer && taps_dir.empty() && !sub_cb;
-        CK(cudaMemcpyAsync(h_ids, d_topk_ids, (size_t)P * 4, cudaMemcpyDeviceToHost, st));
+        if (!ids_posted) CK(cudaMemcpyAsync(h_ids, d_topk_ids, (size_t)P * 4, cudaMemcpyDeviceToHost, st));
         if (use_cpu) CK(cudaMemcpyAsync(h_lat.data(), d_latent, (size_t)T * LAT * 2, cudaMemcpyDeviceToHost, st));
         ncx::launch_expert_prep(d_latent, T, xs, st);
-        CK(cudaEventRecord(ev_ids, st));  // the host waits for the ids on this event, not for the whole stream: the early expert launch below is queued behind it
+        if (!ids_posted) CK(cudaEventRecord(ev_ids, st));  // the host waits for the ids, not the resident kernels
 #if defined(STRATA_USE_HIP)
         static const int hip_kick_env = std::getenv("NCX_HIP_KICK") ? std::atoi(std::getenv("NCX_HIP_KICK")) : -1;
         const bool hip_kick = (hip_kick_env >= 0) ? (hip_kick_env != 0) : (arch.cls == ncx::ArchClass::RDNA4);
@@ -5497,6 +5497,11 @@ void Engine::forward(const int* ids, int T) {
     static const bool sh_early_on = std::getenv("NCX_SH_EARLY") ? std::atoi(std::getenv("NCX_SH_EARLY")) != 0 : NCX_MEGA_DEFAULT;
     bool sh_early_done = false;
     static const bool down_par_on = std::getenv("NCX_DOWN_PAR") ? std::atoi(std::getenv("NCX_DOWN_PAR")) != 0 : NCX_MEGA_DEFAULT;
+#if !defined(STRATA_USE_HIP)
+    static const bool route_first = std::getenv("NCX_ROUTE_FIRST") && std::atoi(std::getenv("NCX_ROUTE_FIRST")) != 0;
+#else
+    constexpr bool route_first = false;
+#endif
     auto shared_early = [&](Layer& l) {
         if (!sh_early_on || fuse_decode_ok(T) || (dbgp & 8)) return;
         if (!ffn_in_ready) nc_wide_read_rmsnorm(d_streams, l.f_read, l.ffn_norm, d_ffn_in, T, H, R, EPS, st, pack.is_gguf, nullptr);
@@ -5591,6 +5596,7 @@ void Engine::forward(const int* ids, int T) {
         // shortcut-MoE routed branch reads the PRE-mixer residual
         bool fr = false, dpar = false;
         if (l.ffn == 2) {
+            bool ids_posted = false;
             pmark("pre");
             fr = fuse_decode_ok(T) && !(dbgp & 16);
             if (fr) {  // wide read + norm + router GEMV + down GEMV in one launch (T == 1)
@@ -5630,10 +5636,25 @@ void Engine::forward(const int* ids, int T) {
                 CK(cudaEventRecord(ev_db, st));
                 std::swap(st, st3);
             }
+            auto submit_router = [&] {
+                bf16_linear(d_shortcut, l.gate, d_router, T, NEXP, H);
+                nc_moe_router_topk(d_router, l.router_bias, d_topk_ids, d_topk_wts, T, NEXP, TOPK, ROUTED_SCALE, true, st);
+            };
             if (ov) {
                 CK(cudaEventRecord(ev_fork, st));
                 tl(l, 0);
                 if (!spec_tail) {
+                    // A single GPU miss group needs ids but not the latent projection.
+                    // ev_ids still fences the prior layer; resident work still joins ev_db.
+                    if (route_first && arch.cls == ncx::ArchClass::ADA && use_wstep && !tier.full && !direct_pin_ok &&
+                        !cpool && early_on && d_tab_all && miss_stc && std::min(tier.nhot_active, tier.nscratch) >= T * TOPK) {
+                        submit_router();
+                        CK(cudaMemcpyAsync(h_ids, d_topk_ids, (size_t)T * TOPK * 4, cudaMemcpyDeviceToHost, st));
+                        CK(cudaEventRecord(ev_ids, st));
+                        ids_posted = true;
+                        static std::once_flag log_first;
+                        std::call_once(log_first, [T] { std::fprintf(stderr, "[ncx] NCX_ROUTE_FIRST: posted %d rows\n", T); });
+                    }
                     std::swap(st, st2);
                     CK(cudaStreamWaitEvent(st, ev_fork, 0));
                     mixer_body(l, fuse_mix_ffn); shared_early(l);
@@ -5642,10 +5663,7 @@ void Engine::forward(const int* ids, int T) {
                     std::swap(st, st2);
                 }
             }
-            if (!(dbgp & 16)) {
-            bf16_linear(d_shortcut, l.gate, d_router, T, NEXP, H);
-            nc_moe_router_topk(d_router, l.router_bias, d_topk_ids, d_topk_wts, T, NEXP, TOPK, ROUTED_SCALE, true, st);
-            }
+            if (!ids_posted && !(dbgp & 16)) submit_router();
             }
             pmark("moe_router");
             if (sub_cb) { sub_cb("shortcut", d_shortcut, (size_t)T * H * 2); sub_cb("router_f32", d_router, (size_t)T * NEXP * 4); sub_cb("topk_ids", d_topk_ids, (size_t)T * TOPK * 4); sub_cb("topk_wts", d_topk_wts, (size_t)T * TOPK * 4); }
@@ -5688,7 +5706,7 @@ void Engine::forward(const int* ids, int T) {
                 run_moe_pool(l, T, 5);
                 if (pp.redo) moe_tail(l, fr);
             } else {
-                run_moe_pool(l, T);
+                run_moe_pool(l, T, 0, ids_posted);
             }
             if (!defer_pool) {
                 pmark("moe_experts");
