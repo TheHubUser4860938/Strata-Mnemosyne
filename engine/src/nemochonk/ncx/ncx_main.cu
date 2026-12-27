@@ -585,8 +585,6 @@ struct Engine {
     long tl_n = 0;
     std::vector<ncx::ExpDesc> h_tab_all;
     std::vector<char> tab_dirty;
-    bool tab_pin = false;
-    int tab_next = 0;
 #if defined(STRATA_USE_HIP)
     // sp-hip 12-19: on the R9700 (Compact, bench 4096 + 128) the early launch costs decode 76.0 -> 27.5 tok/s (gen with short prompts 74 -> 72.7): off by default on HIP, NCX_EARLY=1 turns it on
     bool early_on = std::getenv("NCX_EARLY") != nullptr && std::atoi(std::getenv("NCX_EARLY")) != 0;
@@ -594,34 +592,20 @@ struct Engine {
     bool early_on = std::getenv("NCX_EARLY") == nullptr || std::atoi(std::getenv("NCX_EARLY")) != 0;
 #endif
     bool miss_stc = std::getenv("NCX_MISS_STC") == nullptr || std::atoi(std::getenv("NCX_MISS_STC")) != 0;  // sp-moe: miss copies of the early path go to the copy stream
-    void tab_build_layer(int slot, ncx::ExpDesc* row) {
+    void tab_build_layer(int slot) {
         for (int e = 0; e < NEXP; ++e) {
             const size_t g = (size_t)slot * NEXP + e;
             ncx::ExpDesc d = h_tab_meta[g];
             const int r = tier.res[g];
             d.base = (r >= 0 && r < tier.nhot_active) ? tier.d_pool + tier.slot_off[(size_t)r] : nullptr;
-            row[e] = d;
+            h_tab_all[g] = d;
         }
     }
-    void tab_flush(int slot, bool immediate = false) {
+    void tab_flush(int slot) {
         if (!d_tab_all || !tab_dirty[(size_t)slot]) return;
-        const bool pinned = immediate && tab_pin;
-        ncx::ExpDesc* row;
-        if (pinned) {
-            // Two dedicated rows: ROUTE_FIRST can record ev_ids before the current H2D.
-            // The phase-0 host wait after k-1 covers H2D k-2 before reuse at k.
-            row = h_tab_ring + (size_t)(16 + tab_next) * NEXP;
-            tab_next ^= 1;
-        } else {
-            row = h_tab_all.data() + (size_t)slot * NEXP;
-        }
-        tab_build_layer(slot, row);
-        CK(cudaMemcpyAsync(d_tab_all + (size_t)slot * NEXP, row, (size_t)NEXP * sizeof(ncx::ExpDesc), cudaMemcpyHostToDevice, st));
+        tab_build_layer(slot);
+        CK(cudaMemcpyAsync(d_tab_all + (size_t)slot * NEXP, h_tab_all.data() + (size_t)slot * NEXP, (size_t)NEXP * sizeof(ncx::ExpDesc), cudaMemcpyHostToDevice, st));
         tab_dirty[(size_t)slot] = 0;
-        if (pinned) {
-            static std::once_flag log_pin;
-            std::call_once(log_pin, [] { std::fprintf(stderr, "[ncx] NCX_TAB_PIN: staged resident table\n"); });
-        }
     }
     int* d_pairs = nullptr;         // pair list scratch
     // ---- sp-pp-pool: prefill with a borrowed big chunk ----
@@ -2195,11 +2179,7 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
     d_tab = dalloc<ncx::ExpDesc>(NEXP);
     CK(cudaMallocHost(&h_cpidx_pin, (size_t)std::max(Tmax, pp_max) * TOPK * 4));
     CK(cudaMallocHost(&h_ids, (size_t)std::max(Tmax, pp_max) * TOPK * 4));
-#if !defined(STRATA_USE_HIP)
-    const char* tab_pin_env = std::getenv("NCX_TAB_PIN");
-    tab_pin = arch.cls == ncx::ArchClass::ADA && !pack.is_gguf && tab_pin_env && std::atoi(tab_pin_env) != 0;
-#endif
-    CK(cudaMallocHost(&h_tab_ring, (size_t)(tab_pin ? 18 : 16) * NEXP * sizeof(ncx::ExpDesc)));
+    CK(cudaMallocHost(&h_tab_ring, (size_t)16 * NEXP * sizeof(ncx::ExpDesc)));
     CK(cudaMallocHost(&h_pairs_ring, (size_t)16 * 128 * sizeof(int)));
     used_scratch = 0;
     {
@@ -3382,7 +3362,7 @@ void Engine::setup_experts() {
     if (early_on && !peer) {
         d_tab_all = dalloc<ncx::ExpDesc>(total_experts);
         h_tab_all.assign(total_experts, ncx::ExpDesc{nullptr, 0, 0, 0, 0});
-        for (size_t sl = 0; sl < n_moe_layers; ++sl) tab_build_layer((int)sl, h_tab_all.data() + sl * NEXP);
+        for (size_t sl = 0; sl < n_moe_layers; ++sl) tab_build_layer((int)sl);
         CK(cudaMemcpy(d_tab_all, h_tab_all.data(), total_experts * sizeof(ncx::ExpDesc), cudaMemcpyHostToDevice));
     }
     // Zero-sync Tier-1 direct-mapped pinned RAM: when 100% of experts fit in VRAM hot slots + device-mapped pinned RAM,
@@ -4634,7 +4614,7 @@ void Engine::run_moe_pool(Layer& l, int T, int phase, bool ids_posted) {
             promo_pending[(size_t)l.moe_slot] = 0;
         }
         if (decode_like) {
-            tab_flush(l.moe_slot, phase == 0);
+            tab_flush(l.moe_slot);
         }
         pp.early = early_on && d_tab_all && decode_like && !peer && taps_dir.empty() && !sub_cb;
         if (!ids_posted) CK(cudaMemcpyAsync(h_ids, d_topk_ids, (size_t)P * 4, cudaMemcpyDeviceToHost, st));
