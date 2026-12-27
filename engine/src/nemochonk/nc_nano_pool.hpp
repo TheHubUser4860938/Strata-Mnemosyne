@@ -9,6 +9,11 @@
 
 namespace strata::nemochonk::nano::prefill {
 
+inline int checked_expert_capacity(int capacity) {
+    require(valid_expert_capacity(capacity),"unsupported expert capacity");
+    return capacity;
+}
+
 struct LiveExpert {
     RouteGroup route;
     SlabInfo info;
@@ -22,6 +27,7 @@ using ExpertBatch = std::vector<LiveExpert>;
 class DevicePool {
     Resources& mem_;
     const ModelPlan& model_;
+    const int capacity_;
     SlotState slots_;
     std::optional<ColdBacking> cold_;
     const bool single_, mapped_upload_;
@@ -72,11 +78,14 @@ class DevicePool {
         if (mapped_upload_) ++staged_;
     }
 
-    void validate(const ExpertWork& w) const {
+public:
+    // Check a leaf's allocation against the pool and the plan before any
+    // transfer, CPU publication or device submission, including short tails.
+    void validate(const ExpertWork& w,int capacity) const {
+        require(mem_.open && !active_ && valid_ && capacity==capacity_ &&
+                w.capacity()==capacity_ && w.valid_shape(single_),"invalid expert submission");
         const auto& m = slots_.view().layers.at(w.layer());
-        const auto n = size_t(w.rows()*routes);
-        require((w.rows()!=1 || single_) && m.policy==w.policy() && w.ids().size()==n && w.weights().size()==n &&
-                w.plan().pairs.size()==n && !w.plan().groups.empty(),"stale route batch");
+        require(m.policy==w.policy(),"stale route batch");
         int misses = 0;
         for (const auto& g : w.plan().groups) {
             const int hit = m.slots.at(g.expert);
@@ -94,11 +103,12 @@ class DevicePool {
         }
     }
 
-public:
     DevicePool(Resources& mem,const ModelPlan& model,SlotLimits limits,bool single=false,
                std::optional<PoolBudget> live=std::nullopt,uint64_t cold_limit=0,
-               const std::vector<uint64_t>& seed={},bool mapped_upload=false)
-        : mem_(mem),model_(model),slots_(layout(model,limits,live,seed)),
+               const std::vector<uint64_t>& seed={},bool mapped_upload=false,
+               int capacity=default_expert_capacity)
+        : mem_(mem),model_(model),capacity_(checked_expert_capacity(capacity)),
+          slots_(layout(model,limits,live,seed)),
           single_(single),mapped_upload_(mapped_upload) {
         require(mem_.open && mem_.blas,"pool requires a live arena");
         if (cold_limit) {
@@ -122,7 +132,7 @@ public:
     template<class Pool>
     std::optional<CpuPartial> submit_cold(Pool& cpu,const ExpertWork& work,
                                           const std::vector<uint16_t>& z) const {
-        require(mem_.open && !active_ && valid_,"invalid CPU submission");
+        validate(work,capacity_);
         return cold_ ? run_cold(cpu,*cold_,work,z) : run_cold(cpu,model_,work,z);
     }
 
@@ -141,12 +151,13 @@ public:
 
     std::optional<ExpertWork> plan(int layer,int rows,const std::vector<int32_t>& ids,
                                    const std::vector<float>& weights) {
-        if (!mem_.open || active_ || !valid_ || layer<0 || layer>=int(slots_.view().layers.size()))
+        if (!mem_.open || active_ || !valid_ || !valid_expert_rows(rows,capacity_,single_) ||
+            layer<0 || layer>=int(slots_.view().layers.size()))
             return std::nullopt;
         const auto& mapping = slots_.view().layers[layer];
         // Only a paged pool has ages, admissions or replaceable slots.
         if (mapping.policy==RoutePolicy::Split || rows!=1 || !single_) {
-            auto work = ExpertWork::make(mapping,layer,rows,ids,weights,single_);
+            auto work = ExpertWork::make(mapping,layer,rows,ids,weights,single_,capacity_);
             if (work && single_ && mapping.policy==RoutePolicy::Paged && !slots_.prefill(layer,ids))
                 return std::nullopt;
             return work;
@@ -160,13 +171,12 @@ public:
             if (g.side==RouteSide::Admit)
                 load(slots_.view().pool.at(g.slot),layer*experts+g.expert);
         valid_ = true;
-        return ExpertWork(RoutePolicy::Paged,layer,rows,ids,weights,std::move(*plan));
+        return ExpertWork(RoutePolicy::Paged,layer,rows,ids,weights,std::move(*plan),capacity_);
     }
 
     template<class F>
     void visit(const ExpertWork& work,F&& consume) {
-        require(mem_.open && !active_ && valid_,"invalid pool visit");
-        validate(work);
+        validate(work,capacity_);
         struct Visit {
             bool& flag;
             ~Visit() { flag = false; }

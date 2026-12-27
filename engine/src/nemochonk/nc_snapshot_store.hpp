@@ -59,6 +59,11 @@ class SnapshotStore {
         ::closedir(stream);
         return ok;
     }
+    bool admission(const std::string& slot, size_t bytes, std::string& file, std::string& err) const {
+        if (!name(slot, file, true, err)) return false;
+        if (!fits(file, bytes)) return fail(err, "snapshot quota exceeded or unreadable");
+        return true;
+    }
 public:
     SnapshotStore() = default;
     SnapshotStore(const SnapshotStore&) = delete;
@@ -80,10 +85,13 @@ public:
         budget = limit;
         return true;
     }
+    bool can_save(const std::string& slot, size_t encoded_bytes, std::string& err) const {
+        std::string file;
+        return admission(slot, encoded_bytes, file, err);
+    }
     bool save(const std::string& slot, const std::vector<uint8_t>& data, std::string& err) {
         std::string file;
-        if (!name(slot, file, true, err)) return false;
-        if (!fits(file, data.size())) return fail(err, "snapshot quota exceeded or unreadable");
+        if (!admission(slot, data.size(), file, err)) return false;
         const std::string tmp = ".pending-" + std::to_string(::getpid());
         int fd = ::openat(dir, tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (fd < 0) return fail(err, "cannot create temporary snapshot");

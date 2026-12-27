@@ -15,6 +15,9 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#if defined(NEMOCHONK_FULL) && defined(NC_NANO_SHARED)
+#include <stdexcept>
+#endif
 
 #include "../image/vae/safetensors_lite.hpp"
 #include "df14_q8_select.hpp" // DF14 selective-Q8 mode/scope/dispatch rules (pure CPU header, unchanged)
@@ -936,12 +939,36 @@ struct NcDFlash2 {
     std::vector<void*> allocs;
     size_t vram_bytes = 0;
 
+    // Only the shared proposal owner opts in. In particular, do not consume
+    // a legacy caller's CUDA launch status, even in a dual-path build.
+#if defined(NEMOCHONK_FULL) && defined(NC_NANO_SHARED)
+    bool checked_host = false, release_failed = false;
+    void host_status(int code, const char* op) const {
+        if (checked_host && code)
+            throw std::runtime_error(std::string("DFlash2: ") + op + " failed: " + std::to_string(code));
+    }
+    void launch_status() const {
+        if (checked_host) host_status(cudaGetLastError(), "kernel launch");
+    }
+    void release_status(int code, const char* op) noexcept {
+        if (checked_host && code) {
+            release_failed = true;
+            std::fprintf(stderr, "[nc] DFlash2: %s failed: %d\n", op, code);
+        }
+    }
+#else
+    static void host_status(int, const char*) {}
+    static void launch_status() {}
+    static void release_status(int, const char*) {}
+#endif
+    void free_device(void* p) { release_status(cudaFree(p), "cudaFree"); }
+
     ~NcDFlash2() { free_all(); }
 
     void free_all() {
-        if (cublas) { cublasDestroy(cublas); cublas = nullptr; }
+        if (cublas) { release_status(cublasDestroy(cublas), "cublasDestroy"); cublas = nullptr; }
         for (void* p : allocs) {
-            if (p) cudaFree(p);
+            if (p) free_device(p);
         }
         allocs.clear();
         layers.clear();
@@ -953,7 +980,7 @@ struct NcDFlash2 {
         d_x = d_xn = d_dyn = d_c = d_q = d_k = d_v = d_attn = d_proj = d_mg = d_mu = d_h_out = nullptr;
         d_prob = nullptr;
         d_part_m = d_part_l = d_part_acc = nullptr;
-        if (h_params) { cudaFreeHost(h_params); h_params = nullptr; }
+        if (h_params) { release_status(cudaFreeHost(h_params), "cudaFreeHost"); h_params = nullptr; }
         d_params = nullptr;
         kv_len = 0;
         vram_bytes = 0;
@@ -1064,24 +1091,24 @@ struct NcDFlash2 {
             }
             ce = cudaMemcpy(tmp, host_buf.data(), n * 2, cudaMemcpyHostToDevice);
             if (ce != cudaSuccess) {
-                cudaFree(tmp);
+                free_device(tmp);
                 err = std::string("NcDFlash2: q4 temp upload failed: ") + cudaGetErrorString(ce);
                 return false;
             }
             uint8_t* qp = dev_alloc<uint8_t>(n / 2, err);
             float* sp = qp ? dev_alloc<float>(n / 64, err) : nullptr;
-            if (!qp || !sp) { cudaFree(tmp); return false; }
+            if (!qp || !sp) { free_device(tmp); return false; }
             int* bad = nullptr;
             ce = cudaMalloc(&bad, sizeof(int));
             if (ce != cudaSuccess) {
-                cudaFree(tmp);
+                free_device(tmp);
                 err = std::string("NcDFlash2: q4 bad-flag alloc failed: ") + cudaGetErrorString(ce);
                 return false;
             }
             ce = cudaMemset(bad, 0, sizeof(int));
             if (ce != cudaSuccess) {
-                cudaFree(bad);
-                cudaFree(tmp);
+                free_device(bad);
+                free_device(tmp);
                 err = std::string("NcDFlash2: q4 bad-flag memset failed: ") + cudaGetErrorString(ce);
                 return false;
             }
@@ -1094,8 +1121,8 @@ struct NcDFlash2 {
             cudaError_t fe = cudaSuccess;
             if (qe == cudaSuccess)
                 fe = cudaMemcpy(&bad_host, bad, sizeof(int), cudaMemcpyDeviceToHost);
-            cudaFree(bad);
-            cudaFree(tmp);
+            free_device(bad);
+            free_device(tmp);
             if (qe != cudaSuccess) {
                 err = std::string("NcDFlash2: q4 quantize kernel failed: ") + cudaGetErrorString(qe);
                 return false;
@@ -1125,18 +1152,18 @@ struct NcDFlash2 {
             }
             ce = cudaMemcpy(tmp, host_buf.data(), n * 2, cudaMemcpyHostToDevice);
             if (ce != cudaSuccess) {
-                cudaFree(tmp);
+                free_device(tmp);
                 err = std::string("NcDFlash2: q8 temp upload failed: ") + cudaGetErrorString(ce);
                 return false;
             }
             int8_t* qp = dev_alloc<int8_t>(n, err);
             float* sp = qp ? dev_alloc<float>(n / 64, err) : nullptr;
-            if (!qp || !sp) { cudaFree(tmp); return false; }
+            if (!qp || !sp) { free_device(tmp); return false; }
             const size_t ng = n / 64;
             k_df2_quant_q8_g64<<<(unsigned)((ng + 255) / 256), 256>>>(tmp, qp, sp, ng);
             ce = cudaGetLastError(); // launch status
             if (ce == cudaSuccess) ce = cudaDeviceSynchronize();
-            cudaFree(tmp);
+            free_device(tmp);
             if (ce != cudaSuccess) {
                 err = std::string("NcDFlash2: q8 quantize kernel failed: ") + cudaGetErrorString(ce);
                 return false;
@@ -1415,7 +1442,7 @@ struct NcDFlash2 {
 
     void gemm_bf16(const __nv_bfloat16* W, const __nv_bfloat16* X, __nv_bfloat16* Y,
                    int M_out, int N_tok, int K_in, cudaStream_t stream) {
-        cublasSetStream(cublas, stream);
+        host_status(cublasSetStream(cublas, stream), "cublasSetStream");
         if (df15_q4::is_q4(quant_mode)) {
             // DF15 selective Q4: a quantized weight may only run the fused
             // Q4 N=16 kernel. Any other shape aborts loudly instead of
@@ -1444,6 +1471,7 @@ struct NcDFlash2 {
                 }
                 k_df2_gemm_q4_g64_n16<<<(M_out + 3) / 4, 128, 0, stream>>>(
                     reinterpret_cast<const uint8_t*>(W), it->second.scale, X, Y, M_out, K_in);
+                launch_status();
                 return;
             }
             // Not quantized (fc, k/v projections, selector, norms): BF16 cuBLAS below.
@@ -1472,6 +1500,7 @@ struct NcDFlash2 {
                 }
                 k_df2_gemm_q8_g64_n16<<<(M_out + 3) / 4, 128, 0, stream>>>(
                     reinterpret_cast<const int8_t*>(W), it->second.scale, X, Y, M_out, K_in);
+                launch_status();
                 return;
             }
             // Not quantized (fc, k/v projections, selector, norms): BF16 cuBLAS below.
@@ -1481,6 +1510,7 @@ struct NcDFlash2 {
                 if (N_tok == 16 && (K_in & 511) == 0 && M_out > 0) {
                     k_df2_gemm_q8_g64_n16<<<(M_out + 3) / 4, 128, 0, stream>>>(
                         reinterpret_cast<const int8_t*>(W), it->second.scale, X, Y, M_out, K_in);
+                    launch_status();
                     return;
                 }
                 if (!d_wscratch) {
@@ -1494,18 +1524,19 @@ struct NcDFlash2 {
                 const size_t n = it->second.n;
                 k_df2_dequant_q8_g64<<<(unsigned)((n + 255) / 256), 256, 0, stream>>>(
                     reinterpret_cast<const int8_t*>(W), it->second.scale, d_wscratch, n);
+                launch_status();
                 W = d_wscratch;
             }
         }
         float alpha = 1.0f, beta = 0.0f;
-        cublasGemmEx(cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+        host_status(cublasGemmEx(cublas, CUBLAS_OP_T, CUBLAS_OP_N,
                      M_out, N_tok, K_in,
                      &alpha,
                      W, CUDA_R_16BF, K_in,
                      X, CUDA_R_16BF, K_in,
                      &beta,
                      Y, CUDA_R_16BF, M_out,
-                     CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
+                     CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP), "cublasGemmEx");
     }
 
     // Ingest n_cap captured taps (positions pos0 .. pos0 + n_cap - 1) into the 5-layer KV rings.
@@ -1517,6 +1548,7 @@ struct NcDFlash2 {
             const int n = std::min(ingest_tile, n_cap - off);
             gemm_bf16(fc_weight, taps + (size_t)off * 5 * H, d_ctx_tmp, H, n, 5 * H, stream);
             k_df2_rmsnorm_bf16<<<n, 256, 0, stream>>>(d_ctx_tmp, hidden_norm, d_ctx, n, H, rms_eps);
+            launch_status();
             for (int l = 0; l < n_layers; ++l) {
                 const auto& L = layers[(size_t)l];
                 const int skip = std::max(0, n_cap - L.window - off);
@@ -1530,6 +1562,7 @@ struct NcDFlash2 {
                 k_df2_kv_ingest_write<<<dim3(rows, n_kv_heads), head_dim, 0, stream>>>(
                     d_k_ing + first, d_v_ing + first, L.k_norm, L.k_ring, L.v_ring,
                     rows, n_kv_heads, head_dim, pos0 + off + skip, L.window, rope_theta, rms_eps, l != no_rope_layer);
+                launch_status();
             }
         }
         kv_len = pos0 + n_cap;
@@ -1539,7 +1572,8 @@ struct NcDFlash2 {
     void set_pos(int anchor_pos, cudaStream_t stream) {
         h_params[0] = anchor_pos;
         h_params[1] = kv_len;
-        cudaMemcpyAsync(d_params, h_params, 2 * sizeof(int), cudaMemcpyHostToDevice, stream);
+        host_status(cudaMemcpyAsync(d_params, h_params, 2 * sizeof(int), cudaMemcpyHostToDevice, stream),
+                    "cudaMemcpyAsync(position)");
     }
 
     // Run 5-layer DFlash2 forward on d_x[0..block_size-1] (already filled with [embed(anchor), embed(mask)...]).
@@ -1553,8 +1587,10 @@ struct NcDFlash2 {
             const auto& L = layers[(size_t)l];
             // Attention sublayer with 4-tap dynamic causal conv
             k_df2_rmsnorm_bf16<<<T, 256, 0, stream>>>(d_x, L.attn_norm, d_xn, T, H, rms_eps);
+            launch_status();
             gemm_bf16(L.conv_a_proj, d_xn, d_dyn, conv_dyn_dim, T, H, stream);
             k_df2_conv4_pre<<<T, 256, 0, stream>>>(d_xn, d_dyn, L.conv_a_base, d_c, T, H, conv_group_size);
+            launch_status();
 
             gemm_bf16(L.wq, d_c, d_q, q_dim, T, H, stream);
             gemm_bf16(L.wk, d_c, d_k, kv_dim, T, H, stream);
@@ -1563,30 +1599,39 @@ struct NcDFlash2 {
             bool rope = (l != no_rope_layer);
             k_df2_qk_norm_rope<<<dim3(T, n_heads + n_kv_heads), head_dim, 0, stream>>>(
                 d_q, d_k, L.q_norm, L.k_norm, T, n_heads, n_kv_heads, head_dim, d_params, rope_theta, rms_eps, rope);
+            launch_status();
 
             k_df2_ring_attn_part<<<dim3(T, n_heads, max_split), 128, 0, stream>>>(
                 d_q, L.k_ring, L.v_ring, d_k, d_v, d_part_m, d_part_l, d_part_acc,
                 T, d_params, L.window, max_split, n_heads, n_kv_heads, head_dim);
+            launch_status();
             k_df2_ring_attn_merge<<<dim3(T, n_heads), head_dim, 0, stream>>>(
                 d_part_m, d_part_l, d_part_acc, d_attn, T, max_split, n_heads, head_dim);
+            launch_status();
 
             gemm_bf16(L.wo, d_attn, d_proj, H, T, q_dim, stream);
             k_df2_conv4_post_add<<<T, 256, 0, stream>>>(d_proj, d_dyn, L.conv_a_base, d_x, T, H, conv_group_size);
+            launch_status();
 
             // MLP sublayer with 4-tap dynamic causal conv
             k_df2_rmsnorm_bf16<<<T, 256, 0, stream>>>(d_x, L.post_norm, d_xn, T, H, rms_eps);
+            launch_status();
             gemm_bf16(L.conv_f_proj, d_xn, d_dyn, conv_dyn_dim, T, H, stream);
             k_df2_conv4_pre<<<T, 256, 0, stream>>>(d_xn, d_dyn, L.conv_f_base, d_c, T, H, conv_group_size);
+            launch_status();
 
             gemm_bf16(L.wg, d_c, d_mg, I, T, H, stream);
             gemm_bf16(L.wu, d_c, d_mu, I, T, H, stream);
             k_df2_swiglu<<<(T * I + 255) / 256, 256, 0, stream>>>(d_mg, d_mu, d_mg, T * I);
+            launch_status();
             gemm_bf16(L.wd, d_mg, d_proj, H, T, I, stream);
             k_df2_conv4_post_add<<<T, 256, 0, stream>>>(d_proj, d_dyn, L.conv_f_base, d_x, T, H, conv_group_size);
+            launch_status();
         }
 
         // Final norm -> d_h_out[0..T-1]
         k_df2_rmsnorm_bf16<<<T, 256, 0, stream>>>(d_x, norm, d_h_out, T, H, rms_eps);
+        launch_status();
     }
 };
 

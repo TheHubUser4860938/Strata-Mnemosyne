@@ -1,6 +1,7 @@
 // Host only. Defer every descriptor and payload read until wait, including
 // during unwinding. No timing assumptions or background threads.
 #include "nc_nano_overlap.hpp"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -59,7 +60,7 @@ struct HostPool {
     }
 };
 
-ExpertWork batch(int rows,int hot,RoutePolicy policy=RoutePolicy::Split) {
+ExpertWork batch(int rows,int hot,RoutePolicy policy=RoutePolicy::Split,int capacity=31) {
     RouteLayout layout{policy,hot,policy==RoutePolicy::Split ? 0 : 2,{}};
     layout.slots.fill(-1);
     for (int i=0; i<hot; ++i) layout.slots[i] = i;
@@ -69,7 +70,7 @@ ExpertWork batch(int rows,int hot,RoutePolicy policy=RoutePolicy::Split) {
         ids.push_back(routes-1-j%routes);
         weights.push_back(float(j+1)/128.f);
     }
-    auto work = ExpertWork::make(layout,0,rows,ids,weights,true);
+    auto work = ExpertWork::make(layout,0,rows,ids,weights,true,capacity);
     CHECK(work);
     return std::move(*work);
 }
@@ -87,6 +88,7 @@ struct Deferred {
     const float* input = nullptr;
     float* output = nullptr;
     int count = 0, rows = 0;
+    int expected_rows = 9, cold_ranks = 1;
 
     int num_threads() const { return workers; }
     Reduction reduction() const { return mode; }
@@ -95,7 +97,7 @@ struct Deferred {
                             volatile uint32_t* signal=nullptr,uint32_t value=0) {
         CHECK(events.empty() && !signal && !value);
         CHECK(width==latent && inner==intermediate && clamp==16.f);
-        CHECK((tokens==9 && n==2) || (tokens==1 && n==routes));
+        CHECK(tokens==expected_rows && n==cold_ranks*((tokens+7)/8));
         groups = g;
         input = in;
         output = out;
@@ -110,18 +112,19 @@ struct Deferred {
     }
     void wait_groups_async() noexcept {
         CHECK(events==(fail_start ? "S" : "SR"));
+        const int chunks = (rows+7)/8;
         for (int i=0; i<count; ++i) {
-            // Nine rows: rank zero in groups of 8+1. One row: all ranks.
-            const int rank = rows==1 ? i : 0;
+            const int rank = i/chunks;
+            const int first = (i%chunks)*8;
             const int id = routes-1-rank;
             const auto& g = groups[i];
-            CHECK(g.fmt==ExpertFmt::MXFP4 && g.count==(rows==9 && !i ? 8 : 1));
+            CHECK(g.fmt==ExpertFmt::MXFP4 && g.count==std::min(8,rows-first));
             CHECK(g.w1_packed && g.w1_packed==src.loaded[id]);
             CHECK(g.w1_scale==g.w1_packed+packed && g.w2_packed==g.w1_packed+side);
             CHECK(g.w2_scale==g.w2_packed+packed);
             CHECK(g.w1_packed[0]==id+1 && g.w2_scale[scales-1]==id+1);
             for (int j=0; j<g.count; ++j) {
-                const int row = rows==1 ? 0 : 8*i+j;
+                const int row = first+j;
                 CHECK(g.token_idx[j]==row && g.weight[j]==float(row*routes+rank+1)/128.f);
             }
         }
@@ -181,6 +184,22 @@ int main() {
     CHECK(idle && cpu.events=="R" && !idle->tasks && !idle->groups && !idle->bytes);
     CHECK(idle->sum==std::vector<float>(z.size()) && idle->input.back()==-2.f);
     cpu.events.clear();
+    for (int rows : {31,32,33,63,64}) {
+        const int capacity = rows<=32 ? rows : 64;
+        cpu.expected_rows = rows;
+        cpu.cold_ranks = rows==64 ? routes : 2;
+        const auto work = batch(rows,routes-cpu.cold_ranks,RoutePolicy::Split,capacity);
+        std::vector<uint16_t> input(rows*latent-1,0x3f80);
+        CHECK(!submit_cold_overlap(pool,cpu,work,input,issue) && cpu.events.empty());
+        input.push_back(0xc000);
+        const auto part = submit_cold_overlap(pool,cpu,work,input,issue);
+        CHECK(part && cpu.events=="SRW" && part->tasks==rows*cpu.cold_ranks);
+        CHECK(part->groups==((rows+7)/8)*cpu.cold_ranks && part->bytes==slab*cpu.cold_ranks);
+        CHECK(part->sum.size()==input.size() && part->sum.back()==float(part->groups));
+        cpu.events.clear();
+    }
+    cpu.expected_rows = 1;
+    cpu.cold_ranks = routes;
     cpu.workers = 1;
     cpu.mode = Reduction::Dynamic;
     z.resize(latent);

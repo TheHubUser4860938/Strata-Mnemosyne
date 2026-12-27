@@ -1,5 +1,7 @@
 // CPU-only. Exercise slot pressure without requiring a model or CUDA.
 #include "nc_nano_slots.hpp"
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -200,6 +202,81 @@ void check_paged() {
     p = place_experts(*lim,sizes,prior);
     CHECK(p && p->bytes==106*MiB && p->layers[0].resident==18);
 }
+
+void check_prefill(P policy) {
+    const bool split = policy==P::Split;
+    const int scratch = split ? 0 : 4;
+    constexpr int hot = 9;
+    auto state = SlotState::make({policy,split ? hot : 0,scratch,(28*hot+uint64_t(scratch))*32},
+                                 std::vector<uint32_t>(28*experts,32),{});
+    CHECK(state);
+    for (int rows : {31,32,33,63,64}) {
+        const int capacity = rows<=32 ? rows : 64;
+        std::vector<int32_t> ids;
+        std::array<std::vector<int>,15> ranks;
+        // First touches descend. Displace expert 2 in the last five rows:
+        // six misses reuse both scratch halves, nine hits can cover >512 pairs.
+        for (int r=0;r<rows;++r) {
+            for (int j=0;j<routes;++j) {
+                int e = (r+routes-1-j)%routes;
+                if (e==2 && r>=rows-5) e = 10+r-(rows-5);
+                ranks[e].push_back(int(ids.size()));
+                ids.push_back(e);
+            }
+        }
+        std::vector<float> weights(ids.size(),0.1f);
+        weights.back() = 0.f; // still a rank
+        std::vector<int> contributions(rows);
+        for (int layer=0;layer<28;++layer) {
+            const auto& m = state->view().layers[layer];
+            const auto plan = plan_routes(m,rows,ids.data(),ids.size(),weights.data(),weights.size(),
+                                          false,capacity);
+            CHECK(plan && plan->pairs.size()==ids.size());
+            const auto clock = state->clock();
+            if (!split) {
+                CHECK(state->prefill(layer,ids) && state->clock()==clock+hot);
+                for (int e=0;e<hot;++e) CHECK(state->last().at(m.slots[e])==clock+e);
+            }
+            constexpr int split_order[] = {8,7,6,5,4,3,1,0,2,9,10,11,12,13,14};
+            int cursor = 0;
+            size_t group = 0;
+            for (int k=0;k<15;++k) {
+                const int e = split ? split_order[k] : k;
+                if (k==hot && rows>=63) CHECK(cursor>512);
+                const int n = int(ranks[e].size());
+                for (int start=0;start<n;) {
+                    CHECK(group<plan->groups.size());
+                    const auto& g = plan->groups[group++];
+                    CHECK(g.expert==e && g.begin==cursor && g.count==(split ? std::min(8,n-start) : n));
+                    const auto* slot = state->view().resolve(layer,g.slot);
+                    if (e<hot) {
+                        CHECK(g.side==RouteSide::Resident && g.wave==-1 && g.slot==m.slots[e]);
+                        CHECK(slot && slot->occupant==layer*experts+e);
+                    } else if (split) {
+                        CHECK(g.side==RouteSide::Cpu && g.wave==-1 && g.slot==-1 && !slot);
+                    } else {
+                        CHECK(g.side==RouteSide::Scratch && g.wave==(e-hot)/2);
+                        CHECK(g.slot==m.resident+(e-hot)%4 && slot && slot->occupant==-1);
+                    }
+                    for (int j=0;j<g.count;++j) {
+                        const int p = plan->pairs[cursor++];
+                        CHECK(p==ranks[e][start+j]);
+                        ++contributions[p/routes];
+                    }
+                    start += g.count;
+                }
+            }
+            CHECK(group==plan->groups.size() && cursor==rows*routes);
+        }
+        for (int n : contributions) CHECK(n==280);
+        const auto clock = state->clock();
+        const auto last = state->last();
+        ids.back() = ids[ids.size()-routes];
+        CHECK(!plan_routes(state->view().layers[0],rows,ids.data(),ids.size(),weights.data(),
+                           weights.size(),false,capacity));
+        CHECK(!state->prefill(0,ids) && state->clock()==clock && state->last()==last);
+    }
+}
 } // namespace
 
 int main() {
@@ -207,6 +284,8 @@ int main() {
     check_growth();
     check_split();
     check_paged();
+    check_prefill(P::Split);
+    check_prefill(P::Paged);
     const std::vector<uint32_t> sizes(28*experts,32);
     std::vector<int32_t> ids{9,8,7,6,5,4,3,2,1,0};
     std::vector<float> weights(routes,0.316f);

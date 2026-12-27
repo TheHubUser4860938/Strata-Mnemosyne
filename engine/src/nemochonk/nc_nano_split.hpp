@@ -16,9 +16,8 @@ struct SplitCounts {
 // may share a launch only among groups that write disjoint token rows.
 // The host worker has a separate FP32 partial. It is added once, last.
 class SplitLeaf {
-    static constexpr int max_rows = 31;
-    static constexpr int max_tasks = max_rows*routes;
     Resources& mem_;
+    const int capacity_;
     GpuExpertGroup* groups_;
     int32_t* tokens_;
     float *weights_, *sum_, *cpu_;
@@ -67,11 +66,12 @@ class SplitLeaf {
 public:
     SplitCounts counts() const { return counts_; }
 
-    explicit SplitLeaf(Resources& mem,bool single=false)
-        : mem_(mem), groups_(mem.allocate<GpuExpertGroup>(max_tasks)),
-          tokens_(mem.allocate<int32_t>(max_tasks)), weights_(mem.allocate<float>(max_tasks)),
-          sum_(mem.allocate<float>(max_rows*latent)), cpu_(mem.allocate<float>(max_rows*latent)),
-          inter_(mem.allocate<BF>(max_tasks*intermediate)),
+    explicit SplitLeaf(Resources& mem,bool single=false,int capacity=default_expert_capacity)
+        : mem_(mem), capacity_(checked_expert_capacity(capacity)),
+          groups_(mem.allocate<GpuExpertGroup>(capacity_*routes)),
+          tokens_(mem.allocate<int32_t>(capacity_*routes)), weights_(mem.allocate<float>(capacity_*routes)),
+          sum_(mem.allocate<float>(capacity_*latent)), cpu_(mem.allocate<float>(capacity_*latent)),
+          inter_(mem.allocate<BF>(capacity_*routes*intermediate)),
           pointers_(single ? mem.allocate<const uint8_t*>(4*routes) : nullptr),
           partials_(single ? mem.allocate<float>(routes*latent) : nullptr) {}
     SplitLeaf(const SplitLeaf&) = delete;
@@ -84,6 +84,7 @@ public:
                         const BF* z,int block,Observer* observer,
                         bool ordered_batches=false,bool overlap=false) {
         require(mem_.open && work.policy()==RoutePolicy::Split,"split leaf unavailable");
+        pool.validate(work,capacity_);
         const int rows = work.rows();
         require(rows!=1 || (pointers_ && partials_),"split continuation disabled");
         std::vector<uint16_t> input(rows*latent);
@@ -100,7 +101,7 @@ public:
             else observer->op(block,"gpu",leaf,rows,n,k,false);
         };
         int hot = 0;
-        const auto consume = [&](const ExpertBatch& batch) {
+        const auto consume = [&](const ExpertBatch& batch,const auto& schedule) {
             if (rows==1) {
                 require(!hot,"unexpected second resident batch");
                 step(batch,work,z);
@@ -126,7 +127,6 @@ public:
 
             // Only descriptors move. Both non-TC kernels address the full
             // intermediate by global pair offset, even for nonadjacent groups.
-            const auto schedule = ordered_batches ? resident_batches(work) : std::nullopt;
             const int n = int(batch.size());
             require(!ordered_batches || (schedule && schedule->num_groups==n && schedule->largest==largest),
                     "resident batch mismatch");
@@ -168,7 +168,12 @@ public:
         };
         const auto issue = [&] {
             check(cudaMemsetAsync(sum_,0,bytes,mem_.stream));
-            pool.visit(work,consume);
+            pool.visit(work,[&](const ExpertBatch& batch) {
+                if (!ordered_batches || rows==1) consume(batch,std::optional<ResidentBatches>{});
+                else if (capacity_==32) consume(batch,resident_batches<32>(work));
+                else if (capacity_==64) consume(batch,resident_batches<64>(work));
+                else consume(batch,resident_batches(work));
+            });
         };
 
         std::optional<CpuPartial> part;

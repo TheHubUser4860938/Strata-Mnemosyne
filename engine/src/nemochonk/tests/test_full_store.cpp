@@ -45,7 +45,7 @@ int main() {
     fs::path root = made; ::chmod(root.c_str(), 0700);
     std::string e; std::vector<std::uint8_t> out; const std::vector<std::uint8_t> one{1};
 
-    { nc_full::SnapshotStore s; CHECK_FAIL(s.save("x", one, e)); CHECK_FAIL(s.load("x", out, e)); CHECK_FAIL(s.erase("x", e)); }
+    { nc_full::SnapshotStore s; CHECK_FAIL(s.save("x", one, e)); CHECK_FAIL(s.can_save("x", one.size(), e)); CHECK_FAIL(s.load("x", out, e)); CHECK_FAIL(s.erase("x", e)); }
     auto reg = root / "file"; CHECK(write_raw(reg, {1}));
     { nc_full::SnapshotStore s; CHECK_FAIL(s.open(reg.string(), 1024, e)); }
     auto pub = sub(root, "pub", 0755);
@@ -58,10 +58,11 @@ int main() {
     auto d1 = sub(root, "basic");
     { nc_full::SnapshotStore s; CHECK(s.open(d1.string(), 1u << 20, e));
       const std::vector<std::string> bad{"", std::string(65, 'a'), "..", "../x", "a/b", "a\\b", "a.bin", "a b", std::string("a\0b", 3)};
-      for (const auto& n : bad) { CHECK_FAIL(s.save(n, one, e)); CHECK_FAIL(s.load(n, out, e)); CHECK_FAIL(s.erase(n, e)); }
+      for (const auto& n : bad) { CHECK_FAIL(s.save(n, one, e)); CHECK_FAIL(s.can_save(n, one.size(), e)); CHECK_FAIL(s.load(n, out, e)); CHECK_FAIL(s.erase(n, e)); }
       CHECK(fs::is_empty(d1)); CHECK(!lexists(root / "x.bin"));
       std::vector<std::uint8_t> bin(1024);
       for (std::size_t i = 0; i < bin.size(); ++i) bin[i] = (std::uint8_t)i;
+      CHECK(s.can_save("a", bin.size(), e)); CHECK(!lexists(d1 / "a.bin"));
       CHECK(s.save("a", bin, e)); CHECK(read_raw(d1 / "a.bin") == bin);
       CHECK(s.load("a", out, e) && out == bin);
       CHECK(s.save(std::string(64, 'Z'), {0}, e));
@@ -70,7 +71,13 @@ int main() {
 
     auto d2 = sub(root, "quota");
     { nc_full::SnapshotStore s; CHECK(s.open(d2.string(), 10, e));
+      CHECK(s.can_save("slot", 10, e)); CHECK(!lexists(d2 / "slot.bin"));
+      CHECK_FAIL(s.can_save("slot", 11, e)); CHECK(!lexists(d2 / "slot.bin"));
       CHECK(s.save("slot", fill(10, 'B'), e));
+      CHECK(s.can_save("slot", 10, e));
+      CHECK_FAIL(s.can_save("slot", 11, e));
+      CHECK_FAIL(s.can_save("other", 1, e)); CHECK(!lexists(d2 / "other.bin"));
+      CHECK(s.load("slot", out, e) && out == fill(10, 'B'));
       CHECK_FAIL(s.save("slot", fill(11, 'E'), e));
       CHECK(s.load("slot", out, e) && out == fill(10, 'B'));
       CHECK_FAIL(s.save("other", fill(1, 'x'), e)); CHECK(!lexists(d2 / "other.bin")); CHECK_FAIL(s.load("other", out, e));
@@ -100,12 +107,24 @@ int main() {
     fs::create_symlink(victim, d5 / "link.bin"); CHECK(fs::is_symlink(d5 / "link.bin"));
     auto broken = scen / "nope.bin"; fs::create_symlink(broken, d5 / "broken.bin");
     { nc_full::SnapshotStore s; CHECK(s.open(d5.string(), 1u << 20, e));
-      CHECK_FAIL(s.load("link", out, e)); CHECK_FAIL(s.save("link", fill(3, 'Z'), e)); CHECK_FAIL(s.erase("link", e));
+      CHECK_FAIL(s.load("link", out, e)); CHECK_FAIL(s.can_save("link", 3, e)); CHECK_FAIL(s.save("link", fill(3, 'Z'), e)); CHECK_FAIL(s.erase("link", e));
       CHECK(read_raw(victim) == victim_data); CHECK(fs::is_symlink(d5 / "link.bin"));
-      CHECK_FAIL(s.save("broken", fill(3, 'Z'), e)); CHECK(!lexists(broken));
+      CHECK_FAIL(s.can_save("broken", 3, e)); CHECK_FAIL(s.save("broken", fill(3, 'Z'), e)); CHECK(!lexists(broken));
       CHECK_FAIL(s.load("../victim", out, e)); CHECK_FAIL(s.erase("../victim", e));
       CHECK(read_raw(victim) == victim_data);
+      CHECK(s.can_save("ok", 1, e)); CHECK(!lexists(d5 / "ok.bin"));
       CHECK(s.save("ok", {7}, e)); CHECK(s.load("ok", out, e) && out == std::vector<std::uint8_t>{7});
+    }
+
+    auto d6 = sub(root, "stale");
+    { nc_full::SnapshotStore s; CHECK(s.open(d6.string(), 10, e));
+      CHECK(s.save("a", fill(4, 'A'), e));
+      CHECK(s.can_save("a", 10, e));
+      CHECK(s.save("b", fill(4, 'B'), e));
+      CHECK_FAIL(s.can_save("a", 10, e));
+      CHECK_FAIL(s.save("a", fill(10, 'Z'), e));
+      CHECK(s.load("a", out, e) && out == fill(4, 'A'));
+      CHECK(s.load("b", out, e) && out == fill(4, 'B'));
     }
 
     std::error_code ec; fs::remove_all(root, ec);

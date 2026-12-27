@@ -16,30 +16,38 @@ namespace prefill { class DevicePool; }
 class ExpertWork {
     friend class prefill::DevicePool;
     RoutePolicy policy_;
-    int layer_, rows_;
+    int layer_, rows_, capacity_;
     std::vector<int32_t> ids_;
     std::vector<float> weights_;
     RoutePlan plan_;
 
     ExpertWork(RoutePolicy policy,int layer,int rows,const std::vector<int32_t>& ids,
-               const std::vector<float>& weights,RoutePlan plan)
-        : policy_(policy), layer_(layer), rows_(rows), ids_(ids), weights_(weights),
+               const std::vector<float>& weights,RoutePlan plan,int capacity)
+        : policy_(policy), layer_(layer), rows_(rows), capacity_(capacity), ids_(ids), weights_(weights),
           plan_(std::move(plan)) {}
 
 public:
     static std::optional<ExpertWork> make(const RouteLayout& layout,int layer,int rows,
                                           const std::vector<int32_t>& ids,
                                           const std::vector<float>& weights,
-                                          bool allow_single_split=false) {
+                                          bool allow_single_split=false,
+                                          int capacity=default_expert_capacity) {
         if (layer < 0 || layer >= 28) return std::nullopt;
         auto plan = plan_routes(layout,rows,ids.data(),ids.size(),weights.data(),weights.size(),
-                                allow_single_split);
+                                allow_single_split,capacity);
         if (!plan) return std::nullopt;
-        return ExpertWork(layout.policy,layer,rows,ids,weights,std::move(*plan));
+        return ExpertWork(layout.policy,layer,rows,ids,weights,std::move(*plan),capacity);
     }
     RoutePolicy policy() const { return policy_; }
     int layer() const { return layer_; }
     int rows() const { return rows_; }
+    int capacity() const { return capacity_; }
+    bool valid_shape(bool single=false) const {
+        if (!valid_expert_rows(rows_,capacity_,single)) return false;
+        const auto n = size_t(rows_*routes);
+        return ids_.size()==n && weights_.size()==n && plan_.pairs.size()==n &&
+               !plan_.groups.empty() && plan_.groups.size()<=n;
+    }
     const auto& plan() const { return plan_; }
     const auto& ids() const { return ids_; }
     const auto& weights() const { return weights_; }
@@ -66,7 +74,7 @@ std::optional<CpuPartial> run_cold(Pool& pool,const Source& source,const ExpertW
     const bool fixed = (workers == 7 || workers == 8) &&
                        pool.reduction() == CpuMxfp4Pool::Reduction::Ordered;
     if (work.policy() != RoutePolicy::Split || (workers != 1 && !fixed) ||
-        work.ids().size() != size_t(work.rows()*routes) ||
+        !work.valid_shape(true) ||
         z.size() != size_t(work.rows()*latent)) return std::nullopt;
     CpuPartial out;
     out.input.reserve(z.size());

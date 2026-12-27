@@ -11,6 +11,16 @@ namespace strata::nemochonk::nano {
 enum class RoutePolicy { Split, Paged };
 enum class RouteSide { Resident, Cpu, Scratch, Admit };
 
+// Capacity is the allocation width, not a request to pad a short tail.
+// Validate it before multiplying rows by routes or any matrix stride.
+constexpr int default_expert_capacity = 31;
+constexpr bool valid_expert_capacity(int capacity) {
+    return capacity==default_expert_capacity || capacity==32 || capacity==64;
+}
+constexpr bool valid_expert_rows(int rows,int capacity,bool single=false) {
+    return valid_expert_capacity(capacity) && ((single && rows==1) || (rows>=9 && rows<=capacity));
+}
+
 struct RouteLayout {
     RoutePolicy policy;
     int resident, scratch;  // slot bounds, not this layer's hit counts
@@ -49,12 +59,13 @@ struct RoutePlan {
 inline std::optional<RoutePlan> plan_routes(const RouteLayout& m, int rows,
                                              const int32_t* ids, size_t num_ids,
                                              const float* weights, size_t num_weights,
-                                             bool allow_single_split = false) {
+                                             bool allow_single_split = false,
+                                             int capacity = default_expert_capacity) {
     // At one row all counts tie. The stable order below is exactly
     // the resident subsequence followed by the CPU subsequence.
     // Paged continuations instead need the stateful SlotState::decode.
-    const bool step = allow_single_split && rows == 1 && m.policy == RoutePolicy::Split;
-    if ((!step && rows < 9) || rows > 31 || !ids || !weights ||
+    if (!valid_expert_rows(rows,capacity,allow_single_split && m.policy==RoutePolicy::Split) ||
+        !ids || !weights ||
         num_ids != size_t(rows*routes) || num_weights != num_ids ||
         reinterpret_cast<uintptr_t>(ids) % alignof(int32_t) ||
         reinterpret_cast<uintptr_t>(weights) % alignof(float) || !m.valid()) return std::nullopt;

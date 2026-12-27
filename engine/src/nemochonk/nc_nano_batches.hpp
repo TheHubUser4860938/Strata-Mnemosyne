@@ -9,22 +9,29 @@ namespace strata::nemochonk::nano {
 
 // Permute only the first ExpertBatch's descriptors. Each launch takes a
 // slice of order, retaining the original global pair offsets and largest.
-struct ResidentBatches {
-    static constexpr int max_rows = 31, max_groups = max_rows*routes;
+// Keep the original 31-row scratch on the default path. A single expert
+// can occupy several descriptors, so 512 experts is not a group bound.
+template<int Capacity>
+struct ResidentBatchStorage {
+    static_assert(valid_expert_capacity(Capacity));
+    static constexpr int max_rows = Capacity, max_groups = max_rows*routes;
     struct Batch { int begin, count, tasks; }; // range of ordinals, sum of group counts
     int num_groups = 0, num_batches = 0, largest = 0;
     std::array<int,max_groups> order{};
     std::array<Batch,max_groups> batches{};
 };
+using ResidentBatches = ResidentBatchStorage<default_expert_capacity>;
 
-inline std::optional<ResidentBatches> resident_batches(const ExpertWork& work) {
-    if (work.policy()!=RoutePolicy::Split || work.rows()<9 || work.rows()>ResidentBatches::max_rows)
+template<int Capacity=default_expert_capacity>
+inline std::optional<ResidentBatchStorage<Capacity>> resident_batches(const ExpertWork& work) {
+    if (work.policy()!=RoutePolicy::Split || work.capacity()!=Capacity || !work.valid_shape())
         return std::nullopt;
 
-    std::optional<ResidentBatches> result(std::in_place);
+    using Storage = ResidentBatchStorage<Capacity>;
+    std::optional<Storage> result(std::in_place);
     auto& out = *result;
-    std::array<int,ResidentBatches::max_rows> next{};
-    std::array<int,ResidentBatches::max_groups> level{};
+    std::array<int,Storage::max_rows> next{};
+    std::array<int,Storage::max_groups> level{};
     const auto& plan = work.plan();
     // Validated Split groups form a resident prefix followed by CPU work.
     // Each has distinct rows. Its earliest launch is the first one after

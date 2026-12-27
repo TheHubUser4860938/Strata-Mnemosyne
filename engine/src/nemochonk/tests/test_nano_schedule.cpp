@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <iterator>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <utility>
 
@@ -474,7 +475,7 @@ Trace chunked(const Target& t, Recurrence math) {
 }
 
 // Synthetic scores and residency. Drive the actual request, scheduler,
-// reset and greedy sampler with both operand layouts.
+// reset and target sampler with both operand layouts.
 struct ScoringBackend final : RequestSlot {
     const Target& target;
     ForwardShape config;
@@ -484,11 +485,12 @@ struct ScoringBackend final : RequestSlot {
     int resets = 0, fences = 0, heads = 0, reads = 0, eos_at = 3;
     std::pair<std::uint64_t, std::uint64_t> counts{1ULL << 33, 1ULL << 35};
     std::atomic<bool> stop{false};
-    bool projected = false;
+    bool projected = false, distinct_scores = false, frame_scores = false;
 
     ScoringBackend(const Target& t, Recurrence math) : target(t), config{89,2048,math,Scope::Logits,true} {}
     ForwardShape shape() const { return config; }
     auto expert_counts() const { return counts; }
+    void lose_state() { invalidate(); }
     const auto& blocks() const { return target.blocks; }
     bool accepts() const { return true; }
     bool reset() {
@@ -532,6 +534,22 @@ struct ScoringBackend final : RequestSlot {
         // Untie a non-EOS prediction from the emitted count, and check
         // the sampler chooses the first ID on an exact tie.
         scores[heads == eos_at ? 2 : heads == 1 ? 71 : 5] = scores[99] = 1.f;
+        if (frame_scores) {
+            // Readout does not change the trunk. Its result depends on both
+            // the IDs and their grouping, not the number of prior readouts.
+            std::uint32_t key = 1;
+            for (int id : inputs) key = key * 33 + id;
+            for (int n : widths) key = key * 33 + n;
+            const int best = 3 + int(key % (vocabulary - 4));
+            std::fill(scores.begin(), scores.end(), -1.f);
+            scores[best] = 1.f;
+            scores[best + 1] = .875f;
+        }
+        if (distinct_scores) {
+            // At T=.25 the default min_p keeps exactly these three ranks.
+            scores[99] = .875f;
+            scores[vocabulary - 1] = .75f;
+        }
         if (fault == Partial) scores.pop_back();
         if (fault == Infinite) scores[24] = -std::numeric_limits<float>::infinity();
         if (fault == Nan) scores.back() = std::numeric_limits<float>::quiet_NaN();
@@ -609,8 +627,9 @@ void check_greedy() {
     CHECK(parse_greedy("GEN 0 " + csv, 9).generate == 0);
     CHECK(parse_greedy("GEN 2040 temp=0 " + csv, 2048).generate == 2040);
 
-    const auto reject = [](const std::string& line, const char* reason, int context = 2048) {
-        try { (void)parse_greedy(line, context); CHECK(false); }
+    const auto reject = [](const std::string& line, const char* reason, int context = 2048,
+                           bool allow_sampling = false) {
+        try { (void)parse_greedy(line, context, allow_sampling); CHECK(false); }
         catch (const std::invalid_argument& e) { CHECK(std::string(e.what()) == reason); }
     };
     reject("GEN 1 " + csv, "invalid_context", 8);
@@ -668,6 +687,32 @@ void check_greedy() {
         reject("GEN 1 " + csv + suffix, "invalid_prompt");
     reject("GEN 1 " + csv + '\0' + ",0", "invalid_prompt");
     reject("GEN 1 " + csv + " " + csv, "invalid_prompt");
+
+    const auto defaults = parse_greedy("GEN 1 " + csv, 9, true);
+    CHECK(defaults.sampling.temp == 0.f && defaults.sampling.top_p == 1.f &&
+          defaults.sampling.min_p == .005f && defaults.sampling.top_k == 0 && !defaults.seed);
+    const auto zero = parse_greedy("GEN 1 temperature=2.5e-1 top_p=0 min_p=1 top_k=0 seed=0 " + csv, 9, true);
+    CHECK(zero.sampling.temp == .25f && zero.sampling.top_p == 0.f &&
+          zero.sampling.min_p == 1.f && zero.sampling.top_k == 0 && zero.seed == 0);
+    const auto high = parse_greedy("GEN 1 temp=.5 top_p=1 min_p=0 top_k=262144 "
+                                   "seed=18446744073709551615 " + csv, 9, true);
+    CHECK(high.sampling.temp == .5f && high.sampling.top_p == 1.f && high.sampling.min_p == 0.f &&
+          high.sampling.top_k == vocabulary && high.seed == UINT64_MAX);
+    CHECK(!parse_greedy("GEN 1 temp=1 " + csv, 9, true).seed);
+    CHECK(parse_greedy("GEN 1 temp=0e-9 " + csv, 9).sampling.temp == 0.f);
+    reject("GEN 2 temp=1 " + csv, "output_exceeds_ctx", 9, true);
+    for (const char* value : {"", "-1", "+1", "nan", "inf", "1e39", "1e-39", "1e-45", "1e-999", ".5x"}) {
+        reject(std::string("GEN 1 temp=") + value + " " + csv, "invalid_temperature", 9, true);
+        for (const char* key : {"top_p=", "min_p="})
+            reject(std::string("GEN 1 temp=.5 ") + key + value + " " + csv, "invalid_option", 9, true);
+    }
+    for (const char* option : {"temp=.5 temperature=0", "temperature=0 temp=.5", "seed=0 seed=1",
+                               "min_p=0 min_p=.5", "top_p=1 top_p=1", "top_k=1 top_k=2"})
+        reject(std::string("GEN 1 ") + option + " " + csv, "duplicate_option", 9, true);
+    for (const char* option : {"top_p=1.01", "min_p=1.01", "top_k=-1", "top_k=1.5", "top_k=262145",
+                               "top_k=2147483648", "seed=-1", "seed=18446744073709551616", "prefill=1"})
+        reject(std::string("GEN 1 temp=1 ") + option + " " + csv, "invalid_option", 9, true);
+    reject("GEN 1 temp=1 predict=2,3 " + csv, "unsupported_option", 9, true);
 }
 
 void check_serve(const Target& t, Recurrence math) {
@@ -718,11 +763,12 @@ void check_serve(const Target& t, Recurrence math) {
         }
     };
     std::string reply;
-    const auto ask = [&](const std::string& line, int cancel = 0, int fail = 0) {
+    const auto ask = [&](const std::string& line, int cancel = 0, int fail = 0, bool allow_sampling = false) {
         reply.clear();
         Wire wire(d, reply, cancel, fail);
         std::ostream out(&wire);
-        serve_greedy(d, line, d.stop, out);
+        if (allow_sampling) serve_greedy(d, line, d.stop, out, true);
+        else serve_greedy(d, line, d.stop, out);
         CHECK(wire.str().empty() && d.logits().empty());
         return reply;
     };
@@ -763,6 +809,93 @@ void check_serve(const Target& t, Recurrence math) {
     try { ask(b); CHECK(false); }
     catch (const std::invalid_argument& e) { CHECK(std::string(e.what()) == "injected backend error"); }
     CHECK(reply == "PP 9 9\nT 71\n" && d.stop);
+
+    d.stop = false;
+    d.fault = B::None;
+    d.distinct_scores = true;
+    const std::string csv = a.substr(6);
+    const std::string pp = "PP 31 40\nPP 40 40\n";
+    std::vector<int> prompt;
+    for (int i = 1; i <= 40; ++i) prompt.push_back(i);
+    CHECK(ask("GEN 4 temp=0 seed=0 " + csv, 0, 0, true) == eos);
+    CHECK(ask("GEN 4 temp=.25 top_k=1 " + csv, 0, 0, true) == eos);
+    CHECK(d.widths == std::vector<int>({31,9,1,1}) && d.inputs.back() == 5);
+    CHECK(ask("GEN 0 prefill=1 temp=.25 " + csv, 0, 0, true) ==
+          pp + "DONE 0 40 length 0 0 0 3360 11200\n");
+    CHECK(d.heads == 1 && d.inputs == prompt);
+
+    const int before = d.resets;
+    for (const auto sp : {NcSamplingParams{std::numeric_limits<float>::quiet_NaN()},
+                          NcSamplingParams{-.5f}, NcSamplingParams{.25f, 1.1f},
+                          NcSamplingParams{.25f, 1.f, -.1f}, NcSamplingParams{.25f, 1.f, 0.f, vocabulary + 1}}) {
+        try {
+            run_short(d, prompt, 4, [](int, int, const auto&, int) { return true; }, &d.stop, sp, 0);
+            CHECK(false);
+        } catch (const std::invalid_argument&) {}
+        CHECK(d.resets == before);
+    }
+
+    // A prefix and four predictions exactly fill 43 rows. Compare each
+    // sink event to the production sampler with an independent RNG, then
+    // replay through the wire parser on the same backend.
+    d.eos_at = 0;
+    const auto sampled = [&](const std::string& options, NcSamplingParams sp, int support,
+                             std::uint64_t seed = 0) {
+        std::mt19937_64 oracle(seed);
+        std::vector<int> tokens;
+        std::string wire = pp;
+        const auto sink = [&](int pos, int n, const auto& scores, int id) {
+            if (pos == 0) {
+                CHECK(n == 31 && scores.empty() && id == -1);
+                return true;
+            }
+            CHECK(pos + n == 40 + int(tokens.size()) && n == (tokens.empty() ? 9 : 1));
+            CHECK(scores.size() == vocabulary);
+            CHECK(id == nc_sample_logits(scores.data(), vocabulary, sp, oracle));
+            CHECK(id == nc_argmax_logits(scores.data(), vocabulary) ||
+                  (support >= 2 && id == 99) || (support == 3 && id == vocabulary - 1));
+            tokens.push_back(id);
+            wire += "T " + std::to_string(id) + "\n";
+            return true;
+        };
+        const auto result = run_short(d, prompt, 4, sink, &d.stop, sp, seed);
+        CHECK(tokens.size() == 4 && result.tokens == tokens && !result.eos && result.processed == 43);
+        // Seed zero must hit the lowest retained rank, not just argmax.
+        const int last_rank = support == 2 ? 99 : vocabulary - 1;
+        if (!seed) CHECK(std::find(tokens.begin(), tokens.end(), last_rank) != tokens.end());
+        auto fed = prompt;
+        fed.insert(fed.end(), tokens.begin(), tokens.end() - 1);
+        CHECK(d.inputs == fed && d.widths == std::vector<int>({31,9,1,1,1}));
+        const auto line = "GEN 4 " + options + " seed=" + std::to_string(seed) + " " + csv;
+        CHECK(ask(line, 0, 0, true) == wire + "DONE 4 40 length 0 0 0 3444 12040\n");
+        CHECK(d.inputs == fed && d.widths == std::vector<int>({31,9,1,1,1}));
+        return tokens;
+    };
+    const auto first = sampled("temp=.25", {.25f}, 3);
+    sampled("temperature=.25 top_k=2", {.25f, 1.f, .005f, 2}, 2);
+    sampled("temp=.25 min_p=.5 top_k=0", {.25f, 1.f, .5f, 0}, 2);
+    sampled("temp=.25 top_p=.75", {.25f, .75f}, 2);
+    sampled("temp=.25 top_k=262144", {.25f, 1.f, .005f, vocabulary}, 3, UINT64_MAX);
+
+    const auto cmd = "GEN 4 temp=.25 seed=0 " + csv;
+    const auto first_line = pp + "T " + std::to_string(first[0]) + "\n";
+    CHECK(ask(cmd, 2, 0, true) == pp + "DONE 0 40 stopped 0 0 0 3360 11200\n");
+    d.stop = false;
+    CHECK(ask(cmd, 3, 0, true) == first_line + "DONE 1 40 stopped 0 0 0 3360 11200\n");
+    CHECK(d.inputs == prompt);
+    d.stop = false;
+    try { ask(cmd, 0, 4, true); CHECK(false); }
+    catch (const std::ios_base::failure&) {}
+    CHECK(reply == first_line && d.inputs.size() == 41 && d.inputs.back() == first[0]);
+    for (auto fault : {B::Infinite, B::Nan}) {
+        d.fault = fault;
+        try { ask(cmd, 0, 0, true); CHECK(false); }
+        catch (const std::runtime_error&) {}
+        CHECK(reply == "PP 31 40\n" && d.heads == 1);
+    }
+    d.fault = B::None;
+    d.eos_at = 2;  // The second draw skips the greedy EOS; continue with the sampled ID.
+    CHECK(sampled("temp=.25", {.25f}, 3) == first);
 }
 
 void check_request(const Target& t, Recurrence math) {
@@ -876,6 +1009,137 @@ void check_request(const Target& t, Recurrence math) {
     bad(prompt(9), 1, true);
 }
 
+void check_prefix(const Target& t, Recurrence math) {
+    using B = ScoringBackend;
+    B d(t, math), cold(t, math);
+    d.frame_scores = cold.frame_scores = true;
+    d.config.context = cold.config.context = 80;
+    std::vector<int> a(31);
+    for (int i = 0; i < 31; ++i) a[i] = i + 10;
+    const auto accept = [](int, int, const auto&, int) { return true; };
+    {
+        ShortPrefix first(d);
+        CHECK(run_short(d, a, 0, accept, nullptr, {}, {}, &first).processed == 31);
+        CHECK(!d.logits().empty());
+    }
+    CHECK(d.logits().empty());  // a new owner cannot inherit a previous attachment
+    ShortPrefix live(d);
+    const auto check = [&](const std::vector<int>& ids, int generate, int reused,
+                           NcSamplingParams sampling = {}) {
+        std::vector<std::vector<float>> projected;
+        const auto ref = run_short(cold, ids, generate, [&](int, int, const auto& scores, int) {
+            if (!scores.empty()) projected.push_back(scores);
+            return true;
+        }, nullptr, sampling, 2);
+        const int resets = d.resets;
+        auto [hits, lookups] = d.expert_counts();
+        int pos = reused, head = 0;
+        const auto collect = [&](int start, int rows, const auto& scores, int id) {
+            CHECK(start == pos);
+            CHECK((rows == 0) == (head == 0 && start == int(ids.size())));
+            const auto [h, l] = d.expert_counts();
+            CHECK(l - lookups == std::uint64_t(rows) * 28 * 10);
+            CHECK(h - hits == std::uint64_t(rows) * 28 * (rows == 1 ? 1 : 3));
+            hits = h;
+            lookups = l;
+            pos += rows;
+            if (pos < int(ids.size())) CHECK(scores.empty() && id == -1);
+            else {
+                CHECK(scores == projected.at(head));
+                CHECK(id == (generate ? ref.tokens.at(head) : -1));
+                ++head;
+            }
+            return true;
+        };
+        const auto r = run_short(d, ids, generate, collect, &d.stop, sampling, 2, &live);
+        CHECK(r.tokens == ref.tokens && r.eos == ref.eos && r.processed == ref.processed);
+        CHECK(pos == r.processed && head == int(projected.size()));
+        CHECK(d.inputs == cold.inputs && d.widths == cold.widths && d.resets == resets + !reused);
+        return r;
+    };
+
+    auto edited = a;
+    check(edited, 0, 0);
+    try { ShortForward duplicate(d); CHECK(false); }
+    catch (const std::logic_error&) {}
+    ++edited[17];  // mutate the original storage, leaving both ends identical
+    check(edited, 0, 0);
+    check(a, 0, 0);
+    check(a, 0, 31);
+    check(a, 1, 31, {.25f});
+    const int pending = check(a, 1, 31).tokens.front();
+    auto b = a;
+    b.resize(40, pending);
+    check(b, 1, 31);  // the pending prediction is the first NEW row
+    check(b, 0, 40);
+    ++b.back();
+    check(b, 0, 0);   // no rewind to the still-matching first frame
+    b.resize(49, 7);
+    check(b, 0, 0);   // [31,9] -> [31,18], even with nine new rows
+    b.resize(62, 8);
+    check(b, 0, 0);
+    b.resize(71, 9);
+    check(b, 1, 62);
+    check(a, 0, 0);   // truncate
+    auto tail = a;
+    tail.push_back(pending);
+    check(tail, 0, 0);  // [31] -> [23,9]
+    check(std::vector<int>(a.begin(), a.begin() + 23), 0, 0);
+    check(tail, 1, 23);
+
+    check(a, 0, 0);
+    const auto decoded = check(a, 10, 31);
+    auto fed = a;
+    fed.insert(fed.end(), decoded.tokens.begin(), decoded.tokens.end() - 1);
+    CHECK(d.inputs == fed && fed.size() == 40);
+    check(fed, 1, 0);  // same IDs and position, [31,1 x 9] is NOT [31,9]
+    check(a, 0, 0);
+    live.reset();
+    CHECK(d.logits().empty());
+    check(a, 0, 0);
+    d.lose_state();
+    check(a, 0, 0);
+
+    // Every failed attempt starts with a usable prefix. Even a rejection
+    // before the first submission must leave the next identical call cold.
+    const auto fails = [&](auto attempt) {
+        try { attempt(); CHECK(false); }
+        catch (const std::runtime_error&) {}
+        catch (const std::invalid_argument&) {}
+        CHECK(d.logits().empty());
+        d.stop = false;
+        d.fault = B::None;
+        check(a, 0, 0);
+    };
+    auto bad = b;
+    bad.back() = vocabulary;
+    fails([&] { run_short(d, bad, 0, accept, nullptr, {}, {}, &live); });
+    fails([&] { run_short(d, a, 51, accept, nullptr, {}, {}, &live); });
+    fails([&] { run_short(d, a, 1, accept, nullptr, {-.5f}, {}, &live); });
+    fails([&] { run_short(cold, a, 1, accept, nullptr, {}, {}, &live); });
+    d.stop = true;
+    fails([&] { run_short(d, a, 1, accept, &d.stop, {}, {}, &live); });
+    fails([&] {
+        run_short(d, a, 1, [](int, int, const auto&, int) { return false; }, nullptr, {}, {}, &live);
+    });
+    fails([&] {
+        run_short(d, b, 1, [&](int pos, int rows, const auto&, int) {
+            CHECK(pos == 31 && rows == 31);
+            d.stop = true;
+            return true;
+        }, &d.stop, {}, {}, &live);
+    });
+    fails([&] {
+        run_short(d, b, 1, [](int, int, const auto&, int) -> bool {
+            throw std::runtime_error("broken prefix sink");
+        }, nullptr, {}, {}, &live);
+    });
+    for (auto f : {B::Abort, B::Fail, B::ThrowStop, B::MissingRoute, B::ExtraHit, B::Partial, B::Nan}) {
+        d.fault = f;
+        fails([&] { run_short(d, f == B::Partial || f == B::Nan ? a : b, 1, accept, &d.stop, {}, {}, &live); });
+    }
+}
+
 Target load(const char* path, bool fused) {
     std::string error;
     auto p = load_model_plan(path, error);
@@ -909,6 +1173,8 @@ int main(int argc, char** argv) {
         check_serve(fused,math);
         check_request(split,math);
         check_request(fused,math);
+        check_prefix(split,math);
+        check_prefix(fused,math);
         CHECK(continuation(split,math)==continuation(fused,math));
         CHECK(chunked(split,math)==chunked(fused,math));
         for (auto scope : {Scope::FirstShared, Scope::Logits}) {
