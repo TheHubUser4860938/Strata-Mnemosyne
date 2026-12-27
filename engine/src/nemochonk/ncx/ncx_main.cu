@@ -847,6 +847,7 @@ struct Engine {
     bool pool_heat = std::getenv("NCX_POOL_HEAT") != nullptr && std::atoi(std::getenv("NCX_POOL_HEAT")) != 0;  // opt-in heat-density bypass for GPU-copied misses (LRU + async_promo measured faster on 3070 & 5080)
     bool async_promo = std::getenv("NCX_ASYNC_PROMO") == nullptr || std::atoi(std::getenv("NCX_ASYNC_PROMO")) != 0;  // Qwen-Flash-Next style: compute misses on CPU in place, promote hot misses asynchronously on stc
     int heat_rows = 0;
+    bool heat_carry = false, heat_carry_logged = false;
     int cpu_max_pinned = 0, cpu_max_pageable = 4, promo_budget = 2;
     float admit_margin = std::getenv("NCX_ADMIT_MARGIN") ? (float)std::atof(std::getenv("NCX_ADMIT_MARGIN")) : 1.00f;
     std::vector<cudaEvent_t> ev_promo;
@@ -2202,6 +2203,7 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
     (void)used0;
     if (d_stage) { CK(cudaFree(d_stage)); d_stage = nullptr; stage_cap = 0; }  // upload staging is not part of the steady footprint
     setup_experts();
+    bool carry = false;
 #if !defined(STRATA_USE_HIP)
     if (arch.sm == 89 && arch.cls == ncx::ArchClass::ADA && !pack.is_gguf && pool_heat &&
         !cpool && !peer && !tier.direct_pin && !tier.full && !tier.heat.empty()) {
@@ -2209,9 +2211,13 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
         if (heat_dense && std::strcmp(heat_dense, "1") == 0) heat_score.resize(tier.heat.size());
         const char* tail_env = std::getenv("NCX_MISS_TAIL");
         miss_tail = !kcopy_opt && tail_env && std::strcmp(tail_env, "1") == 0;
+        const char* carry_env = std::getenv("NCX_HEAT_CARRY");
+        carry = carry_env && std::strcmp(carry_env, "1") == 0;
     }
 #endif
+    heat_carry = false;
     reset();
+    heat_carry = carry;  // Seed from the pack once, then keep the pool's decay window across requests.
     size_t fb = 0, tb = 0;
     ncx_mem_info(&fb, &tb);
 #if defined(STRATA_USE_HIP)
@@ -5109,9 +5115,15 @@ void Engine::reset() {
     if (stc) CK(cudaStreamSynchronize(stc));
     std::fill(promo_pending.begin(), promo_pending.end(), 0);
     if (!tier.heat.empty()) {
-        for (size_t i = 0; i < tier.heat.size(); ++i)
-            tier.heat[i] = std::min(2.0f, std::max(0.05f, pack.experts[i].p_hit * 25.0f));
-        heat_rows = 0;
+        const bool carry_heat = heat_carry && pool_heat && !cpool && !peer && !tier.direct_pin && !tier.full;
+        if (!carry_heat) {
+            for (size_t i = 0; i < tier.heat.size(); ++i)
+                tier.heat[i] = std::min(2.0f, std::max(0.05f, pack.experts[i].p_hit * 25.0f));
+            heat_rows = 0;
+        } else if (heat_rows > 0 && !heat_carry_logged) {
+            std::fprintf(stderr, "[ncx] NCX_HEAT_CARRY: kept %d rows\n", heat_rows);
+            heat_carry_logged = true;
+        }
         rebuild_heat_scores();
     }
     for (auto& l : L) {
