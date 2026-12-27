@@ -148,7 +148,7 @@ Keep your model paths, context, reserve and other options. Values inside
     "NCX_IDX_PAIR": "1", "NCX_IDX_FAN": "1",
     "NCX_I8_XPOSE": "1", "NCX_I8_W2PACK": "1",
     "NCX_POOL_HEAT": "1", "NCX_ROUTE_FIRST": "1",
-    "NCX_ADMIT_MARGIN": "0.75", "NCX_SCRATCH_MAX": "80",
+    "NCX_ADMIT_MARGIN": "0.75", "NCX_SCRATCH_MAX": "128",
     "NCX_HEAT_DENSE": "1", "NCX_MISS_TAIL": "1",
     "NCX_MTP_IO": "1", "NCX_ROW_FREE": "1"
   }
@@ -169,9 +169,12 @@ Keep your model paths, context, reserve and other options. Values inside
   in the new log. A switch by itself doesn't prove it ran. The Monitor's
   acceptance rate is accepted proposals divided by offers since startup,
   not a speed measurement.
-* Remove `NCX_ADMIT_MARGIN` and `NCX_SCRATCH_MAX` to restore their prior
-  settings, not `"0"`. To undo the profile, restore your original `env`
-  and restart. Recheck available memory before a long request.
+* `NCX_SCRATCH_MAX` caps temporary expert slots. This example keeps
+  the usual cap of 128 for long prompts. A smaller cap leaves more room
+  for resident experts but can require more transfer groups during prefill.
+  Remove the numeric overrides rather than setting them to `"0"`.
+  To undo the profile, restore your original `env` and restart. Recheck
+  available memory before a long request.
 
 ## Verification & Quality Gates
 
