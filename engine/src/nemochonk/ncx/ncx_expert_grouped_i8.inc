@@ -125,7 +125,7 @@ constexpr int NCX_I8_XS2 = 1024 + 32;   // the same for one 1024-wide tile of th
 
 // W1 with fused relu^2 (+ optional FWHT128) + int8 quantize epilogue -> aq[p][plane][4096], asc[p][32] (zero FP32 h DRAM round-trip!).
 // 1D expert-major grid: (4096 / 128) * need2 blocks, 256 threads (8 warps x 16 rows). Dynamic smem: planes + scales (reused for fused epilogue).
-template <bool X16, int NT>
+template <bool X16, int NT, bool XPOSE = false>
 __global__ void __launch_bounds__(256) k_i8_w1(const ExpDesc* __restrict__ tab, const int* __restrict__ order, const int* __restrict__ wl_e, const int* __restrict__ wl_s,
                                                 const int* __restrict__ wl_c, const int* __restrict__ ng, const int8_t* __restrict__ zq, const float* __restrict__ zs,
                                                 const uint8_t* __restrict__ e8p, int K10, float clamp_scale, int8_t* __restrict__ aq, float* __restrict__ asc) {
@@ -176,22 +176,42 @@ __global__ void __launch_bounds__(256) k_i8_w1(const ExpDesc* __restrict__ tab, 
         else if (d.c1 == DC_E8P) i8_sb<DC_E8P, X16, NT>(d.base, ROWS, COLS, row0, sbi, g, t, lut, e8p, xh, xl, NCX_I8_XS1, sbi * 256, xsc, sbi * 2, ntl, acc);
         else i8_sb<DC_S3, X16, NT>(d.base, ROWS, COLS, row0, sbi, g, t, lut, e8p, xh, xl, NCX_I8_XS1, sbi * 256, xsc, sbi * 2, ntl, acc);
     }
-    // Fused epilogue: transpose 8 tokens x 128 rows in sm1 (now free), apply clamped relu^2 + optional FWHT128 + quant128 -> aq, asc
-    float* sh = reinterpret_cast<float*>(sm1);  // [8][128] = 4096 bytes
+    // Reuse the latent plane for the transpose, before relu^2, FWHT and quantization.
+    constexpr int PITCH = XPOSE ? 132 : 128;
+    float* sh = reinterpret_cast<float*>(sm1);
     const int rA = warp * 16 + g, rB = rA + 8;
+    if constexpr (XPOSE) {
+        // Four floats of padding spread the four t values over distinct banks.
+        // Every warp produces rows even when the last tile has just one token.
+        static_assert(8 * NT * PITCH * sizeof(float) <= PLANE);
+        __syncthreads();
+        #pragma unroll
+        for (int n = 0; n < NT; ++n) {
+            if (n < ntl) {
+                float* tile = sh + (8 * n + 2 * t) * PITCH;
+                tile[rA] = acc[n][0];
+                tile[PITCH + rA] = acc[n][1];
+                tile[rB] = acc[n][2];
+                tile[PITCH + rB] = acc[n][3];
+            }
+        }
+        __syncthreads();
+    }
     #pragma unroll 1
     for (int n = 0; n < NT; ++n) {
         if (n * 8 >= cnt) break;
-        __syncthreads();
-        sh[(2 * t + 0) * 128 + rA] = acc[n][0];
-        sh[(2 * t + 1) * 128 + rA] = acc[n][1];
-        sh[(2 * t + 0) * 128 + rB] = acc[n][2];
-        sh[(2 * t + 1) * 128 + rB] = acc[n][3];
-        __syncthreads();
+        if constexpr (!XPOSE) {
+            __syncthreads();
+            sh[(2 * t + 0) * 128 + rA] = acc[n][0];
+            sh[(2 * t + 1) * 128 + rA] = acc[n][1];
+            sh[(2 * t + 0) * 128 + rB] = acc[n][2];
+            sh[(2 * t + 1) * 128 + rB] = acc[n][3];
+            __syncthreads();
+        }
         const int q = n * 8 + warp;
         if (q < cnt) {
             const int p = order[s0 + q];
-            const float4 hv = *reinterpret_cast<const float4*>(sh + warp * 128 + lane * 4);
+            const float4 hv = *reinterpret_cast<const float4*>(sh + (XPOSE ? q : warp) * PITCH + lane * 4);
             float v[4] = {act_relu2(hv.x, clamp_scale), act_relu2(hv.y, clamp_scale), act_relu2(hv.z, clamp_scale), act_relu2(hv.w, clamp_scale)};
             if (d.flags & 2) warp_fwht128(v, lane);
             float sc;
@@ -326,10 +346,22 @@ static void launch_i8_chain(const ExpDesc* tab, const int* d_ids, const int* d_p
     int dev = 0;
     cudaGetDevice(&dev);
     dev &= 15;
+    auto w1 = k_i8_w1<X16, NT>;
+    if constexpr (!X16 && NT == 4) {
+        static const bool xpose = [] {
+            const char* v = std::getenv("NCX_I8_XPOSE");
+            return v && std::strcmp(v, "1") == 0;
+        }();
+        if (xpose && grouped_device_sm(dev) == 89) {
+            w1 = k_i8_w1<false, 4, true>;
+            static const int logged = std::fprintf(stderr, "[ncx] NCX_I8_XPOSE: np=%d NT=4 pitch=132\n", np);
+            (void)logged;
+        }
+    }
     static bool attr_set[16] = {};
     if (!attr_set[dev]) {
         attr_set[dev] = true;
-        cudaFuncSetAttribute(k_i8_w1<X16, NT>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem1);
+        cudaFuncSetAttribute(w1, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem1);
         cudaFuncSetAttribute(k_i8_w2<X16, NT>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem2);
     }
     if (g_cur_T > g_zq_cap[dev]) {
@@ -338,7 +370,7 @@ static void launch_i8_chain(const ExpDesc* tab, const int* d_ids, const int* d_p
         if (cudaMalloc(&g_zq[dev], (size_t)g_zq_cap[dev] * 3072) != cudaSuccess || cudaMalloc(&g_zs[dev], (size_t)g_zq_cap[dev] * 64) != cudaSuccess) { std::fprintf(stderr, "ncx: grouped i8 latent scratch alloc failed\n"); std::abort(); }
     }
     k_zq<X16><<<g_cur_T, 192, 0, st>>>(sc.z, g_zq[dev], g_zs[dev]);
-    k_i8_w1<X16, NT><<<32 * need2, 256, smem1, st>>>(tab, order, wl_e, wl_s, wl_c, ng, g_zq[dev], g_zs[dev], e8p, K10, clamp_scale, sc.aq, sc.as);
+    w1<<<32 * need2, 256, smem1, st>>>(tab, order, wl_e, wl_s, wl_c, ng, g_zq[dev], g_zs[dev], e8p, K10, clamp_scale, sc.aq, sc.as);
     if (g_probe) g_probe("x_w1");
     k_i8_w2<X16, NT><<<6 * need2, 256, smem2, st>>>(tab, order, wl_e, wl_s, wl_c, ng, sc.aq, sc.as, e8p, sc.y);
     if (g_probe) g_probe("x_w2");
