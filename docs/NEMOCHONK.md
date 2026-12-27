@@ -122,6 +122,57 @@ In Peer-Direct the primary card runs every dense layer, holds the KV cache, take
 
 ---
 
+## Experimental Nano Ultra settings in this fork
+
+These options are for the **NCX `.strata` runtime**. The CUDA packager
+ships the `ncx` build target as `strata-nemochonk`. Building the native
+executable of that name or editing a run file alone won't update the
+installed component. Check the Nano selection with `strata components engine`.
+
+This example is for Derisked Ultra on one Linux RTX 4090, with CUDA 13.5,
+elastic BF16 K/V, automatic expert placement and DMTP-5 already configured.
+It isn't a default or a memory budget for other systems. Stop the server,
+merge these entries into the existing `env` object in the Terminal's
+`strata-nemochonk-ultra.json`, then start `./run-nemochonk-ultra.sh` again.
+Keep your model paths, context, reserve and other options. Values inside
+`env` are strings.
+
+```json
+{
+  "env": {
+    "STRATA_NCX_KV_RESIDENT": "16384", "STRATA_NCX_KV_STAGE": "1",
+    "STRATA_NCX_DFLASH2": "0",
+    "NCX_IDX_BATCH": "1", "NCX_IDX_TC64": "1", "NCX_IDX_PAR": "1",
+    "NCX_IDX_SIEVE": "1", "NCX_IDX_EARLY": "1", "NCX_IDX_HOLD": "1",
+    "NCX_IDX_WIDE": "1", "NCX_IDX_BITMAP": "1", "NCX_IDX_WIDEMASK": "1",
+    "NCX_IDX_PAIR": "1", "NCX_IDX_FAN": "1",
+    "NCX_I8_XPOSE": "1", "NCX_I8_W2PACK": "1",
+    "NCX_POOL_HEAT": "1", "NCX_ROUTE_FIRST": "1",
+    "NCX_ADMIT_MARGIN": "0.75", "NCX_SCRATCH_MAX": "80",
+    "NCX_HEAT_DENSE": "1", "NCX_MISS_TAIL": "1",
+    "NCX_MTP_IO": "1", "NCX_ROW_FREE": "1"
+  }
+}
+```
+
+* The first 16,384 K/V rows stay on the card, rounded to pages. Later rows
+  use pinned RAM. The index stays on the GPU. Staging reuses GPU scratch
+  for long prompts. Turn staging off too if you turn the split off.
+* `NCX_IDX_*` selects scoring and lookup paths by request size. `FAN`
+  needs `PAIR`; `EARLY` changes when `SIEVE` starts. `NCX_I8_*` changes
+  grouped expert layouts, not K/V precision.
+* `HEAT_DENSE` needs `POOL_HEAT`. `MISS_TAIL` also needs `ROUTE_FIRST`
+  and eligible misses. `ROW_FREE` requires staging and the grouped INT8
+  path. Leave `NCX_BW` and `NCX_I8_NT` unset for it.
+* To compare draft transfers, change only `NCX_MTP_IO` to `"0"` and
+  restart. With `"1"`, look for `NCX_MTP_IO: replayed captured transfers`
+  in the new log. A switch by itself doesn't prove it ran. The Monitor's
+  acceptance rate is accepted proposals divided by offers since startup,
+  not a speed measurement.
+* Remove `NCX_ADMIT_MARGIN` and `NCX_SCRATCH_MAX` to restore their prior
+  settings, not `"0"`. To undo the profile, restore your original `env`
+  and restart. Recheck available memory before a long request.
+
 ## Verification & Quality Gates
 
 - **Unit tests (`nc_unit_test`)**: **33/33 suites PASS** across MXFP4, GDP Householder-3 + exact FP32 WY chunked prefill (`cos=1.0000000`), tiled `cp.async` + BF16 `mma.sync` MQA prefill (`cos=1.0000000`), DSA 256K parallel radix top-2048 (`bad=0` over 65,536 scores), FP8-E4M3 block-32, BF16/F16 prefill parity, Strata `S4_K`/`S3_K`/`S2_K` CUDA DP4A (`cos=1.0000000`), all 19 GGUF quant formats (`cos=0.999983-1.000000`), `T<=6` fused Q8_1 epilogues (7 kernels, `0` byte diff), MQA-16 Shared-KV (`cos=0.9999987`), AVX2 `f32->bf16` Peer staging (`bad=0`), Peer Direct Signal (`L=768` & `L=4096`, timeout/abort), Q8_1 subnormal guards, non-finite router top-k, Prefix KV invalidation, Elastic CUDA VMM borrow/return, 1:1 Peer balanced placement, GPU-side sampling, WMMA TC grouped MXFP4 (`cos=1.0000000`, `3.81x` on RTX 3090), DSA Indexer WMMA TC (`2.95x`), Dense BF16 prefill cache, DSA KV quant parity, MTP speculative sampling, Tekken v15 normalization, HTTP UTF-8 JSON sanitization, and `mmproj` guard.
