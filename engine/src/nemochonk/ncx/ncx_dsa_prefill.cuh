@@ -66,7 +66,7 @@ __device__ __forceinline__ void find_bin_desc(const uint32_t* s_hist, uint32_t* 
 
 // Deterministic 11+11+10-bit radix Top-K: exact ascending index order, lowest-index tie-breaking, works up to 512K+.
 // 1 block of 256 threads per query row; 17 KiB SMEM -> 4+ CTAs/SM.
-__global__ void __launch_bounds__(256, 4) k_topk_det_fast(
+__device__ __forceinline__ void topk_det_fast_row(
     const float* __restrict__ scores, int stride, int32_t* __restrict__ topk_out, int pos_start, int topk) {
     const int t = blockIdx.x;
     const int tid = threadIdx.x;
@@ -295,6 +295,11 @@ __global__ void __launch_bounds__(256, 4) k_topk_det_fast(
         }
         __syncthreads();
     }
+}
+
+__global__ void __launch_bounds__(256, 4) k_topk_det_fast(
+    const float* scores, int stride, int32_t* topk_out, int pos_start, int topk) {
+    topk_det_fast_row(scores, stride, topk_out, pos_start, topk);
 }
 
 #if !defined(STRATA_USE_HIP)

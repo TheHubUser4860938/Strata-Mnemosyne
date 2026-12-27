@@ -5220,7 +5220,12 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_PAR");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_sieve = [] {
+            const char* v = std::getenv("NCX_IDX_SIEVE");
+            return v && std::strcmp(v, "1") == 0;
+        }();
         const bool par_prefill = idx_par && smv == 89 && stage && p0 >= 131072;
+        const bool sieve_prefill = idx_sieve && smv == 89 && stage && p0 >= 131072;
         const bool eligible = idx_batch && smv == 89 && kv_stage && stage && T >= 128 && p0 + T > 262144 &&
                               dyn_tile >= 8 && dyn_tile < 32 && topk_fast && idx_fast;
         const int batch = eligible ? (128 / dyn_tile) * dyn_tile : 0;
@@ -5248,6 +5253,16 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             // Sample one tile per chunk. The existing dsa_idx mark covers all remaining tiles.
             if (prof && stage && t0 == 0) pmark("dsa_score0");
             if (det_topk) {
+#if !defined(STRATA_USE_HIP)
+                if (topk_fast && sieve_prefill &&
+                    ncx::launch_topk_sieve(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
+                                           d_idx_topk_scratch, idx_topk_scratch_words, smv, st)) {
+                    if (t0 == 0) {
+                        static std::once_flag log_sieve;
+                        std::call_once(log_sieve, [=] { std::fprintf(stderr, "[ncx] NCX_IDX_SIEVE: p0=%d rows=%d\n", p0, tc); });
+                    }
+                } else
+#endif
                 // Split the key scan into 4096-key blocks, using the existing decode scratch.
                 if (topk_fast && (T <= 8 || (par_prefill && tc > 8)) &&
                     ncx::launch_topk_par(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
