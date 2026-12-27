@@ -58,6 +58,44 @@ void test_growth_failure() {
     assert(pool.grow_to(9 * g) == 9 * g);
 }
 
+// Use the same VAs for two different layers. An old extent must never
+// suppress a copy for the next layer or a subsequent, shorter request.
+void test_stage() {
+    ncx::KvArena a;
+    assert(a.init(0, capacity));
+    constexpr size_t row = 512, prefix = 16384, bytes = capacity * row;
+    auto* k = static_cast<uint8_t*>(a.add(row, prefix));
+    auto* v = static_cast<uint8_t*>(a.add(row, prefix));
+    assert(k && v && a.ensure(capacity) && a.host_bytes() > 0);
+    uint8_t* scratch = nullptr;
+    cudaStream_t st;
+    assert(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking) == cudaSuccess);
+    assert(cudaMalloc(&scratch, 2 * bytes) == cudaSuccess);
+    const size_t first = (prefix + 1) * row;
+    std::vector<uint8_t> result(bytes);
+    for (int layer : {1, 2}) {
+        ncx::KvStage stage{scratch, scratch + bytes, bytes};
+        bool staged = true;
+        assert(stage.extend(k, v, bytes + row, st, staged) == cudaSuccess && !staged);
+        assert(cudaMemsetAsync(k, layer, bytes, st) == cudaSuccess);
+        assert(cudaMemsetAsync(v, layer + 10, bytes, st) == cudaSuccess);
+        assert(stage.extend(k, v, first, st, staged) == cudaSuccess && staged);
+        // Poison the old source to catch accidentally copying it again.
+        assert(cudaMemsetAsync(k, 99, first, st) == cudaSuccess);
+        assert(cudaMemsetAsync(v, 98, first, st) == cudaSuccess);
+        assert(cudaMemsetAsync(k + first, layer + 1, bytes - first, st) == cudaSuccess);
+        assert(cudaMemsetAsync(v + first, layer + 11, bytes - first, st) == cudaSuccess);
+        assert(stage.extend(k, v, bytes, st, staged) == cudaSuccess && staged);
+        for (int plane : {0, 1}) {
+            assert(cudaMemcpyAsync(result.data(), scratch + plane * bytes, bytes, cudaMemcpyDeviceToHost, st) == cudaSuccess);
+            assert(cudaStreamSynchronize(st) == cudaSuccess);
+            for (size_t i = 0; i < bytes; ++i) assert(result[i] == layer + 10 * plane + (i >= first));
+        }
+    }
+    assert(cudaFree(scratch) == cudaSuccess);
+    assert(cudaStreamDestroy(st) == cudaSuccess);
+}
+
 // One block per row: first, either side of the first row touching host
 // memory, that row itself, and last. Only copy the small staging buffer
 // through the runtime; the GPU accesses both halves of a split packed row.
@@ -216,6 +254,7 @@ void test_split(size_t row, size_t prefix) {
 int main() {
     assert(cudaSetDevice(0) == cudaSuccess && cudaFree(nullptr) == cudaSuccess);
     test_growth_failure();
+    test_stage();
     for (size_t row : {512u, 272u})
         for (size_t prefix : {0u, 16384u, 32768u}) test_split(row, prefix);
 }

@@ -574,6 +574,9 @@ def ncx_start_error(info: dict, env: dict) -> str:
     prefix = str(env.get("STRATA_NCX_KV_RESIDENT", "0"))
     if prefix != "0" and (prefix not in ("16384", "32768") or str(info.get("kv_resident")) != prefix):
         return "STRATA_NCX_KV_RESIDENT: the engine did not confirm the requested K/V split"
+    stage = str(env.get("STRATA_NCX_KV_STAGE", "0"))
+    if stage != "0" and (stage != "1" or prefix == "0" or str(info.get("kv_stage")) != "1"):
+        return "STRATA_NCX_KV_STAGE: requires a confirmed K/V split and staging support"
     if str(env.get("STRATA_NCX_DFLASH2", "0")) != "0" and (str(info.get("dflash2")) != "1" or str(info.get("mtp")) != "0"):
         return "STRATA_NCX_DFLASH2: the engine did not confirm DFlash2 in place of DMTP-5"
     return ""

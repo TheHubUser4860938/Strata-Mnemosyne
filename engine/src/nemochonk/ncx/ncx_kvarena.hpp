@@ -302,3 +302,30 @@ private:
 
 }  // namespace ncx
 #endif  // STRATA_USE_HIP
+
+namespace ncx {
+// Non-owning mirror for consecutive chunks of one DSA layer in one super-batch.
+// Append, copies and attention are ordered on the same stream.
+struct KvStage {
+    uint8_t* keys = nullptr;
+    uint8_t* values = nullptr;
+    size_t capacity_per_plane = 0;
+    size_t filled = 0;
+
+#if !defined(STRATA_USE_HIP)
+    cudaError_t extend(const void* k, const void* v, size_t bytes, cudaStream_t st, bool& staged) {
+        staged = false;
+        if (bytes <= filled || bytes > capacity_per_plane) return cudaSuccess;
+        if (!keys || !values || !k || !v) return cudaErrorInvalidValue;
+        const size_t n = bytes - filled;
+        auto rc = cudaMemcpyAsync(keys + filled, static_cast<const uint8_t*>(k) + filled, n, cudaMemcpyDefault, st);
+        if (rc != cudaSuccess) return rc;
+        rc = cudaMemcpyAsync(values + filled, static_cast<const uint8_t*>(v) + filled, n, cudaMemcpyDefault, st);
+        if (rc != cudaSuccess) return rc;
+        filled = bytes;
+        staged = true;
+        return cudaSuccess;
+    }
+#endif
+};
+}  // namespace ncx

@@ -82,7 +82,7 @@ class NcxStart(unittest.TestCase):
         exe = Path(tmp.name) / "strata-nemochonk-fixture"
         exe.write_text(f"#!/bin/sh\necho '{info}'\necho 'READY 1048576 stop hold'\nread cmd\n", encoding="utf-8")
         exe.chmod(0o700)
-        env = {"STRATA_NCX_KV_RESIDENT": "0", "STRATA_NCX_DFLASH2": "0", **settings}
+        env = {"STRATA_NCX_KV_RESIDENT": "0", "STRATA_NCX_KV_STAGE": "0", "STRATA_NCX_DFLASH2": "0", **settings}
         eng = server.StrataEngine(str(exe), ["--model", "test.strata"], env=env)
         self.addCleanup(eng.close)
         return eng.info
@@ -99,6 +99,15 @@ class NcxStart(unittest.TestCase):
             self.start(NCX_INFO.replace("mtp=0", "mtp=1"), STRATA_NCX_DFLASH2="1")
         with self.assertRaisesRegex(server.EngineDied, "STRATA_NCX_KV_RESIDENT"):
             self.start(NCX_INFO + " kv_resident=32768", STRATA_NCX_KV_RESIDENT="16384")
+
+    def test_stage_requires_split_and_engine_confirmation(self):
+        info = NCX_INFO + " kv_resident=16384"
+        opts = {"STRATA_NCX_KV_RESIDENT": "16384", "STRATA_NCX_KV_STAGE": "1"}
+        with self.assertRaisesRegex(server.EngineDied, "STRATA_NCX_KV_STAGE"):
+            self.start(info, **opts)
+        with self.assertRaisesRegex(server.EngineDied, "STRATA_NCX_KV_STAGE"):
+            self.start(NCX_INFO + " kv_stage=1", STRATA_NCX_KV_STAGE="1")
+        self.assertEqual(str(self.start(info + " kv_stage=1", **opts)["kv_stage"]), "1")
 
 
 class ContextMemoryError(unittest.TestCase):

@@ -500,6 +500,8 @@ struct Engine {
     ncx::PoolArena pool_arena;  // VMM backing for tier.d_pool when kv_elastic is on: unmaps tail hot slots to feed long-ctx KV growth
     bool kv_elastic = false;
     size_t kv_resident = 0;
+    size_t kv_resident_bytes = 0;  // page-rounded device prefix per K/V plane
+    bool kv_stage = false;
     bool kv_host_logged = false;
     bool pool_elastic = false;
     NcKvType kv_type = parse_kv_type();
@@ -835,6 +837,7 @@ struct Engine {
     bool pp_tile = [] { const char* v = std::getenv("NCX_PP_TILE"); return v ? (std::atoi(v) != 0) : true; }();  // default ON on CUDA: tile oversized M through PP workspace
 #endif
     uint8_t* d_row_buf = nullptr;  // single aliased device arena for decode/prefill row scratch
+    size_t d_row_buf_bytes = 0;    // fixed allocation; arena_cap changes during pp_begin
     // CPU compute of pool misses (decode): threads (-1 auto, 0 off), promotion threshold, host buffers
     // decode copy overlap (Ampere class and any pool run): the routed branch is split around the mixer + shared expert so the PCIe copies of the missed experts run on a second stream while the mixer computes
     bool pool_overlap = std::getenv("NCX_POOL_OVERLAP") == nullptr || std::atoi(std::getenv("NCX_POOL_OVERLAP")) != 0;
@@ -1726,7 +1729,7 @@ struct Engine {
     void enqueue_async_promos(Layer& l, const std::vector<int>& candidates, std::vector<char>& protect);
     void forward(const int* ids, int T);
     void run_gdp(Layer& l, int T, bool skip_wo = false);  // skip_wo: stop before the output projection (the caller fuses it with the residual write)
-    void run_dsa(Dsa& d, int p0, int T, bool skip_wo = false);
+    void run_dsa(Dsa& d, int p0, int T, bool skip_wo = false, ncx::KvStage* stage = nullptr);
     void logits(int row0, int n);
     void reset();
 };
@@ -1757,6 +1760,12 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
         std::fprintf(stderr, "[ncx] KV cache type: %s (%s)\n", nc_kv_type_name(kv_type), kv_source);
     }
 #endif
+    const char* stage_env = std::getenv("STRATA_NCX_KV_STAGE");
+    kv_stage = stage_env && std::strcmp(stage_env, "1") == 0;
+    if (stage_env && !kv_stage && std::strcmp(stage_env, "0") != 0) {
+        std::fprintf(stderr, "[ncx] STRATA_NCX_KV_STAGE must be 0 or 1\n");
+        return false;
+    }
     const char* split = std::getenv("STRATA_NCX_KV_RESIDENT");
     if (split && std::strcmp(split, "0") != 0) {
         const int resident = std::strcmp(split, "16384") == 0 ? 16384 :
@@ -1787,14 +1796,23 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
             return false;
         }
         kv_resident = (size_t)resident;
+        kv_resident_bytes = edge;
         kv_pinned = true; // keep the validated row format through tight-plan adaptation
         std::fprintf(stderr, "[ncx] K/V device prefix: %zu rows rounded to pages; index on GPU\n", kv_resident);
 #else
         return false;
 #endif
     }
+    if (kv_stage && (!kv_resident || kv_type != NcKvType::BF16)) {
+        std::fprintf(stderr, "[ncx] STRATA_NCX_KV_STAGE requires single-GPU CUDA BF16 split K/V\n");
+        return false;
+    }
     if (!pack.open(path, err)) {
         std::fprintf(stderr, "open %s: %s\n", path.c_str(), err.c_str());
+        return false;
+    }
+    if (kv_stage && pack.is_gguf) {
+        std::fprintf(stderr, "[ncx] STRATA_NCX_KV_STAGE requires a .strata pack\n");
         return false;
     }
     if (!pack.have_e8p && !pack.is_gguf) {
@@ -1840,6 +1858,10 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
             ncx::set_grouped_prefill(acfg.grouped_prefill); ncx::set_bw_experts(acfg.bw_experts); ncx::set_grouped_f16(acfg.grouped_f16); ncx::set_grouped_i8(acfg.grouped_i8); ncx::arch_print(arch, acfg); arch_ready = true;
             overlap_in_graphs = std::getenv("NCX_OVERLAP_GRAPH") ? std::atoi(std::getenv("NCX_OVERLAP_GRAPH")) != 0 : acfg.shortcut_overlap;
             ncpdl::g_on = (arch.sm >= 90 && !(std::getenv("NCX_PDL") && std::atoi(std::getenv("NCX_PDL")) == 0)) ? 1 : 0; }
+        if (kv_stage && arch.sm < 80) {
+            std::fprintf(stderr, "[ncx] STRATA_NCX_KV_STAGE requires CUDA sm_80 or newer\n");
+            return false;
+        }
 #if defined(STRATA_USE_HIP)
         {
             const char* ek = std::getenv("NCX_ELASTIC_KV");
@@ -2098,10 +2120,10 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
         dmode = 1; arena_used = 0;
         alloc_row_scratch((size_t)Tmax);
         dmode = 0;
-        const size_t row_bytes = arena_used + 256;
-        d_row_buf = dalloc<uint8_t>(row_bytes);
+        d_row_buf_bytes = arena_used + 256;
+        d_row_buf = dalloc<uint8_t>(d_row_buf_bytes);
         d_arena = d_row_buf;
-        arena_cap = row_bytes;
+        arena_cap = d_row_buf_bytes;
         arena_used = 0;
         dmode = 2;
         alloc_row_scratch((size_t)Tmax);
@@ -3953,7 +3975,11 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
     if (chunks.empty()) return true;
     const int S = (int)chunks.size();
     int M_tot = 0;
-    for (const auto& ch : chunks) M_tot += ch.len;
+    bool stage_ok = kv_stage && pp_on && pp_lm_on && d_row_buf;
+    for (const auto& ch : chunks) {
+        if (ch.off != M_tot || ch.len <= 0) stage_ok = false;
+        M_tot += ch.len;
+    }
 #ifdef NCX_DFLASH2
     // A layer-major round may exceed both drafter windows. Gather only
     // positions in the final global window, never an entire super-batch.
@@ -3964,6 +3990,14 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
         if (!ensure_kv_for(pos + M_tot)) { std::fprintf(stderr, "elastic KV: out of memory growing to %d tokens\n", pos + M_tot); std::exit(5); }
     }
     kv_ensure(pos + M_tot);
+
+    // pp_begin moved the live row pointers to the borrowed pool. Use only the
+    // idle fixed allocation, and only if both planes fit through the final cut.
+    const size_t stage_plane = (size_t)(pos + M_tot) * ATT_HD * sizeof(bf16);
+    ncx::KvStage empty_stage{};
+    if (stage_ok && stage_plane > kv_resident_bytes && stage_plane <= d_row_buf_bytes / 2)
+        empty_stage = {d_row_buf, d_row_buf + stage_plane, stage_plane};
+    unsigned long long staged_bytes = 0;
 
     // Map chunk index -> ckpt_blobs index for borders that request GDP checkpoint capture inside the layer loop.
     std::vector<int> ckpt_slot((size_t)S, -1);
@@ -4034,6 +4068,7 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
             }
         }
         Layer& l = L[(size_t)li];
+        ncx::KvStage stage = empty_stage;  // never carry a filled prefix across layers
         if (l.ffn != 2) {
             for (int c = 0; c < S; ++c) {
                 const int off = chunks[(size_t)c].off;
@@ -4048,7 +4083,7 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
                         run_gdp(l, Tc, true);
                         capture_gdp_ckpt(l, c);
                     } else {
-                        run_dsa(l.dsa, pos + off, Tc, true);
+                        run_dsa(l.dsa, pos + off, Tc, true, &stage);
                     }
                     qlin_write(l.mixer == 1 ? l.gdp.wo : l.dsa.wo, (bf16*)(l.mixer == 1 ? d_gdp_onorm : d_dsa_o), Tc, false, l.a_write, l.a_ret, d_mixer, nullptr);
                 }
@@ -4059,6 +4094,7 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
                     qlin_write(l.d_w2, d_dense_inter, Tc, false, l.f_write, l.f_ret, d_ffn_out, nullptr);
                 }
             }
+            staged_bytes += 2ull * stage.filled;
             if (l.mixer == 1) ++gdp_idx;
             if (layer_cb) CK(cudaEventRecord(ev_super_ly[li & 1], st));
             continue;
@@ -4081,11 +4117,12 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
                     run_gdp(l, Tc, true);
                     capture_gdp_ckpt(l, c);
                 } else {
-                    run_dsa(l.dsa, pos + off, Tc, true);
+                    run_dsa(l.dsa, pos + off, Tc, true, &stage);
                 }
                 qlin_write(l.mixer == 1 ? l.gdp.wo : l.dsa.wo, (bf16*)(l.mixer == 1 ? d_gdp_onorm : d_dsa_o), Tc, false, l.a_write, l.a_ret, d_mixer, nullptr);
             }
         }
+        staged_bytes += 2ull * stage.filled;
         if (l.mixer == 1) ++gdp_idx;
         pmark("super_mix");
         // B2 = routed experts: resident first, then each off-card staging group ONCE across all S chunks!
@@ -4168,6 +4205,7 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
     pos += M_tot;
     if (n_stg > 0) pp_super_had_prev = true;
     CK(cudaGetLastError());
+    if (staged_bytes) std::fprintf(stderr, "[ncx] KV stage: end=%d bytes=%llu\n", pos, staged_bytes);
     return true;
 }
 
@@ -5143,7 +5181,7 @@ void Engine::run_gdp(Layer& l, int T, bool skip_wo) {
     qlin(g.wo, d_gdp_onorm, T, d_mixer);
 }
 
-void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo) {
+void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
     qlin(d.wq, d_normed, T, d_dsa_q);
     bf16_linear(d_normed, d.wk, d_dsa_k, T, ATT_HD, H);
     bf16_linear(d_normed, d.wv, d_dsa_v, T, ATT_HD, H);
@@ -5189,15 +5227,31 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo) {
     }
     pmark("dsa_idx");
     if (sub_cb) { sub_cb("dsa_q", d_dsa_q, (size_t)T * ATT_HEADS * ATT_HD * 2); sub_cb("idx_scoresW", d_idx_w, (size_t)T * IDX_HEADS * 2); if (sparse) { sub_cb("idx_topk", d_idx_topk, (size_t)T * DSA_TOPK * 4); } }
+    const void *attn_k = d.kc, *attn_v = d.vc;
+#if !defined(STRATA_USE_HIP)
+    // Append and selection still use the canonical caches. Only redirect the
+    // attention reads after both incremental copies have been queued on st.
+    const size_t bytes = (size_t)(p0 + T) * ATT_HD * sizeof(bf16);
+    if (stage && stage->capacity_per_plane && bytes > kv_resident_bytes) {
+        bool staged = false;
+        CK(stage->extend(d.kc, d.vc, bytes, st, staged));
+        if (staged) {
+            attn_k = stage->keys;
+            attn_v = stage->values;
+        }
+    }
+#else
+    (void)stage;
+#endif
     static const bool mqa_wr = !std::getenv("NCX_MQA_WR") || std::atoi(std::getenv("NCX_MQA_WR")) != 0;
-    if (!(mqa_wr && kv_type == NcKvType::BF16 && T > 8 && ncx::launch_mqa_prefill_whole_row(d_dsa_q, (const bf16*)d.kc, (const bf16*)d.vc, sparse, DSA_TOPK, d_dsa_o, p0, T, ATT_HEADS, nc_device_sm_version(0), st))) {
+    if (!(mqa_wr && kv_type == NcKvType::BF16 && T > 8 && ncx::launch_mqa_prefill_whole_row(d_dsa_q, (const bf16*)attn_k, (const bf16*)attn_v, sparse, DSA_TOPK, d_dsa_o, p0, T, ATT_HEADS, nc_device_sm_version(0), st))) {
         const size_t need_split_slots = (T <= 8) ? (size_t)T * 32 : ((T <= 16 && p0 + T >= 512) ? (size_t)T * 4 : (size_t)T);
         if (!d_split_o || !d_split_ml || need_split_slots > split_slots_cap) {
             std::fprintf(stderr, "[ncx] FATAL: MQA fallback split scratch insufficient (T=%d, p0=%d, pp_on=%d, need=%zu, cap=%zu, ptrs=%p/%p)\n",
                          T, p0, pp_on ? 1 : 0, need_split_slots, split_slots_cap, (void*)d_split_o, (void*)d_split_ml);
             std::exit(2);
         }
-        nc_mqa_attention(d_dsa_q, d.kc, d.vc, sparse, DSA_TOPK, d_dsa_o, d_split_o, d_split_ml, p0, T, ATT_HEADS, ATT_HD, st, nullptr,
+        nc_mqa_attention(d_dsa_q, attn_k, attn_v, sparse, DSA_TOPK, d_dsa_o, d_split_o, d_split_ml, p0, T, ATT_HEADS, ATT_HD, st, nullptr,
                          kv_type, nc_device_sm_version(0) >= 80);
     }
     pmark("dsa_mqa");
