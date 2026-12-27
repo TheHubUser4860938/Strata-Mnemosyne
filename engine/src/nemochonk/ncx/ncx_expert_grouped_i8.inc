@@ -337,6 +337,20 @@ static void launch_i8_chain(const ExpDesc* tab, const int* d_ids, const int* d_p
         g_zq_cap[dev] = std::max(g_cur_T, 1024);
         if (cudaMalloc(&g_zq[dev], (size_t)g_zq_cap[dev] * 3072) != cudaSuccess || cudaMalloc(&g_zs[dev], (size_t)g_zq_cap[dev] * 64) != cudaSuccess) { std::fprintf(stderr, "ncx: grouped i8 latent scratch alloc failed\n"); std::abort(); }
     }
+    if constexpr (!X16 && NT == 4) {
+        static const bool tight_grid = [] {
+            const char* v = std::getenv("NCX_I8_GRID");
+            return v && std::strcmp(v, "1") == 0;
+        }();
+        if (tight_grid && grouped_device_sm(dev) == 89) {
+            // Each group has at least one pair. Rounding up to 32 adds at most
+            // 31 slots per expert, even for a filtered list of np pairs.
+            const int groups = std::min(np, (np + 512 * 31) / 32);
+            static const int logged = std::fprintf(stderr, "[ncx] NCX_I8_GRID: np=%d groups=%d->%d\n", np, need2, groups);
+            (void)logged;
+            need2 = groups;
+        }
+    }
     k_zq<X16><<<g_cur_T, 192, 0, st>>>(sc.z, g_zq[dev], g_zs[dev]);
     k_i8_w1<X16, NT><<<32 * need2, 256, smem1, st>>>(tab, order, wl_e, wl_s, wl_c, ng, g_zq[dev], g_zs[dev], e8p, K10, clamp_scale, sc.aq, sc.as);
     if (g_probe) g_probe("x_w1");
