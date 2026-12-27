@@ -577,9 +577,6 @@ def ncx_start_error(info: dict, env: dict) -> str:
     stage = str(env.get("STRATA_NCX_KV_STAGE", "0"))
     if stage != "0" and (stage != "1" or prefix == "0" or str(info.get("kv_stage")) != "1"):
         return "STRATA_NCX_KV_STAGE: requires a confirmed K/V split and staging support"
-    width = str(env.get("STRATA_NCX_DSA_TOPK", "2048"))
-    if width not in ("2048", "4096") or str(info.get("dsa_topk", "2048")) != width:
-        return "STRATA_NCX_DSA_TOPK: the engine did not confirm the requested attention width"
     if str(env.get("STRATA_NCX_DFLASH2", "0")) != "0" and (str(info.get("dflash2")) != "1" or str(info.get("mtp")) != "0"):
         return "STRATA_NCX_DFLASH2: the engine did not confirm DFlash2 in place of DMTP-5"
     return ""

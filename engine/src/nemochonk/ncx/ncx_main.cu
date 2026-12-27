@@ -227,8 +227,7 @@ constexpr int GDP_HEADS = 24, GDP_QK = 128, GDP_V = 64, GDP_HH = 3;
 constexpr int DQ = GDP_HEADS * GDP_QK, DK = GDP_HEADS * GDP_HH * GDP_QK, DV = GDP_HEADS * GDP_HH * GDP_V, DG = GDP_HEADS * GDP_V;
 constexpr int DD = GDP_HEADS, DB = GDP_HEADS * GDP_HH;
 constexpr int GDP_FUSED = DQ + DK + DV + DG + DD + DB;  // 18528
-constexpr int ATT_HEADS = 16, ATT_HD = 256, IDX_HEADS = 4, IDX_HD = 128, IDX_TILE = 32;
-constexpr int MODEL_DSA_TOPK = 2048;
+constexpr int ATT_HEADS = 16, ATT_HD = 256, IDX_HEADS = 4, IDX_HD = 128, DSA_TOPK = 2048, IDX_TILE = 32;
 constexpr float EPS = 1e-5f, DSA_EPS = 1e-6f, CLAMP = 16.0f, MAX_FORGET = 0.1f, ROUTED_SCALE = 3.16f;
 
 static bool pp_dp4a_requested(bool arch_default = false) {
@@ -467,25 +466,6 @@ static bool want_elastic_kv_budget(double budget_gib, int ctx) {
 struct Engine;
 static Engine* g_prof_engine = nullptr;
 struct Engine {
-    // A wider target changes the softmax and all subsequent cached state.
-    // Keep the selection width immutable across live and parked conversations.
-    const int dsa_topk;
-    explicit Engine(int width) : dsa_topk(width) {}
-    static bool fast_topk() {
-        const char* v = std::getenv("NCX_TOPK_FAST");
-        return !v || std::atoi(v) != 0;
-    }
-    bool check_dsa_pack() const {
-        if (dsa_topk == MODEL_DSA_TOPK) return true;
-        const auto* arch = pack.manifest.get("architecture");
-        const auto* tier_name = pack.manifest.get("tier");
-        if (pack.is_gguf || !arch || arch->str != "nemochonk_mistral5_nano_95b_a7b" || !tier_name || tier_name->str != "ultra") {
-            std::fprintf(stderr, "[ncx] STRATA_NCX_DSA_TOPK=4096 requires a Nano Ultra .strata pack\n");
-            return false;
-        }
-        std::fprintf(stderr, "[ncx] experimental target DSA top-k=%d (model=%d); answers may change\n", dsa_topk, MODEL_DSA_TOPK);
-        return true;
-    }
     ~Engine() {
         if (cpool) cpool.reset();
         if (pp_read_pool) pp_read_pool.reset();
@@ -1612,7 +1592,7 @@ struct Engine {
         const double gdp_sc = T * (GDP_FUSED + DQ + DK + DV + DQ + DK + DV + DG + DD + DB + DG + DG) * 2;
         const double split = std::max<double>(T, 256);
         const double dsa_sc = T * (ATT_HEADS * ATT_HD + ATT_HD + ATT_HD + ATT_HEADS * ATT_HD) * 2 +
-                              T * (H + IDX_HEADS * IDX_HD + IDX_HD + IDX_HD + IDX_HEADS) * 2 + T * dsa_topk * 4 +
+                              T * (H + IDX_HEADS * IDX_HD + IDX_HD + IDX_HD + IDX_HEADS) * 2 + T * DSA_TOPK * 4 +
                               split * ATT_HEADS * ATT_HD * 4 + split * ATT_HEADS * 2 * 4;
         sc += std::max(gdp_sc, dsa_sc);              // GDP and DSA scratch aliased
         if (acfg.gdp_wy) sc += (double)nc_gdp_wy_workspace_bytes(wy_sub(), GDP_HEADS);
@@ -1831,7 +1811,6 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
         std::fprintf(stderr, "open %s: %s\n", path.c_str(), err.c_str());
         return false;
     }
-    if (!check_dsa_pack()) return false;
     if (kv_stage && pack.is_gguf) {
         std::fprintf(stderr, "[ncx] STRATA_NCX_KV_STAGE requires a .strata pack\n");
         return false;
@@ -2298,7 +2277,7 @@ void Engine::alloc_row_scratch(size_t T) {
         d_idx_k = dalloc<bf16>(T * IDX_HD);
         d_idx_kn = dalloc<bf16>(T * IDX_HD);
         d_idx_w = dalloc<bf16>(T * IDX_HEADS);
-        d_idx_topk = dalloc<int32_t>(T * dsa_topk);
+        d_idx_topk = dalloc<int32_t>(T * DSA_TOPK);
         d_split_o = dalloc<float>(mqa_split_slots * ATT_HEADS * ATT_HD);
         d_split_ml = dalloc<float>(mqa_split_slots * ATT_HEADS * 2);
         if (dmode != 1) split_slots_cap = mqa_split_slots;
@@ -2328,7 +2307,7 @@ void Engine::alloc_row_scratch(size_t T) {
         d_idx_k = dalloc<bf16>(T * IDX_HD);
         d_idx_kn = dalloc<bf16>(T * IDX_HD);
         d_idx_w = dalloc<bf16>(T * IDX_HEADS);
-        d_idx_topk = dalloc<int32_t>(T * dsa_topk);
+        d_idx_topk = dalloc<int32_t>(T * DSA_TOPK);
         d_split_o = dalloc<float>(split_slots * ATT_HEADS * ATT_HD);
         d_split_ml = dalloc<float>(split_slots * ATT_HEADS * 2);
         split_slots_cap = split_slots;
@@ -5213,11 +5192,11 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
     nc_layernorm_bf16(d_idx_k, d.kn_w, d.kn_b, d_idx_kn, T, IDX_HD, DSA_EPS, st);
     nc_idx_k_cache_append(d_idx_kn, d.ikc, p0, T, IDX_HD, st);
     const int32_t* sparse = nullptr;
-    if (p0 + T > dsa_topk) {
+    if (p0 + T > DSA_TOPK) {
         bf16_linear(d_normed, d.idx_wp, d_idx_w, T, IDX_HEADS, H);
         nc_layernorm_bf16(d_normed, d.qn_w, d.qn_b, d_idx_qin, T, H, DSA_EPS, st);
         bf16_linear(d_idx_qin, d.idx_wq_b, d_idx_q, T, IDX_HEADS * IDX_HD, H);
-        static const bool topk_fast = fast_topk();
+        static const bool topk_fast = !std::getenv("NCX_TOPK_FAST") || std::atoi(std::getenv("NCX_TOPK_FAST")) != 0;
         const bool det_topk = topk_fast || (p0 + T <= 8192);
         const int base_tile = idx_tile();
         int dyn_tile = base_tile;
@@ -5284,10 +5263,9 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                 did_fast_idx = true;
             }
 #endif
-            int32_t* ids = d_idx_topk + (size_t)t0 * dsa_topk;
             if (!did_fast_idx) {
                 nc_dsa_indexer_topk(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD, d_idx_w + (size_t)t0 * IDX_HEADS, d.ikc, scores,
-                                    ids, p0 + t0, tc, IDX_HEADS, IDX_HD, dsa_topk, st, d_idx_topk_scratch,
+                                    d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, IDX_HEADS, IDX_HD, DSA_TOPK, st, d_idx_topk_scratch,
                                     merged ? dyn_tile >= 16 : smv >= 80, det_topk);
             }
             // Sample one tile per chunk. The existing dsa_idx mark covers all remaining tiles.
@@ -5295,7 +5273,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             if (det_topk) {
 #if !defined(STRATA_USE_HIP)
                 if (topk_fast && sieve_prefill &&
-                    sieve(scores, p0 + t0 + tc, ids, p0 + t0, tc, dsa_topk,
+                    sieve(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
                           d_idx_topk_scratch, idx_topk_scratch_words, smv, st)) {
                     if (t0 == 0) {
                         static std::once_flag log_sieve;
@@ -5307,14 +5285,14 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
 #endif
                 // Split the key scan into 4096-key blocks, using the existing decode scratch.
                 if (topk_fast && (T <= 8 || (par_prefill && tc > 8)) &&
-                    ncx::launch_topk_par(scores, p0 + t0 + tc, ids, p0 + t0, tc, dsa_topk,
+                    ncx::launch_topk_par(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
                                          d_idx_topk_scratch, idx_topk_scratch_words, st)) {
                     if (tc > 8 && t0 == 0) {
                         static std::once_flag log_par;
                         std::call_once(log_par, [=] { std::fprintf(stderr, "[ncx] NCX_IDX_PAR: p0=%d rows=%d\n", p0, tc); });
                     }
-                } else if (topk_fast) ncx::launch_topk_det_fast(scores, p0 + t0 + tc, ids, p0 + t0, tc, dsa_topk, st);
-                else ncx::launch_topk_det(scores, p0 + t0 + tc, ids, p0 + t0, tc, dsa_topk, st);
+                } else if (topk_fast) ncx::launch_topk_det_fast(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
+                else ncx::launch_topk_det(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
             }
             if (prof && stage && t0 == 0) pmark("dsa_select0");
             if (merged && t0 == 0) {
@@ -5325,11 +5303,11 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             }
             t0 += tc;
         }
-        if (!det_topk) ncx::launch_sort_topk_rows(d_idx_topk, T, dsa_topk, st);
+        if (!det_topk) ncx::launch_sort_topk_rows(d_idx_topk, T, DSA_TOPK, st);
         sparse = d_idx_topk;
     }
     pmark("dsa_idx");
-    if (sub_cb) { sub_cb("dsa_q", d_dsa_q, (size_t)T * ATT_HEADS * ATT_HD * 2); sub_cb("idx_scoresW", d_idx_w, (size_t)T * IDX_HEADS * 2); if (sparse) { sub_cb("idx_topk", d_idx_topk, (size_t)T * dsa_topk * 4); } }
+    if (sub_cb) { sub_cb("dsa_q", d_dsa_q, (size_t)T * ATT_HEADS * ATT_HD * 2); sub_cb("idx_scoresW", d_idx_w, (size_t)T * IDX_HEADS * 2); if (sparse) { sub_cb("idx_topk", d_idx_topk, (size_t)T * DSA_TOPK * 4); } }
     const void *attn_k = d.kc, *attn_v = d.vc;
 #if !defined(STRATA_USE_HIP)
     // Append and selection still use the canonical caches. Only redirect the
@@ -5348,14 +5326,14 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
 #endif
     if (prof && stage) pmark("dsa_stage");
     static const bool mqa_wr = !std::getenv("NCX_MQA_WR") || std::atoi(std::getenv("NCX_MQA_WR")) != 0;
-    if (!(mqa_wr && kv_type == NcKvType::BF16 && T > 8 && ncx::launch_mqa_prefill_whole_row(d_dsa_q, (const bf16*)attn_k, (const bf16*)attn_v, sparse, dsa_topk, d_dsa_o, p0, T, ATT_HEADS, nc_device_sm_version(0), st))) {
+    if (!(mqa_wr && kv_type == NcKvType::BF16 && T > 8 && ncx::launch_mqa_prefill_whole_row(d_dsa_q, (const bf16*)attn_k, (const bf16*)attn_v, sparse, DSA_TOPK, d_dsa_o, p0, T, ATT_HEADS, nc_device_sm_version(0), st))) {
         const size_t need_split_slots = (T <= 8) ? (size_t)T * 32 : ((T <= 16 && p0 + T >= 512) ? (size_t)T * 4 : (size_t)T);
         if (!d_split_o || !d_split_ml || need_split_slots > split_slots_cap) {
             std::fprintf(stderr, "[ncx] FATAL: MQA fallback split scratch insufficient (T=%d, p0=%d, pp_on=%d, need=%zu, cap=%zu, ptrs=%p/%p)\n",
                          T, p0, pp_on ? 1 : 0, need_split_slots, split_slots_cap, (void*)d_split_o, (void*)d_split_ml);
             std::exit(2);
         }
-        nc_mqa_attention(d_dsa_q, attn_k, attn_v, sparse, dsa_topk, d_dsa_o, d_split_o, d_split_ml, p0, T, ATT_HEADS, ATT_HD, st, nullptr,
+        nc_mqa_attention(d_dsa_q, attn_k, attn_v, sparse, DSA_TOPK, d_dsa_o, d_split_o, d_split_ml, p0, T, ATT_HEADS, ATT_HD, st, nullptr,
                          kv_type, nc_device_sm_version(0) >= 80);
     }
     pmark("dsa_mqa");
@@ -6210,29 +6188,10 @@ int main(int argc, char** argv) {
     }
     if (cmd == "s5check") return cmd_s5check(model);
     if (cmd == "info") return cmd_info(model, info_kv);
-    int dsa_topk = MODEL_DSA_TOPK;
-    if (const char* k = std::getenv("STRATA_NCX_DSA_TOPK"); k && std::strcmp(k, "2048") != 0) {
-        if (std::strcmp(k, "4096") != 0) {
-            std::fprintf(stderr, "[ncx] STRATA_NCX_DSA_TOPK must be 2048 or 4096\n");
-            return 2;
-        }
-#if defined(STRATA_USE_HIP)
-        std::fprintf(stderr, "[ncx] STRATA_NCX_DSA_TOPK=4096 requires CUDA\n");
-        return 2;
-#else
-        // The legacy row sorter is fixed at 2048 entries.
-        if (!Engine::fast_topk() || peer_dev_arg >= 0 || (kv_arg_set ? kv_arg : parse_kv_type()) != NcKvType::BF16) {
-            std::fprintf(stderr, "[ncx] STRATA_NCX_DSA_TOPK=4096 requires NCX_TOPK_FAST, single GPU and BF16 K/V\n");
-            return 2;
-        }
-        dsa_topk = 4096;
-#endif
-    }
     if (cmd == "plan") {
-        Engine pe(dsa_topk);
+        Engine pe;
         std::string err;
         if (!pe.pack.open(model, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
-        if (!pe.check_dsa_pack()) return 1;
         pe.max_ctx = ctx;
         pe.Tmax = tmax;
         pe.want_golden = (taps == "golden");
@@ -6247,8 +6206,7 @@ int main(int argc, char** argv) {
                     p.ctx_gib, p.trunk, p.state, p.kv_max, p.elastic_kv ? "true" : "false", p.scratch, p.experts, p.full ? "full" : "pool", p.nslots, p.total, p.budget);
         return 0;
     }
-    Engine e(dsa_topk);
-    if (dsa_topk != MODEL_DSA_TOPK) e.kv_pinned = true;
+    Engine e;
 #ifdef NCX_DFLASH2
     if (cmd == "serve") {
         if (!ncx::df::resolve_dir(std::getenv("STRATA_NCX_DFLASH2"), std::getenv("HOME"), e.df_path)) {

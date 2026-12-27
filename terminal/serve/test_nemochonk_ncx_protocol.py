@@ -110,14 +110,6 @@ class NcxStart(unittest.TestCase):
             self.start(NCX_INFO + " kv_stage=1", STRATA_NCX_KV_STAGE="1")
         self.assertEqual(str(self.start(info + " kv_stage=1", **opts)["kv_stage"]), "1")
 
-    def test_experimental_dsa_width_needs_engine_confirmation(self):
-        self.start(NCX_INFO, STRATA_NCX_DSA_TOPK="2048")
-        for info in (NCX_INFO, NCX_INFO + " dsa_topk=2048"):
-            with self.assertRaisesRegex(server.EngineDied, "STRATA_NCX_DSA_TOPK"):
-                self.start(info, STRATA_NCX_DSA_TOPK="4096")
-        info = self.start(NCX_INFO + " dsa_topk=4096", STRATA_NCX_DSA_TOPK="4096")
-        self.assertEqual(str(info["dsa_topk"]), "4096")
-
 
 class ContextMemoryError(unittest.TestCase):
     """P08: ERR context_memory returns a clear ValueError without marking the engine dead."""
