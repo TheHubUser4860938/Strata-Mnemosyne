@@ -5224,11 +5224,6 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_SIEVE");
             return v && std::strcmp(v, "1") == 0;
         }();
-        static const bool idx_rank = [] {
-            const char* v = std::getenv("NCX_IDX_RANK");
-            return v && std::strcmp(v, "1") == 0;
-        }();
-        const auto sieve = idx_rank ? ncx::launch_topk_rank : ncx::launch_topk_sieve;
         static const bool idx_pair = [] {
             const char* v = std::getenv("NCX_IDX_PAIR");
             return v && std::strcmp(v, "1") == 0;
@@ -5273,13 +5268,11 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             if (det_topk) {
 #if !defined(STRATA_USE_HIP)
                 if (topk_fast && sieve_prefill &&
-                    sieve(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
-                          d_idx_topk_scratch, idx_topk_scratch_words, smv, st)) {
+                    ncx::launch_topk_sieve(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
+                                           d_idx_topk_scratch, idx_topk_scratch_words, smv, st)) {
                     if (t0 == 0) {
                         static std::once_flag log_sieve;
-                        std::call_once(log_sieve, [=] {
-                            std::fprintf(stderr, "[ncx] NCX_IDX_SIEVE: p0=%d rows=%d rank=%d\n", p0, tc, int(idx_rank));
-                        });
+                        std::call_once(log_sieve, [=] { std::fprintf(stderr, "[ncx] NCX_IDX_SIEVE: p0=%d rows=%d\n", p0, tc); });
                     }
                 } else
 #endif

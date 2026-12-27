@@ -18,39 +18,13 @@ __device__ __forceinline__ uint32_t sieve_exclusive(uint32_t n, uint32_t* sums) 
     return inc - n;
 }
 
-template<bool Parallel, int Bins>
-__device__ __forceinline__ void sieve_find_bin(const uint32_t* hist, uint32_t* groups, int tid, uint32_t rank,
-                                              uint32_t& bin, uint32_t& rem, uint32_t& cnt) {
-    if constexpr (!Parallel) {
-        find_bin_desc<Bins>(hist, groups, tid, rank, bin, rem, cnt);
-    } else {
-        constexpr int width = Bins / 256;
-        const int hi = Bins - 1 - tid * width;
-        uint32_t total = 0;
-        #pragma unroll
-        for (int i = 0; i < width; ++i) total += hist[hi - i];
-        const uint32_t before = sieve_exclusive(total, groups);
-        // Descending groups partition one-based ranks into (before, before + total].
-        if (before < rank && rank <= before + total) {
-            rank -= before;
-            #pragma unroll
-            for (int i = 0; i < width; ++i) {
-                const uint32_t c = hist[hi - i];
-                if (rank <= c) { bin = hi - i; rem = rank; cnt = c; break; }
-                rank -= c;
-            }
-        }
-        __syncthreads();
-    }
-}
-
 // Each warp owns R consecutive stripes of 32 keys. Select by the same
 // unsigned FP32 ordering as the original selector. Rank is one-based.
-template<bool Parallel, int R>
+template<int R>
 __device__ __forceinline__ uint32_t sieve_kth(const uint32_t (&keys)[R], int first, int n, uint32_t& rank,
                                              uint32_t& last) {
     const int tid = threadIdx.x;
-    __shared__ uint32_t hist[2048], groups[Parallel ? 8 : 256], bin, rem, cnt;
+    __shared__ uint32_t hist[2048], groups[256], bin, rem, cnt;
     uint32_t prefix = 0, mask = 0;
     #pragma unroll
     for (int pass = 0; pass < 3; ++pass) {
@@ -63,8 +37,8 @@ __device__ __forceinline__ uint32_t sieve_kth(const uint32_t (&keys)[R], int fir
             if (first + 32*i < n && (keys[i] & mask) == prefix)
                 atomicAdd(hist + ((keys[i] >> shift) & m), 1u);
         __syncthreads();
-        if (pass == 2) sieve_find_bin<Parallel, 1024>(hist, groups, tid, rank, bin, rem, cnt);
-        else sieve_find_bin<Parallel, 2048>(hist, groups, tid, rank, bin, rem, cnt);
+        if (pass == 2) find_bin_desc<1024>(hist, groups, tid, rank, bin, rem, cnt);
+        else find_bin_desc<2048>(hist, groups, tid, rank, bin, rem, cnt);
         prefix |= bin << shift;
         rank = rem;
         mask |= uint32_t(m) << shift;
@@ -80,14 +54,13 @@ __device__ __forceinline__ uint32_t sieve_kth(const uint32_t (&keys)[R], int fir
                 if (first + 32*i < n && keys[i] == prefix)
                     atomicAdd(hist + 2047 - (first + 32*i)/4, 1u);
             __syncthreads();
-            sieve_find_bin<Parallel, 2048>(hist, groups, tid, rank, bin, rem, cnt);
+            find_bin_desc<2048>(hist, groups, tid, rank, bin, rem, cnt);
             last = (2048 - bin) * 256 - 1;
         }
     }
     return prefix;
 }
 
-template<bool Parallel>
 __global__ void __launch_bounds__(256) k_sieve_sample(
     const float* scores, int stride, int pos, uint32_t* scratch) {
     const int t = blockIdx.x, end = pos + t + 1;
@@ -103,7 +76,7 @@ __global__ void __launch_bounds__(256) k_sieve_sample(
     // 64th of one per 64 estimates a frontier of 4096, midway between
     // insufficient and overflowing. The next kernel checks every key.
     uint32_t rank = 64, last = end - 1;
-    const uint32_t cut = sieve_kth<Parallel>(keys, first, end/64, rank, last);
+    const uint32_t cut = sieve_kth(keys, first, end/64, rank, last);
     if (!threadIdx.x) {
         uint32_t* row = scratch + t * SIEVE_WORDS;
         row[0] = cut; row[1] = last; row[2] = 0;
@@ -145,7 +118,6 @@ __global__ void __launch_bounds__(256) k_sieve_collect(
         row[SIEVE_IDS + j++] = start + 16*lane + __ffs(bits) - 1;
 }
 
-template<bool Parallel>
 __global__ void __launch_bounds__(256) k_sieve_finish(
     const float* scores, int stride, int32_t* out, int pos, const uint32_t* scratch) {
     const int t = blockIdx.x, tid = threadIdx.x, warp = tid/32, lane = tid%32;
@@ -180,7 +152,7 @@ __global__ void __launch_bounds__(256) k_sieve_finish(
         keys[i] = j < n ? ord_u32(__ldg(s + ids[j])) : 0;
     }
     uint32_t need = SIEVE_K, unused = 0;
-    const uint32_t cut = sieve_kth<Parallel>(keys, first, n, need, unused);
+    const uint32_t cut = sieve_kth(keys, first, n, need, unused);
     // One lane per 32-ID stripe. A single packed scan gives both the
     // exact number of preceding winners and the tie budget already used.
     uint32_t gt = 0, eq = 0;
@@ -199,27 +171,17 @@ __global__ void __launch_bounds__(256) k_sieve_finish(
         out[(size_t)t*SIEVE_K + dst++] = ids[(warp*R + lane)*32 + __ffs(gt) - 1];
 }
 
-template<bool Parallel>
-static bool launch_sieve(const float* scores, int stride, int32_t* out, int pos, int T, int k,
-                         uint32_t* scratch, size_t words, int sm, cudaStream_t st) {
-    if (sm != 89 || k != SIEVE_K || T <= 8 || T > 128 || pos < 16384 || pos > 524288 - T ||
-        stride < pos + T || !scratch || words < (size_t)T*SIEVE_WORDS) return false;
-    k_sieve_sample<Parallel><<<T, 256, 0, st>>>(scores, stride, pos, scratch);
-    k_sieve_collect<<<dim3((pos + T + 4095)/4096, T), 256, 0, st>>>(scores, stride, pos, scratch);
-    k_sieve_finish<Parallel><<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
-    return true;
-}
-
 } // namespace ncx::dsapp
 
 namespace ncx {
 bool launch_topk_sieve(const float* scores, int stride, int32_t* out, int pos, int T, int k,
                        uint32_t* scratch, size_t words, int sm, cudaStream_t st) {
-    return dsapp::launch_sieve<false>(scores, stride, out, pos, T, k, scratch, words, sm, st);
-}
-
-bool launch_topk_rank(const float* scores, int stride, int32_t* out, int pos, int T, int k,
-                      uint32_t* scratch, size_t words, int sm, cudaStream_t st) {
-    return dsapp::launch_sieve<true>(scores, stride, out, pos, T, k, scratch, words, sm, st);
+    using namespace dsapp;
+    if (sm != 89 || k != SIEVE_K || T <= 8 || T > 128 || pos < 16384 || pos > 524288 - T ||
+        stride < pos + T || !scratch || words < (size_t)T*SIEVE_WORDS) return false;
+    k_sieve_sample<<<T, 256, 0, st>>>(scores, stride, pos, scratch);
+    k_sieve_collect<<<dim3((pos + T + 4095)/4096, T), 256, 0, st>>>(scores, stride, pos, scratch);
+    k_sieve_finish<<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
+    return true;
 }
 } // namespace ncx
