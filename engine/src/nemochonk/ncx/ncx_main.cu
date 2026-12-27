@@ -847,8 +847,6 @@ struct Engine {
     bool pool_heat = std::getenv("NCX_POOL_HEAT") != nullptr && std::atoi(std::getenv("NCX_POOL_HEAT")) != 0;  // opt-in heat-density bypass for GPU-copied misses (LRU + async_promo measured faster on 3070 & 5080)
     bool async_promo = std::getenv("NCX_ASYNC_PROMO") == nullptr || std::atoi(std::getenv("NCX_ASYNC_PROMO")) != 0;  // Qwen-Flash-Next style: compute misses on CPU in place, promote hot misses asynchronously on stc
     int heat_rows = 0;
-    bool heat_half = false;
-    bool heat_half_logged = false;
     int cpu_max_pinned = 0, cpu_max_pageable = 4, promo_budget = 2;
     float admit_margin = std::getenv("NCX_ADMIT_MARGIN") ? (float)std::atof(std::getenv("NCX_ADMIT_MARGIN")) : 1.00f;
     std::vector<cudaEvent_t> ev_promo;
@@ -2208,8 +2206,6 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
         !cpool && !peer && !tier.direct_pin && !tier.full && !tier.heat.empty()) {
         const char* heat_dense = std::getenv("NCX_HEAT_DENSE");
         if (heat_dense && std::strcmp(heat_dense, "1") == 0) heat_score.resize(tier.heat.size());
-        const char* half_env = std::getenv("NCX_HEAT_HALF");
-        heat_half = half_env && std::strcmp(half_env, "1") == 0;
         const char* tail_env = std::getenv("NCX_MISS_TAIL");
         miss_tail = !kcopy_opt && tail_env && std::strcmp(tail_env, "1") == 0;
     }
@@ -4722,14 +4718,9 @@ void Engine::run_moe_pool(Layer& l, int T, int phase, bool ids_posted) {
         if (l.moe_slot == 0) {
             heat_rows += T;
             if (heat_rows >= 64) {
-                const float heat_decay = heat_half ? 0.5f : 0.75f;
-                for (float& h : tier.heat) h *= heat_decay;
+                for (float& h : tier.heat) h *= 0.75f;
                 heat_rows = 0;
                 rebuild_heat_scores();
-                if (heat_half && !heat_half_logged) {
-                    std::fprintf(stderr, "[ncx] NCX_HEAT_HALF: applied decay\n");
-                    heat_half_logged = true;
-                }
             }
         }
         for (int e : pp.touched) {
