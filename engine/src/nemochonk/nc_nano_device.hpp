@@ -6,6 +6,8 @@
 #include "nc_nano_pairs.hpp"
 #include "nc_nano_head.hpp"
 #include "nc_nano_index.hpp"
+#include "nc_nano_kv.hpp"
+#include "nc_elastic.hpp"
 
 namespace strata::nemochonk::nano {
 
@@ -24,6 +26,12 @@ struct KvCounts {
     uint64_t appended = 0, prefill = 0, decode = 0;
 };
 
+struct KvPages {
+    uint64_t reserved_growth = 0;  // charged to placement, not an allocation
+    uint64_t device = 0, index = 0, host = 0;  // physical bytes at peak rows
+    int rows = 0, trims = 0;
+};
+
 struct FullLimits {
     SlotLimits experts;
     size_t arena;  // includes the expert pool; excludes library scratch
@@ -35,6 +43,7 @@ struct FullLimits {
     bool ordered_batches = false;
     bool overlap = false;
     bool q8_kv = false;
+    int kv_resident = 0;
 
     bool automatic() const { return cap || reserve; }
 };
@@ -79,6 +88,10 @@ class CudaTarget : private RequestSlot {
     static constexpr int dsa_rows = q_width + 2*attention_dim + index_dim + index_heads;
     static constexpr int state_width = qk_dim * v_dim, hist = taps - 1;
     static constexpr float eps = 1e-5f, lower = -1e30f, clamp = 16.0f, forget = 0.1f;
+    // Destruction order matters on cancellation: Resources fences the stream
+    // before the bank releases any physical pages, including on unwind.
+    std::optional<KvBank<NcVmmRange,nc_vmm_chunk_free>> bank_;
+    KvPages pages_;
     prefill::Resources mem_;
     const Target target_;
     const ForwardShape shape_;
@@ -180,7 +193,7 @@ class CudaTarget : private RequestSlot {
         prefill::require(w.weight.codec == WeightCodec::BF16, "BF16 projection required");
     }
 
-    void upload_dsa(const Dsa& d, DeviceBlock& p) {
+    void upload_dsa(const Dsa& d, DeviceBlock& p, int state) {
         bf16(d.k); bf16(d.v); bf16(d.index_k); bf16(d.index_weights);
         if (d.q.weight.codec == WeightCodec::BF16) {
             const Linear parts[] = {d.q,d.k,d.v,d.index_k,d.index_weights};
@@ -202,16 +215,26 @@ class CudaTarget : private RequestSlot {
             if (p.in.n != dsa_rows)
                 p.index_weights = matrix(&d.index_weights,1,index_heads,hidden);
         }
-        p.kc = mem_.allocate<uint8_t>(shape_.context*kv_stride_);
-        p.vc = mem_.allocate<uint8_t>(shape_.context*kv_stride_);
-        p.ikc = mem_.allocate<BF>(shape_.context*index_dim);
+        if (bank_) {
+            // Only the VA is permanent. begin() must back every layer before
+            // the first append; never address a block by its sublayer ID.
+            const auto b = bank_->bases(state,0,0);
+            prefill::require(b.has_value(),"invalid KV state index");
+            p.kc = b->k;
+            p.vc = b->v;
+            p.ikc = reinterpret_cast<BF*>(b->index);
+        } else {
+            p.kc = mem_.allocate<uint8_t>(shape_.context*kv_stride_);
+            p.vc = mem_.allocate<uint8_t>(shape_.context*kv_stride_);
+            p.ikc = mem_.allocate<BF>(shape_.context*index_dim);
+        }
     }
 
     DeviceBlock upload(const Block& b) {
         DeviceBlock p{};
         p.mixer = connection(b.connection);
         if (const auto* g = std::get_if<Gdp>(&b.mixer)) upload_gdp(*g,p);
-        else upload_dsa(std::get<Dsa>(b.mixer),p);
+        else upload_dsa(std::get<Dsa>(b.mixer),p,b.state);
         if (const auto* f = std::get_if<Dense>(&b.ffn)) {
             p.ffn = connection(f->connection);
             p.w1 = matrix(&f->w1,1,dense,hidden);
@@ -291,11 +314,15 @@ class CudaTarget : private RequestSlot {
         output_.clear();
         sum_.emplace<std::monostate>();
         prefill::check(cudaStreamSynchronize(stream()));
+        if (bank_) {
+            if (bank_->mapped_rows()) ++pages_.trims;
+            prefill::require(bank_->rewind(0),"cannot reset mapped KV");
+        }
         for (const auto& p : blocks_) {
             if (p.history) {
                 prefill::check(cudaMemsetAsync(p.history,0,hist*conv_rows*sizeof(BF),stream()));
                 prefill::check(cudaMemsetAsync(p.ssm,0,heads*state_width*sizeof(float),stream()));
-            } else {
+            } else if (!bank_) {
                 const size_t bytes = shape_.context*kv_stride_;
                 prefill::check(cudaMemsetAsync(p.kc,0,bytes,stream()));
                 prefill::check(cudaMemsetAsync(p.vc,0,bytes,stream()));
@@ -307,6 +334,21 @@ class CudaTarget : private RequestSlot {
     bool begin(const int* ids, int t, int pos) {
         if (!mem_.open) return false;
         output_.clear();
+        if (bank_) {
+            // ShortForward fenced the previous frame (or reset). No leaf
+            // may run if even one of the eight layers failed to grow.
+            const int end = pos+t;
+            prefill::require(bank_->mapped_rows()==pos && bank_->ensure(end),"cannot grow mapped KV");
+            const auto f = bank_->footprint(end);
+            prefill::require(f && f->device==bank_->device_bytes() && f->host==bank_->host_bytes() &&
+                             f->device<=pages_.reserved_growth,"mapped KV accounting mismatch");
+            if (pages_.rows < end) {
+                pages_.rows = end;
+                pages_.device = f->device;
+                pages_.host = f->host;
+                pages_.index = f->index;
+            }
+        }
         rows_ = t;
         pos_ = pos;
         if (observer_ && t==1) pool_->snapshot(*observer_,-1,"initial");
@@ -629,6 +671,10 @@ class CudaTarget : private RequestSlot {
         if (limits) prefill::require(limits->experts.budget<=limits->arena,"invalid pool budget");
         if (limits && limits->q8_kv)
             prefill::require(limits->automatic() && s.single,"Q8_0 requires automatic placement");
+        if (limits && limits->kv_resident)
+            prefill::require(limits->q8_kv && s.context>indexing::top &&
+                             limits->kv_resident>0 && limits->kv_resident<=s.context,
+                             "mapped KV needs Q8_0 and a valid device prefix");
         if (limits && limits->mapped_upload)
             prefill::require(limits->automatic(),"mapped upload requires automatic placement");
         if (limits && (limits->ordered_batches || limits->overlap))
@@ -704,6 +750,18 @@ public:
             prefill::require(!std::getenv("NCX_IDX_FAST") && !std::getenv("NCX_TOPK_FAST") &&
                              !std::getenv("STRATA_NC_IDX_FAST"),"implicit index override not supported");
         mem_.start(shape.sm);
+        if (limits && limits->kv_resident) {
+            const auto granule = nc_vmm_granularity(0);
+            const auto probe = granule ? nc_vmm_chunk_new_host(0,granule) : 0;
+            prefill::require(probe,"--kv-resident needs pinned host VMM support");
+            nc_vmm_chunk_free(probe);
+            auto& bank = bank_.emplace();
+            prefill::require(bank.reserve(0,shape.context,kv_stride_,limits->kv_resident),
+                             "cannot reserve mapped KV");
+            const auto full = bank.footprint(shape.context);
+            prefill::require(full.has_value(),"invalid mapped KV extent");
+            pages_.reserved_growth = full->device;
+        }
         if (limits) {
             if (!limits->automatic())
                 pool_.emplace(mem_,*target_.weights,limits->experts,shape.single);
@@ -783,15 +841,19 @@ public:
             size_t free, total;
             prefill::check(cudaMemGetInfo(&free,&total));
             pool_.emplace(mem_,*target_.weights,limits->experts,shape.single,
-                          PoolBudget{total,free,mem_.bytes,limits->arena,limits->cap,limits->reserve},
+                          PoolBudget{total,free,mem_.bytes,limits->arena,limits->cap,limits->reserve,
+                                     pages_.reserved_growth},
                           limits->cold_limit,limits->seed,limits->mapped_upload);
         }
     }
     void observe(Observer* sink) {
         require_idle();
+        prefill::require(!sink || !bank_,"mapped KV is outside the observer arena");
         observer_ = sink;
     }
-    size_t resident_bytes() const { return mem_.bytes; }  // owner allocations, not library caches
+    size_t resident_bytes() const {
+        return mem_.bytes + (bank_ ? bank_->device_bytes() : 0);  // excludes library caches
+    }
     uint64_t cold_bytes() const { return pool_ ? pool_->cold_bytes() : 0; }
     int promoted_by_seed() const { return pool_ ? pool_->promoted_by_seed() : 0; }
     prefill::SplitCounts split_counts() const {
@@ -803,6 +865,7 @@ public:
     int cpu_workers() const { return cpu_ ? cpu_->num_threads() : 0; }
     IndexCounts index_counts() const { return indexed_; }
     KvCounts kv_counts() const { return kv_counts_; }
+    KvPages kv_pages() const { return pages_; }
     NcKvType kv_type() const { return kv_type_; }
     std::pair<uint64_t,uint64_t> expert_counts() const { return {hits_,lookups_}; }
     std::pair<int,int> pool_counts() const {
@@ -820,6 +883,7 @@ public:
         output_.clear();
         cpu_.reset();
         prefill::require(mem_.close(), "CUDA error during teardown");
+        if (bank_) prefill::require(bank_->release(),"cannot release mapped KV");
     }
 };
 

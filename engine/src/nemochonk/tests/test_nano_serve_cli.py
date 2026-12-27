@@ -41,6 +41,9 @@ if __name__ == "__main__":
                   1, "Nano shared: model:")
             check(["--serve", *options[:3], context, *options[4:], "--kv", "q8_0", flag],
                   1, "Nano shared: model:")
+        check(["--serve", *options[:3], "1048576", *options[4:], "--kv-resident", "32768",
+               "--kv", "q8_0", flag], 1, "Nano shared: model:")
+        check(["--serve", flag, *options, "--kv-resident", "0"], 1, "Nano shared: model:")
         check(["--serve", *options[:3], "1048577", *options[4:], flag],
               2, "Nano shared: invalid arguments")
         check(["--serve", *options[:-1], "40", flag], 1, "Nano shared: model:")
@@ -58,6 +61,9 @@ if __name__ == "__main__":
                      ["--kv", "bad", flag, "--serve", *options],
                      ["--serve", *options, flag, "--kv", "q4_0"],
                      ["--serve", flag, *options, "--kv", "bf16", "--kv", "q8_0"],
+                     ["--serve", flag, *options, "--kv-resident", "1024"],
+                     ["--serve", flag, *options, "--kv", "q8_0", "--kv-resident", "2049"],
+                     ["--serve", flag, *options, "--kv", "q8_0", "--kv-resident", "1024"],
                      ["--prompt", flag, "--serve", flag, *options],
                      ["--serve", flag, *options, "--cpu-threads", "6"],
                      ["--serve", flag, *options, "--expert-profile", "auto"],

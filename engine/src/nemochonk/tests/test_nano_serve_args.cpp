@@ -43,8 +43,26 @@ int main() {
         const auto packed = parse(args);
         CHECK(packed && packed->context == 1048576 && packed->cap == cap->cap);
         CHECK(packed->q8_kv && !cap->q8_kv);
+        CHECK(!packed->kv_resident && !cap->kv_resident);
+        auto split = args;
+        split.insert(split.end(), {"--kv-resident", "32768"});
+        CHECK(parse(split) && parse(split)->kv_resident == 32768);
+        split.back() = "1048576";
+        CHECK(parse(split) && parse(split)->kv_resident == 1048576);
+        for (const char* bad : {"1048577", "1x", "-1", "+8", "2147483648", ""}) {
+            split.back() = bad;
+            CHECK(!parse(split));
+        }
+        split.back() = "0";
+        CHECK(parse(split) && !parse(split)->kv_resident);
+        split.insert(split.end(), {"--kv-resident", "1"});
+        CHECK(!parse(split));
         args.back() = "bf16";
         CHECK(parse(args) && !parse(args)->q8_kv);
+        args.insert(args.end(), {"--kv-resident", "0"});
+        CHECK(parse(args) && !parse(args)->kv_resident);
+        args.back() = "32768";
+        CHECK(!parse(args));
     }
     for (const char* value : {"0", "1"}) {
         auto upload = pack;

@@ -21,6 +21,7 @@ struct ServeArgs {
     bool ordered_batches = false;
     bool overlap = false;
     bool q8_kv = false;
+    int kv_resident = 0;  // rows of K/V on device before the pinned host tail
 };
 
 inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
@@ -75,6 +76,8 @@ inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
         } else if (key == "--kv") {
             if (value != "bf16" && value != "q8_0") return {};
             args.q8_kv = value == "q8_0";
+        } else if (key == "--kv-resident") {
+            if (!integer(value, args.kv_resident)) return {};
         } else if (key == "--ram-gib") {
             args.ram = gib_bytes(value);
             if (!args.ram && value != "0") return {};
@@ -100,6 +103,8 @@ inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
     }
     if (!seen.count("--nano-shared") || !seen.count("--serve") || args.model.empty() ||
         !args.context || seen.count("--vram-gib") + seen.count("--vram-reserve-gb") != 1)
+        return {};
+    if (args.kv_resident && (!args.q8_kv || args.context <= 2048 || args.kv_resident > args.context))
         return {};
     return args;
 }

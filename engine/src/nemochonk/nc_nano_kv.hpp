@@ -9,9 +9,8 @@ namespace strata::nemochonk::nano {
 // One DSA layer: KvLayer<NcVmmRange, nc_vmm_chunk_free>. The caller fences
 // all users before changing mappings or destroying the owner. Free must not
 // throw. Range owns the VA and any still-attached handles (including on error).
-template<class Range, void (*Free)(uint64_t)>
+template<class Range, void (&Free)(uint64_t)>
 class KvLayer {
-    static_assert(Free != nullptr);
     static constexpr uint64_t index_stride = 256;
     Range k_, v_, index_;
     int64_t capacity_ = 0, resident_ = 0, rows_ = 0;
@@ -161,7 +160,7 @@ public:
 
 // One absolute mapping extent across Nano's eight DSA layers. As for KvLayer,
 // the caller fences users and discards borrowed bases on failure.
-template<class Range, void (*Free)(uint64_t)>
+template<class Range, void (&Free)(uint64_t)>
 class KvBank {
     using Layer = KvLayer<Range, Free>;
     static constexpr int layer_count = 8;
