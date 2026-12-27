@@ -144,6 +144,8 @@ bool launch_topk_par(const float* scores, int stride, int32_t* topk_out, int pos
 #if !defined(STRATA_USE_HIP)
 bool launch_topk_sieve(const float* scores, int stride, int32_t* topk_out, int pos_start, int T, int topk,
                        uint32_t* scratch, size_t scratch_words, int sm_ver, cudaStream_t st);
+bool launch_topk_rank(const float* scores, int stride, int32_t* topk_out, int pos_start, int T, int topk,
+                      uint32_t* scratch, size_t scratch_words, int sm_ver, cudaStream_t st);
 #endif
 void launch_topk_det_fast(const float* scores, int stride, int32_t* topk_out, int pos_start, int T, int topk, cudaStream_t st);
 bool launch_mqa_prefill_whole_row(const __nv_bfloat16* q, const __nv_bfloat16* k_cache, const __nv_bfloat16* v_cache,
