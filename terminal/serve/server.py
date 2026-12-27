@@ -1262,6 +1262,9 @@ class StrataEngine:
         if self.nemochonk_engine and str(self.info.get("dflash2")) == "1":
             # A local NCX drafter replaces --dmtp5 inside the engine, not in the generic launcher.
             self.info.update(drafting="dflash2", drafting_note="")
+        elif self.nemochonk_engine and self.info.get("engine") == "ncx-serve-0" and str(self.info.get("mtp")) == "1":
+            # NCX loads --dmtp5, not the generic launcher's --mtp.
+            self.info.update(drafting="mtp", drafting_note="")
         self.ended = False                              # READY: alive from here (restart() set it True, #344)
         self.closing = False                            # #6055: close() is ending this engine (set before its STOP)
         # the engine's stdout on a thread, so a request can wait with a timeout (heartbeats, cancel checks)

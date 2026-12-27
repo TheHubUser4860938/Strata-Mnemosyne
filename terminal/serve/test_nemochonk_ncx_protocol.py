@@ -92,6 +92,7 @@ class NcxStart(unittest.TestCase):
                           STRATA_NCX_DFLASH2="/local/draft", STRATA_NCX_KV_RESIDENT="16384")
         self.assertEqual(info["drafting"], "dflash2")
         self.assertEqual(str(info["kv_resident"]), "16384")
+        self.assertEqual(self.start(NCX_INFO.replace("mtp=0", "mtp=1"))["drafting"], "mtp")
         self.assertEqual(self.start(NCX_INFO)["drafting"], "off")
 
     def test_old_or_mismatched_engine_cannot_silently_ignore_opt_ins(self):
