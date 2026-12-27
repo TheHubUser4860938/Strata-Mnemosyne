@@ -144,6 +144,8 @@ bool launch_topk_par(const float* scores, int stride, int32_t* topk_out, int pos
 #if !defined(STRATA_USE_HIP)
 bool launch_dsa_indexer_scores_hold(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
                                     float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t st, bool legacy_ftz);
+bool launch_dsa_indexer_scores_store2(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
+                                      float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t st, bool legacy_ftz);
 bool launch_topk_sieve(const float* scores, int stride, int32_t* topk_out, int pos_start, int T, int topk,
                        uint32_t* scratch, size_t scratch_words, int sm_ver, cudaStream_t st);
 #endif

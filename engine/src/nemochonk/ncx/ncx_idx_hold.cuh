@@ -19,7 +19,7 @@ __device__ __forceinline__ void hold_keys(__nv_bfloat16* plane, const __nv_bfloa
 }
 #endif
 
-template<bool LegacyFtz>
+template<bool LegacyFtz, bool Store2>
 __global__ void __launch_bounds__(128, 2) k_dsa_indexer_scores_hold(
     const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ w,
     const __nv_bfloat16* __restrict__ keys, float* __restrict__ scores, int pos, int T, float scale) {
@@ -81,6 +81,7 @@ __global__ void __launch_bounds__(128, 2) k_dsa_indexer_scores_hold(
             }
             #pragma unroll
             for (int n = 0; n < 2; ++n) {
+                float even = 0.0f;
                 #pragma unroll
                 for (int i = 0; i < 4; ++i) {
                     float sum = 0.0f;
@@ -96,7 +97,15 @@ __global__ void __launch_bounds__(128, 2) k_dsa_indexer_scores_hold(
                         }
                     }
                     const int row = t + 8*(i/2), col = j + strip + 8*n + 2*c + i%2;
-                    if (row < T && col <= pos + row) scores[(size_t)row * (pos + T) + col] = sum;
+                    if constexpr (Store2) {
+                        // Adjacent lane results belong to one row. Don't write past its causal edge.
+                        if (!(i & 1)) even = sum;
+                        else if (row < T && col - 1 <= pos + row) {
+                            float* dst = scores + (size_t)row * (pos + T) + (col - 1);
+                            if (col <= pos + row) *reinterpret_cast<float2*>(dst) = make_float2(even, sum);
+                            else *dst = even;
+                        }
+                    } else if (row < T && col <= pos + row) scores[(size_t)row * (pos + T) + col] = sum;
                 }
             }
         }
@@ -108,19 +117,31 @@ __global__ void __launch_bounds__(128, 2) k_dsa_indexer_scores_hold(
 #endif
 
 namespace ncx {
-bool launch_dsa_indexer_scores_hold(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
-                                    float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t st, bool legacy_ftz) {
+template<bool Store2>
+static bool launch_hold(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
+                        float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t st, bool legacy_ftz) {
 #if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
     constexpr int targets[] = {__CUDA_ARCH_LIST__};
     if (sizeof(targets) != sizeof(int) || targets[0] != 890 || sm != 89 || heads != 4 || dim != 128 ||
         T < 32 || T > 4096 || pos < 0 || pos > 524288 - T || ((uintptr_t(q) | uintptr_t(keys)) & 15)) return false;
+    if (Store2 && (((pos + T) & 1) || (uintptr_t(scores) & 7))) return false;
     const dim3 grid((pos + T + 255) / 256, (T + 63) / 64);
     const float scale = 1.0f / sqrtf(float(dim * heads));
-    if (legacy_ftz) dsapp::k_dsa_indexer_scores_hold<true><<<grid, 128, 0, st>>>(q, w, keys, scores, pos, T, scale);
-    else dsapp::k_dsa_indexer_scores_hold<false><<<grid, 128, 0, st>>>(q, w, keys, scores, pos, T, scale);
+    if (legacy_ftz) dsapp::k_dsa_indexer_scores_hold<true, Store2><<<grid, 128, 0, st>>>(q, w, keys, scores, pos, T, scale);
+    else dsapp::k_dsa_indexer_scores_hold<false, Store2><<<grid, 128, 0, st>>>(q, w, keys, scores, pos, T, scale);
     return true;
 #else
     return false;
 #endif
+}
+
+bool launch_dsa_indexer_scores_hold(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
+                                    float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t st, bool legacy_ftz) {
+    return launch_hold<false>(q, w, keys, scores, pos, T, heads, dim, sm, st, legacy_ftz);
+}
+
+bool launch_dsa_indexer_scores_store2(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
+                                      float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t st, bool legacy_ftz) {
+    return launch_hold<true>(q, w, keys, scores, pos, T, heads, dim, sm, st, legacy_ftz);
 }
 }  // namespace ncx
