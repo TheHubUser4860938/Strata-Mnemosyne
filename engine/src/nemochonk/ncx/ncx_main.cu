@@ -3366,7 +3366,9 @@ void Engine::setup_experts() {
     // Zero-sync Tier-1 direct-mapped pinned RAM: when 100% of experts fit in VRAM hot slots + device-mapped pinned RAM,
     // populate a static d_exp table so decode/verify (T<=8) runs with ZERO host ev_ids syncs and unlocks hipGraph capture!
     tier.direct_pin = false;
-    if (acfg.direct_pin && !peer && cpu_threads <= 0 && tier.d_pin_dev != nullptr && !tier.pin_off.empty()) {
+    // A split cache can return hot slots to VMM. The static table below
+    // cannot follow those evictions; keep the ordinary pool in that case.
+    if (acfg.direct_pin && !(kv_resident && pool_elastic) && !peer && cpu_threads <= 0 && tier.d_pin_dev != nullptr && !tier.pin_off.empty()) {
         size_t n_vram = 0, n_pin = 0, n_miss = 0;
         std::vector<ncx::ExpDesc> dp_tab = tab;
         for (size_t g = 0; g < total_experts; ++g) {
