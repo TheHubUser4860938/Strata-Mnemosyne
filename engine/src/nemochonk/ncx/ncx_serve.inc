@@ -1009,7 +1009,17 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                         }
                         return true;
                     };
+                    if (e.prof) { e.pflush(); e.pacc.clear(); e.pmark("super_begin"); }
                     const bool ok = e.prefill_super_chunks(ids.data() + o, rchunks, /*want_last_logits=*/false, &ckpt_blobs, layer_cb);
+                    if (e.prof) {
+                        e.pmark("super_end");
+                        e.pflush();
+                        if (ok) {
+                            std::fprintf(stderr, "[prof] serve prefill %d..%d (ms):", o, o + round_tot);
+                            for (const auto& a : e.pacc) std::fprintf(stderr, " %s=%.3f", a.first.c_str(), a.second);
+                            std::fputc('\n', stderr);
+                        }
+                    }
                     if (!ok) {
                         // Mid-round STOP: drop unpublished checkpoints and restore clean recurrent state at round start `o`.
                         if (o > 0) {

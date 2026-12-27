@@ -5220,6 +5220,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
         constexpr int batch = 0;
         float* const batch_scores = nullptr;
 #endif
+        if (prof && stage) pmark("dsa_pre_idx");
         for (int t0 = 0; t0 < T;) {
             // Merge only complete tiles, keeping their original WMMA/vector scorer and the original tail cuts.
             const bool merged = batch_scores && T - t0 >= batch;
@@ -5233,12 +5234,15 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                                     d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, IDX_HEADS, IDX_HD, DSA_TOPK, st, d_idx_topk_scratch,
                                     merged ? dyn_tile >= 16 : smv >= 80, det_topk);
             }
+            // Sample one tile per chunk. The existing dsa_idx mark covers all remaining tiles.
+            if (prof && stage && t0 == 0) pmark("dsa_score0");
             if (det_topk) {
                 if (topk_fast && T <= 8 && ncx::launch_topk_par(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
                                                                 d_idx_topk_scratch, idx_topk_scratch_words, st)) {}
                 else if (topk_fast) ncx::launch_topk_det_fast(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
                 else ncx::launch_topk_det(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
             }
+            if (prof && stage && t0 == 0) pmark("dsa_select0");
             if (merged && t0 == 0) {
                 static std::once_flag log_once;
                 std::call_once(log_once, [=] {
@@ -5268,6 +5272,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
 #else
     (void)stage;
 #endif
+    if (prof && stage) pmark("dsa_stage");
     static const bool mqa_wr = !std::getenv("NCX_MQA_WR") || std::atoi(std::getenv("NCX_MQA_WR")) != 0;
     if (!(mqa_wr && kv_type == NcKvType::BF16 && T > 8 && ncx::launch_mqa_prefill_whole_row(d_dsa_q, (const bf16*)attn_k, (const bf16*)attn_v, sparse, DSA_TOPK, d_dsa_o, p0, T, ATT_HEADS, nc_device_sm_version(0), st))) {
         const size_t need_split_slots = (T <= 8) ? (size_t)T * 32 : ((T <= 16 && p0 + T >= 512) ? (size_t)T * 4 : (size_t)T);
