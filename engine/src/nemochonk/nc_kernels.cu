@@ -2735,45 +2735,71 @@ k_dsa_indexer_scores_vec(const __nv_bfloat16* __restrict__ q_idx,
 // Two verifier rows share the key, not a reduction. Keep the vector scorer's
 // half-warp tree and its sm_89 FTZ order, including which product rounds first.
 #if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
-__global__ void __launch_bounds__(128, 4)
+template<bool Fan>
+__global__ void __launch_bounds__(Fan ? 256 : 128, Fan ? 2 : 4)
 k_dsa_indexer_scores_pair(const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ w,
                           const __nv_bfloat16* __restrict__ k, float* __restrict__ scores,
                           int pos, int stride, float scale) {
-    const int t = blockIdx.y * 2, tid = threadIdx.x, lane = tid & 15;
-    const int j = blockIdx.x * 8 + (tid >> 4);
-    __shared__ uint4 sq[8][16];
-    __shared__ float sw[8];
-    sq[tid >> 4][lane] = __ldg(reinterpret_cast<const uint4*>(q) + t * 64 + tid);
-    if (tid < 8) sw[tid] = nc_bf16_to_f32_dev(w[t * 4 + tid]) * scale;
-    const uint4 b = j <= pos + t + 1 ? __ldg(reinterpret_cast<const uint4*>(k) + j * 16 + lane)
-                                      : make_uint4(0, 0, 0, 0);
+    constexpr int Pairs = Fan ? 3 : 1;
+    const int t0 = Fan ? 0 : blockIdx.y * 2, tid = threadIdx.x, lane = tid & 15;
+    const int j = blockIdx.x * (Fan ? 16 : 8) + (tid >> 4);
+    __shared__ uint4 sq[8 * Pairs][16];
+    __shared__ float sw[8 * Pairs];
+    sq[tid >> 4][lane] = __ldg(reinterpret_cast<const uint4*>(q) + t0 * 64 + tid);
+    if constexpr (Fan) {
+        if (tid < 128) sq[16 + (tid >> 4)][lane] = __ldg(reinterpret_cast<const uint4*>(q) + 256 + tid);
+    }
+    if (tid < 8 * Pairs) sw[tid] = nc_bf16_to_f32_dev(w[t0 * 4 + tid]) * scale;
+    const uint4 b = j <= pos + t0 + (2 * Pairs - 1) ? __ldg(reinterpret_cast<const uint4*>(k) + j * 16 + lane)
+                                                     : make_uint4(0, 0, 0, 0);
     const float2 k01 = nc_bf162_to_f32x2_dev(b.x), k23 = nc_bf162_to_f32x2_dev(b.y);
     const float2 k45 = nc_bf162_to_f32x2_dev(b.z), k67 = nc_bf162_to_f32x2_dev(b.w);
     __syncthreads();
-    float total[2] = {};
-    #pragma unroll
-    for (int h = 0; h < 4; ++h) {
+    // Keep the key live across the three pairs in a full six-row verification.
+    #pragma unroll 1
+    for (int p = 0; p < Pairs; ++p) {
+        float total[2] = {};
         #pragma unroll
-        for (int r = 0; r < 2; ++r) {
-            const uint4 a = sq[r * 4 + h][lane];
-            const float2 q01 = nc_bf162_to_f32x2_dev(a.x), q23 = nc_bf162_to_f32x2_dev(a.y);
-            const float2 q45 = nc_bf162_to_f32x2_dev(a.z), q67 = nc_bf162_to_f32x2_dev(a.w);
-            float dot = fmaf(q01.x, k01.x, __fmul_rn(q01.y, k01.y));
-            dot = fmaf(q23.x, k23.x, dot);
-            dot = fmaf(q23.y, k23.y, dot);
-            dot = fmaf(q45.x, k45.x, dot);
-            dot = fmaf(q45.y, k45.y, dot);
-            dot = fmaf(q67.x, k67.x, dot);
-            dot = fmaf(q67.y, k67.y, dot);
+        for (int h = 0; h < 4; ++h) {
             #pragma unroll
-            for (int d = 8; d; d >>= 1) dot += __shfl_xor_sync(0xffffffffu, dot, d);
-            if (lane == 0) total[r] = fmaf(sw[r * 4 + h], fmaxf(0.0f, dot), total[r]);
+            for (int r = 0; r < 2; ++r) {
+                const int i = p * 8 + r * 4 + h;
+                const uint4 a = sq[i][lane];
+                const float2 q01 = nc_bf162_to_f32x2_dev(a.x), q23 = nc_bf162_to_f32x2_dev(a.y);
+                const float2 q45 = nc_bf162_to_f32x2_dev(a.z), q67 = nc_bf162_to_f32x2_dev(a.w);
+                float dot = fmaf(q01.x, k01.x, __fmul_rn(q01.y, k01.y));
+                dot = fmaf(q23.x, k23.x, dot);
+                dot = fmaf(q23.y, k23.y, dot);
+                dot = fmaf(q45.x, k45.x, dot);
+                dot = fmaf(q45.y, k45.y, dot);
+                dot = fmaf(q67.x, k67.x, dot);
+                dot = fmaf(q67.y, k67.y, dot);
+                #pragma unroll
+                for (int d = 8; d; d >>= 1) dot += __shfl_xor_sync(0xffffffffu, dot, d);
+                if (lane == 0) total[r] = fmaf(sw[i], fmaxf(0.0f, dot), total[r]);
+            }
         }
+        const int t = t0 + 2 * p;
+        if (!lane && j <= pos + t) scores[(size_t)t * stride + j] = total[0];
+        if (!lane && j <= pos + t + 1) scores[(size_t)(t + 1) * stride + j] = total[1];
     }
-    if (!lane && j <= pos + t) scores[(size_t)t * stride + j] = total[0];
-    if (!lane && j <= pos + t + 1) scores[(size_t)(t + 1) * stride + j] = total[1];
 }
 #endif
+
+bool nc_dsa_indexer_scores_fan(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* k,
+                               float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t stream) {
+#if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
+    constexpr int targets[] = {__CUDA_ARCH_LIST__};
+    if (sizeof(targets) != sizeof(int) || targets[0] != 890 || sm != 89 || heads != 4 || dim != 128 ||
+        T != 6 || pos < 0 || pos > 1048576 - T || ((uintptr_t(q) | uintptr_t(k)) & 15)) return false;
+    const int stride = pos + T;
+    const float scale = 1.0f / sqrtf(float(heads * dim));
+    k_dsa_indexer_scores_pair<true><<<(stride + 15) / 16, 256, 0, stream>>>(q, w, k, scores, pos, stride, scale);
+    return true;
+#else
+    return false;
+#endif
+}
 
 bool nc_dsa_indexer_scores_pair(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* k,
                                 float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t stream) {
@@ -2783,7 +2809,7 @@ bool nc_dsa_indexer_scores_pair(const __nv_bfloat16* q, const __nv_bfloat16* w, 
         T < 2 || T > 8 || ((uintptr_t(q) | uintptr_t(k)) & 15)) return false;
     const int stride = pos + T, blocks = (stride + 7) / 8;
     const float scale = 1.0f / sqrtf(float(heads * dim));
-    k_dsa_indexer_scores_pair<<<dim3(blocks, T / 2), 128, 0, stream>>>(q, w, k, scores, pos, stride, scale);
+    k_dsa_indexer_scores_pair<false><<<dim3(blocks, T / 2), 128, 0, stream>>>(q, w, k, scores, pos, stride, scale);
     if (T & 1) {
         const int t = T - 1;
         k_dsa_indexer_scores_vec<<<blocks, 128, 0, stream>>>(

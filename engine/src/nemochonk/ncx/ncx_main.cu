@@ -5246,6 +5246,10 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_PAIR");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_fan = [] {
+            const char* v = std::getenv("NCX_IDX_FAN");
+            return v && std::strcmp(v, "1") == 0;
+        }();
         const bool hold_prefill = idx_hold && smv == 89 && stage && p0 >= 131072;
         const bool par_prefill = idx_par && smv == 89 && stage && p0 >= 131072;
         const bool sieve_prefill = idx_sieve && smv == 89 && stage && p0 >= (idx_early ? 65536 : 131072);
@@ -5312,11 +5316,17 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                 });
             }
             if (!did_fast_idx && idx_pair && record_hist && mtp.loaded && !stage && !merged && tc == T &&
-                topk_fast && idx_fast && p0 >= 131072 && T >= 2 && T <= 8 &&
-                nc_dsa_indexer_scores_pair(d_idx_q, d_idx_w, d.ikc, scores, p0, T, IDX_HEADS, IDX_HD, smv, st)) {
-                static std::once_flag seen[9];
-                std::call_once(seen[T], [=] { std::fprintf(stderr, "[ncx] NCX_IDX_PAIR: p0=%d rows=%d\n", p0, T); });
-                did_fast_idx = true;
+                topk_fast && idx_fast && p0 >= 131072 && T >= 2 && T <= 8) {
+                if (idx_fan && T == 6 &&
+                    nc_dsa_indexer_scores_fan(d_idx_q, d_idx_w, d.ikc, scores, p0, T, IDX_HEADS, IDX_HD, smv, st)) {
+                    static std::once_flag fan;
+                    std::call_once(fan, [=] { std::fprintf(stderr, "[ncx] NCX_IDX_FAN: p0=%d rows=%d\n", p0, T); });
+                    did_fast_idx = true;
+                } else if (nc_dsa_indexer_scores_pair(d_idx_q, d_idx_w, d.ikc, scores, p0, T, IDX_HEADS, IDX_HD, smv, st)) {
+                    static std::once_flag seen[9];
+                    std::call_once(seen[T], [=] { std::fprintf(stderr, "[ncx] NCX_IDX_PAIR: p0=%d rows=%d\n", p0, T); });
+                    did_fast_idx = true;
+                }
             }
 #endif
             if (!did_fast_idx) {
