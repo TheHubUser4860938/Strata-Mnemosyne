@@ -48,6 +48,14 @@ void test_growth_failure() {
     assert(pool.trim_amount(g + 1) == 5 * g);
     assert(pool.trim_to(9 * g - pool.trim_amount(g + 1)) == 5 * g);
     assert(pool.trim_amount(g) == 4 * g);
+    // An allowance one byte short must not round up into the reserve.
+    // Restore only complete chunks, including the short final chunk.
+    assert(pool.grow_to(9 * g, 4 * g - 1) == 4 * g);
+    assert(pool.grow_to(9 * g, 5 * g - 1) == 8 * g);
+    assert(pool.grow_to(9 * g, 0) == 8 * g);
+    assert(pool.grow_to(9 * g, g) == 9 * g);
+    assert(pool.trim_to(4 * g) == 5 * g);
+    assert(pool.grow_to(9 * g) == 9 * g);
 }
 
 // One block per row: first, either side of the first row touching host

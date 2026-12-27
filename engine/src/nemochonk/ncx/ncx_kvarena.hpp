@@ -35,7 +35,7 @@ public:
     size_t reserved_bytes() const { return 0; }
     size_t trim_amount(size_t) const { return 0; }
     size_t trim_to(size_t) { return 0; }
-    size_t grow_to(size_t) { return 0; }
+    size_t grow_to(size_t, size_t = SIZE_MAX) { return 0; }
     void release_all() {}
 };
 }  // namespace ncx
@@ -207,7 +207,7 @@ private:
 
 // Elastic VMM backing for the expert pool: reserves one contiguous VA range and maps physical
 // VRAM in chunk_gran (default 16 MiB) steps so tail hot slots can be unmapped to feed elastic KV
-// growth at 128K-512K-1M context without OOM, then re-mapped on reset().
+// growth at 128K-512K-1M context without OOM, then re-mapped as space permits.
 class PoolArena {
 public:
     ~PoolArena() { release_all(); }
@@ -252,12 +252,13 @@ public:
         return freed;
     }
 
-    size_t grow_to(size_t target_bytes) {
+    size_t grow_to(size_t target_bytes, size_t allowance = SIZE_MAX) {
         if (!va_) return 0;
         const auto& a = strata::nemochonk::NcVmmApi::get();
         const size_t target = std::min(reserved_, round_up(target_bytes));
         while (mapped_ < target) {
             const size_t add = std::min(chunk_, target - mapped_);
+            if (add > allowance) break;  // Never round the available bytes up to a chunk.
             CUmemAllocationProp prop{};
             prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
             prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
@@ -275,6 +276,7 @@ public:
             }
             chunks_.push_back({h, mapped_, add});
             mapped_ += add;
+            allowance -= add;
         }
         return mapped_;
     }

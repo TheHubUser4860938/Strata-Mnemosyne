@@ -863,7 +863,7 @@ struct Engine {
     void setup_experts_peer();
     bool ensure_kv_for(int tokens);
     void shrink_hot_pool_for_kv(size_t want_free);
-    void restore_hot_pool_after_kv();
+    void restore_hot_pool_after_kv(size_t allowance = SIZE_MAX);
     int cpu_threads = -1, cpu_admit = 3;
     double link_gbs = 0;  // measured pinned H2D bandwidth at load (CPU-expert policy, nc-vast)
     double cpu_calib_ratio = std::getenv("NCX_CPU_CALIB_RATIO") ? std::atof(std::getenv("NCX_CPU_CALIB_RATIO")) : 1.0;
@@ -3433,9 +3433,9 @@ void Engine::shrink_hot_pool_for_kv(size_t want_free) {
     }
 }
 
-void Engine::restore_hot_pool_after_kv() {
+void Engine::restore_hot_pool_after_kv(size_t allowance) {
     if (!pool_elastic || tier.nhot_active >= tier.nhot) return;
-    const size_t mapped = pool_arena.grow_to(pool_arena.reserved_bytes());
+    const size_t mapped = pool_arena.grow_to(pool_arena.reserved_bytes(), allowance);
     int nh = tier.nhot_active;
     while (nh < tier.nhot && tier.slot_off[(size_t)nh] + tier.slot_cap[(size_t)nh] <= mapped) ++nh;
     if (nh > tier.nhot_active) {
@@ -3451,6 +3451,9 @@ bool Engine::ensure_kv_for(int tokens) {
     if (tokens < 0 || tokens > max_ctx) return false;
     const size_t growth = kv_arena.bytes_needed((size_t)tokens);
     if (growth > 0) {
+        // With a split, let the first KV allocation after reset take priority over restoring hot slots.
+        const bool restore_pool = kv_resident && pool_elastic && !pp_on &&
+                                  tier.nhot_active < tier.nhot && kv_arena.mapped_bytes() == 0;
         size_t need_kv = kv_resident ? kv_arena.device_bytes_needed(tokens) : growth;
         size_t margin = 128ull << 20;
         size_t fb = 0, tb = 0;
@@ -3494,7 +3497,11 @@ bool Engine::ensure_kv_for(int tokens) {
                 return false;
             }
         }
-    kv_ok_done:;
+    kv_ok_done:
+        if (restore_pool) {
+            ncx_mem_info(&fb, &tb);
+            if (fb > margin) restore_hot_pool_after_kv(fb - margin);
+        }
     }
     const size_t m = kv_arena.mapped_bytes();
     if (kv_resident && (!kv_host_logged || m >= kv_logged + (128ull << 20)) && kv_arena.host_bytes()) {
@@ -5002,12 +5009,12 @@ void Engine::reset() {
     }
     CK(cudaStreamSynchronize(st));
     kv_trim();
-    if (kv_elastic) {  // the context is empty again: give the KV memory back and restore any trimmed hot-pool chunks
+    if (kv_elastic) {  // the context is empty again: give the KV memory back
         const size_t before = kv_arena.mapped_bytes();
         kv_arena.shrink(0);
         kv_host_logged = false;
         kv_logged = 0;
-        restore_hot_pool_after_kv();
+        if (!kv_resident) restore_hot_pool_after_kv();
         if (before > 0) {
             size_t fb = 0, tb = 0;
             ncx_mem_info(&fb, &tb);
