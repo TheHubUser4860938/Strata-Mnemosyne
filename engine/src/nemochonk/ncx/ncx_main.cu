@@ -1727,6 +1727,16 @@ struct Engine {
     void fetch_prefill_readahead(const int* experts, int count, int base_g, int slot0);
     void pool_group(const std::vector<int>& experts, const std::vector<std::vector<int>>& by_e, int base_g, int T);
     int pick_victim(const std::vector<char>& protect, bool hot_region, uint32_t need);
+    // Cache by expert, not slot: nonresidents can be admitted without another heat update.
+    std::vector<double> heat_score;
+    bool heat_score_logged = false;
+    void refresh_heat_score(size_t g) {
+        if (!heat_score.empty())
+            heat_score[g] = (double)tier.heat[g] / (double)std::max<uint32_t>(1u, pack.experts[g].bytes);
+    }
+    void rebuild_heat_scores() {
+        for (size_t g = 0; g < heat_score.size(); ++g) refresh_heat_score(g);
+    }
     int pick_victim_heat(const std::vector<char>& protect, uint32_t need);
     void enqueue_async_promos(Layer& l, const std::vector<int>& candidates, std::vector<char>& protect);
     void forward(const int* ids, int T);
@@ -2190,6 +2200,12 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
     (void)used0;
     if (d_stage) { CK(cudaFree(d_stage)); d_stage = nullptr; stage_cap = 0; }  // upload staging is not part of the steady footprint
     setup_experts();
+#if !defined(STRATA_USE_HIP)
+    const char* heat_dense = std::getenv("NCX_HEAT_DENSE");
+    if (heat_dense && std::strcmp(heat_dense, "1") == 0 && arch.sm == 89 && arch.cls == ncx::ArchClass::ADA &&
+        !pack.is_gguf && pool_heat && !cpool && !peer && !tier.direct_pin && !tier.full && !tier.heat.empty())
+        heat_score.resize(tier.heat.size());
+#endif
     reset();
     size_t fb = 0, tb = 0;
     ncx_mem_info(&fb, &tb);
@@ -4453,7 +4469,9 @@ int Engine::pick_victim(const std::vector<char>& protect, bool hot_region, uint3
 
 // Heat-density victim selection (lowest heat / slab_bytes among unprotected hot slots, tie-broken by LRU).
 int Engine::pick_victim_heat(const std::vector<char>& protect, uint32_t need) {
+    const double* scores = heat_score.empty() ? nullptr : heat_score.data();
     auto scan = [&](bool skip_homeless) -> int {
+        bool used_score = false;
         int best = -1, best_any = -1;
         double bs = 1e30, bs_any = 1e30;
         uint64_t bl = ~0ull, bl_any = ~0ull;
@@ -4464,13 +4482,25 @@ int Engine::pick_victim_heat(const std::vector<char>& protect, uint32_t need) {
             if (cap < need) continue;
             const int gv = tier.slot_g[(size_t)s];
             if (skip_homeless && gv >= 0 && source_home(gv) == HOME_PACK) continue;
-            const double sc = gv < 0 ? -1.0 : (double)tier.heat[(size_t)gv] / (double)std::max<uint32_t>(1u, pack.experts[(size_t)gv].bytes);
+            double sc = -1.0;
+            if (gv >= 0) {
+                if (scores) {
+                    sc = scores[(size_t)gv];
+                    used_score = true;
+                } else {
+                    sc = (double)tier.heat[(size_t)gv] / (double)std::max<uint32_t>(1u, pack.experts[(size_t)gv].bytes);
+                }
+            }
             const uint64_t lu = tier.last[(size_t)s];
             if (cap == need) {
                 if (sc < bs || (sc == bs && lu < bl)) { bs = sc; bl = lu; best = s; }
             } else {
                 if (sc < bs_any || (sc == bs_any && lu < bl_any)) { bs_any = sc; bl_any = lu; best_any = s; }
             }
+        }
+        if (used_score && !heat_score_logged) {
+            std::fprintf(stderr, "[ncx] NCX_HEAT_DENSE: used cached score\n");
+            heat_score_logged = true;
         }
         return best >= 0 ? best : best_any;
     };
@@ -4663,9 +4693,17 @@ void Engine::run_moe_pool(Layer& l, int T, int phase, bool ids_posted) {
     if (decode_like && (pool_heat || async_promo)) {
         if (l.moe_slot == 0) {
             heat_rows += T;
-            if (heat_rows >= 64) { for (float& h : tier.heat) h *= 0.75f; heat_rows = 0; }
+            if (heat_rows >= 64) {
+                for (float& h : tier.heat) h *= 0.75f;
+                heat_rows = 0;
+                rebuild_heat_scores();
+            }
         }
-        for (int e : pp.touched) tier.heat[(size_t)(base_g + e)] += 1.0f;
+        for (int e : pp.touched) {
+            const size_t g = (size_t)(base_g + e);
+            tier.heat[g] += 1.0f;
+            refresh_heat_score(g);
+        }
     }
     std::vector<int> resident, missing, cpu_list;
     if (use_cpu && async_promo) {
@@ -5040,6 +5078,7 @@ void Engine::reset() {
         for (size_t i = 0; i < tier.heat.size(); ++i)
             tier.heat[i] = std::min(2.0f, std::max(0.05f, pack.experts[i].p_hit * 25.0f));
         heat_rows = 0;
+        rebuild_heat_scores();
     }
     for (auto& l : L) {
         if (l.mixer == 1) {
