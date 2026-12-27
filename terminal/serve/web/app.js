@@ -304,6 +304,8 @@ async function loadHealth() {
 const METRICS = [
   {key: "model", label: "Model", icon: "info", unit: ""},
   {key: "speed", label: "Speed", icon: "gauge", unit: "t/s", series: "tok_s"},
+  {key: "drafts", label: "Draft acceptance", icon: "activity", unit: "%", tone: "info",
+   hint: "Share of proposed draft tokens the model accepted since the server started. The line shows recent requests, newest on the right."},
   // #5484: what the load is (NVML, amdgpu and the Mac report time busy, not compute in use)
   {key: "gpu", label: "GPU load", icon: "gpu", unit: "%", series: "gpu_util", max: 100,
    hint: "Share of the time the GPU had work to do. It does not say how much of its compute is in use."},
@@ -870,6 +872,23 @@ function monitorRates(live, totals, last) {
   return {speed, prefill, speedLabel, prefillLabel};
 }
 
+function renderDrafts(totals, requests, eng) {
+  // Use the server's counts, not an average of the requests still in the table.
+  const rate = row => {
+    const accepted = row?.drafts_accepted, offered = row?.drafts_offered;
+    return Number.isSafeInteger(accepted) && Number.isSafeInteger(offered) && offered > 0 && accepted >= 0 && accepted <= offered
+      ? 100 * accepted / offered : null;
+  };
+  const pct = rate(totals);
+  // NCX reports the loaded DMTP-5 head even when the generic --mtp setting says off.
+  const on = eng.nemochonk?.drafting?.on;
+  const off = on == null ? (eng.drafting ?? eng.spec) === "off" : !on;
+  const note = pct != null ? `${fmt(totals.drafts_accepted)} of ${fmt(totals.drafts_offered)} accepted since start`
+    : off ? "Drafting off" : totals?.drafts_offered === 0 ? "No drafts proposed yet" : "Not reported";
+  setMetric("drafts", pct == null ? null : fmt(pct, 1), "%", note);
+  spark("sp-drafts", requests.map(rate).reverse(), 100);
+}
+
 function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   const lastDecode = last && last.output_tokens > 1 && Number.isFinite(last.decode_tok_s) ? last.decode_tok_s : null;
   // model state
@@ -927,6 +946,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   setMetric("prefill", prefill == null ? null : fmt(prefill), "t/s", prefillLabel);
   spark("sp-speed", h.tok_s);
   spark("sp-prefill", h.prefill_tok_s_mean);
+  renderDrafts(totals, requests, eng);
   if (speedWinSince !== totals?.since || speedModel !== eng.model) {
     speedWin = new Map();
     speedWinSince = totals?.since;
