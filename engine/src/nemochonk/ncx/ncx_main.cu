@@ -5216,6 +5216,10 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_TC64");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_hold = [] {
+            const char* v = std::getenv("NCX_IDX_HOLD");
+            return v && std::strcmp(v, "1") == 0;
+        }();
         static const bool idx_par = [] {
             const char* v = std::getenv("NCX_IDX_PAR");
             return v && std::strcmp(v, "1") == 0;
@@ -5228,6 +5232,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_PAIR");
             return v && std::strcmp(v, "1") == 0;
         }();
+        const bool hold_prefill = idx_hold && smv == 89 && stage && p0 >= 131072;
         const bool par_prefill = idx_par && smv == 89 && stage && p0 >= 131072;
         const bool sieve_prefill = idx_sieve && smv == 89 && stage && p0 >= 131072;
         const bool eligible = idx_batch && smv == 89 && kv_stage && stage && T >= 128 && p0 + T > 262144 &&
@@ -5246,9 +5251,26 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const bool merged = batch_scores && T - t0 >= batch;
             const int tc = merged ? batch : std::min(dyn_tile, T - t0);
             float* const scores = merged ? batch_scores : d_idx_scores;
-            bool did_fast_idx = (!merged || (idx_tc64 && dyn_tile >= 16)) && det_topk && idx_fast &&
-                ncx::launch_dsa_indexer_scores_fast(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD, d_idx_w + (size_t)t0 * IDX_HEADS,
-                                                    d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD, smv, st, /*legacy_ftz=*/merged);
+            bool did_fast_idx = false;
+            if ((!merged || (idx_tc64 && dyn_tile >= 16)) && det_topk && idx_fast) {
+                const bf16* tile_q = d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD;
+                const bf16* tile_w = d_idx_w + (size_t)t0 * IDX_HEADS;
+#if !defined(STRATA_USE_HIP)
+                did_fast_idx = hold_prefill && tc >= 32 &&
+                    ncx::launch_dsa_indexer_scores_hold(tile_q, tile_w, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD,
+                                                        smv, st, /*legacy_ftz=*/merged);
+                if (did_fast_idx && t0 == 0) {
+                    static std::once_flag log_hold[2];
+                    std::call_once(log_hold[int(merged)], [=] {
+                        std::fprintf(stderr, "[ncx] NCX_IDX_HOLD: p0=%d rows=%d ftz=%d\n", p0, tc, int(merged));
+                    });
+                }
+#endif
+                if (!did_fast_idx) {
+                    did_fast_idx = ncx::launch_dsa_indexer_scores_fast(tile_q, tile_w, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD,
+                                                                     smv, st, /*legacy_ftz=*/merged);
+                }
+            }
 #if !defined(STRATA_USE_HIP)
             if (!did_fast_idx && idx_pair && record_hist && mtp.loaded && !stage && !merged && tc == T &&
                 topk_fast && idx_fast && p0 >= 131072 && T >= 2 && T <= 8 &&

@@ -1622,6 +1622,7 @@ void launch_topk_det(const float* scores, int stride, int32_t* topk_out, int pos
 #include "ncx_dsa_prefill.cuh"
 #include "ncx_topk_par.cuh"
 #if !defined(STRATA_USE_HIP)
+#include "ncx_idx_hold.cuh"
 #include "ncx_topk_sieve.cuh"
 #endif
 
