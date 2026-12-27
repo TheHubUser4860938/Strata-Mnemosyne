@@ -1103,6 +1103,9 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             }
             if (stop_req()) { stopped = true; break; }
         }
+        // Raw prompts can end inside a borrowed batch. Return its slots
+        // before decode checks available space for the next device index page.
+        if (e.kv_resident && e.pp_on) e.pp_end();
         const double pp_ms = (now_s() - t0) * 1000.0;
         if (stopped) {
             if (e.pp_on) e.pp_end();
