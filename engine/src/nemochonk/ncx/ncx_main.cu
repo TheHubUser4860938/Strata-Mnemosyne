@@ -593,6 +593,7 @@ struct Engine {
 #endif
     bool miss_stc = std::getenv("NCX_MISS_STC") == nullptr || std::atoi(std::getenv("NCX_MISS_STC")) != 0;  // sp-moe: miss copies of the early path go to the copy stream
     bool miss_tail = false;
+    bool heat_batch = false;
     void tab_build_layer(int slot) {
         for (int e = 0; e < NEXP; ++e) {
             const size_t g = (size_t)slot * NEXP + e;
@@ -2206,6 +2207,8 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
         !cpool && !peer && !tier.direct_pin && !tier.full && !tier.heat.empty()) {
         const char* heat_dense = std::getenv("NCX_HEAT_DENSE");
         if (heat_dense && std::strcmp(heat_dense, "1") == 0) heat_score.resize(tier.heat.size());
+        const char* batch_env = std::getenv("NCX_HEAT_BATCH");
+        heat_batch = batch_env && std::strcmp(batch_env, "1") == 0;
         const char* tail_env = std::getenv("NCX_MISS_TAIL");
         miss_tail = !kcopy_opt && tail_env && std::strcmp(tail_env, "1") == 0;
     }
@@ -4997,12 +5000,32 @@ void Engine::run_moe_pool(Layer& l, int T, int phase, bool ids_posted) {
                                 std::all_of(missing.begin(), missing.end(), [&](int e) { return source_home(base_g + e) == HOME_PINNED; });
         if (cc) for (int e : resident) protect[(size_t)tier.res[(size_t)(base_g + e)]] = 1;
         const int cap = hot ? tier.nhot_active : tier.nscratch;
+        // Scratch bypass leaves hot slots, ages, scores and protection unchanged.
+        // For the same size reuse only the victim, never the admission decision.
+        const bool heat_reuse = heat_batch && phase == 0 && ids_posted && cc && !keep_homeless && pool_heat;
+        bool heat_cached = false;
+        uint32_t heat_need = 0;
+        int heat_slot = -1;
         while (i < missing.size() && (int)grp.size() < cap) {
             const int e = missing[i++];
             const bool defer_fetch = split_tail && i == missing.size();
             const int g = base_g + e;
             const uint32_t bytes_g = pack.experts[(size_t)g].bytes;
-            int s = (hot && pool_heat) ? pick_victim_heat(protect, bytes_g) : pick_victim(protect, hot, bytes_g);
+            int s;
+            if (heat_reuse && heat_cached && heat_need == bytes_g) {
+                s = heat_slot;
+                static std::once_flag log_batch;
+                std::call_once(log_batch, [] {
+                    std::fprintf(stderr, "[ncx] NCX_HEAT_BATCH: reused victim\n");
+                });
+            } else {
+                s = (hot && pool_heat) ? pick_victim_heat(protect, bytes_g) : pick_victim(protect, hot, bytes_g);
+                if (heat_reuse) {
+                    heat_need = bytes_g;
+                    heat_slot = s;
+                    heat_cached = true;
+                }
+            }
             if (s < 0) {
                 if (hot) {
                     const int ss = tier.nhot + (int)tmp_sc.size();
@@ -5036,6 +5059,7 @@ void Engine::run_moe_pool(Layer& l, int T, int phase, bool ids_posted) {
                     }
                 }
             }
+            heat_cached = false;
             protect[(size_t)s] = 1;
             bg_protect[(size_t)s] = 1;
             const int gv = tier.slot_g[(size_t)s];
