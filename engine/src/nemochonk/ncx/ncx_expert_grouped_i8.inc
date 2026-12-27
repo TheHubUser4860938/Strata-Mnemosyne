@@ -158,7 +158,8 @@ __global__ void __launch_bounds__(256) k_i8_w1(const ExpDesc* __restrict__ tab, 
         }
         for (int i = threadIdx.x; i < (8 * NT) * 8; i += 256) {
             const int q = i >> 3, j = i & 7;
-            xsc[q * 8 + j] = q < cnt ? zs[((size_t)(order[s0 + q] / K10) * 2 + var) * 8 + j] : 1.0f;
+            // k_zq writes six 128-element scales per variant; the stride includes two padding slots.
+            xsc[q * 8 + j] = q < cnt && j < COLS / 128 ? zs[((size_t)(order[s0 + q] / K10) * 2 + var) * 8 + j] : 1.0f;
         }
     }
     __syncthreads();
