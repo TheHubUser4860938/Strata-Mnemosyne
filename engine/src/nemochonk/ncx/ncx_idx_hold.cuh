@@ -1,16 +1,15 @@
-// Ada prefill: hold 16 queries per warp across a band of 64-key tiles.
+// Ada prefill: keep one 64-query panel live across four consecutive K tiles.
 #pragma once
 
 #if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
 namespace ncx::dsapp {
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-template<int Warps>
 __device__ __forceinline__ void hold_keys(__nv_bfloat16* plane, const __nv_bfloat16* keys, int start, int end) {
     const int x = (threadIdx.x & 15) * 8;
     #pragma unroll
-    for (int i = 0; i < 32/Warps; ++i) {
-        const int row = (threadIdx.x >> 4) + 2*Warps*i;
+    for (int i = 0; i < 8; ++i) {
+        const int row = (threadIdx.x >> 4) + 8*i;
         const uint32_t dst = (uint32_t)__cvta_generic_to_shared(plane + row*136 + x);
         const auto* src = keys + min(start + row, end - 1)*128 + x;
         asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;"
@@ -20,17 +19,16 @@ __device__ __forceinline__ void hold_keys(__nv_bfloat16* plane, const __nv_bfloa
 }
 #endif
 
-template<bool LegacyFtz, int Warps = 4>
-__global__ void __launch_bounds__(32*Warps, 8/Warps) k_dsa_indexer_scores_hold(
+template<bool LegacyFtz>
+__global__ void __launch_bounds__(128, 2) k_dsa_indexer_scores_hold(
     const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ w,
     const __nv_bfloat16* __restrict__ keys, float* __restrict__ scores, int pos, int T, float scale) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    constexpr int band = 64*Warps;
-    const int start = blockIdx.x * band, t0 = blockIdx.y * (16*Warps);
-    const int end = pos + min(T, t0 + 16*Warps);
+    const int start = blockIdx.x * 256, t0 = blockIdx.y * 64;
+    const int end = pos + min(T, t0 + 64);
     if (start >= end) return;
     __shared__ __align__(16) __nv_bfloat16 buf[2][64*136];
-    hold_keys<Warps>(buf[0], keys, start, end);
+    hold_keys(buf[0], keys, start, end);
 
     const int warp = threadIdx.x / 32, r = (threadIdx.x % 32) / 4, c = threadIdx.x % 4;
     const int t = t0 + warp * 16 + r;
@@ -57,12 +55,12 @@ __global__ void __launch_bounds__(32*Warps, 8/Warps) k_dsa_indexer_scores_hold(
     }
 
     #pragma unroll 1
-    for (int j = start; j < min(start + band, end); j += 64) {
+    for (int j = start; j < min(start + 256, end); j += 64) {
         const int plane = (j >> 6) & 1;
         asm volatile("cp.async.wait_group 0;" ::: "memory");
         // Publish this tile and retire all reads of the other plane before reuse.
         __syncthreads();
-        if (j + 64 < min(start + band, end)) hold_keys<Warps>(buf[plane ^ 1], keys, j + 64, end);
+        if (j + 64 < min(start + 256, end)) hold_keys(buf[plane ^ 1], keys, j + 64, end);
         if (t0 + warp*16 >= T) continue;  // inactive warps still copy and synchronize
 
         #pragma unroll 1
@@ -110,20 +108,6 @@ __global__ void __launch_bounds__(32*Warps, 8/Warps) k_dsa_indexer_scores_hold(
 #endif
 
 namespace ncx {
-bool launch_dsa_indexer_scores_panel(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
-                                     float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t st, bool legacy_ftz) {
-#if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
-    constexpr int targets[] = {__CUDA_ARCH_LIST__};
-    if (sizeof(targets) != sizeof(int) || targets[0] != 890 || sm != 89 || heads != 4 || dim != 128 || !legacy_ftz ||
-        T < 96 || T > 128 || pos < 0 || pos > 524288 - T || ((uintptr_t(q) | uintptr_t(keys)) & 15)) return false;
-    const float scale = 1.0f / sqrtf(float(dim * heads));
-    dsapp::k_dsa_indexer_scores_hold<true, 8><<<(pos + T + 511) / 512, 256, 0, st>>>(q, w, keys, scores, pos, T, scale);
-    return true;
-#else
-    return false;
-#endif
-}
-
 bool launch_dsa_indexer_scores_hold(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
                                     float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t st, bool legacy_ftz) {
 #if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)

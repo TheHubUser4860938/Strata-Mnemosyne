@@ -5226,10 +5226,6 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_HOLD");
             return v && std::strcmp(v, "1") == 0;
         }();
-        static const bool idx_panel = [] {
-            const char* v = std::getenv("NCX_IDX_PANEL");
-            return v && std::strcmp(v, "1") == 0;
-        }();
         static const bool idx_par = [] {
             const char* v = std::getenv("NCX_IDX_PAR");
             return v && std::strcmp(v, "1") == 0;
@@ -5273,26 +5269,14 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                 const bf16* tile_q = d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD;
                 const bf16* tile_w = d_idx_w + (size_t)t0 * IDX_HEADS;
 #if !defined(STRATA_USE_HIP)
-                // Only the merged TC64 tiles use the legacy FTZ contract. WIDE does not.
-                did_fast_idx = idx_panel && merged && p0 + T <= 524288 &&
-                    ncx::launch_dsa_indexer_scores_panel(tile_q, tile_w, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD,
-                                                         smv, st, /*legacy_ftz=*/true);
-                if (did_fast_idx && t0 == 0) {
-                    static std::once_flag log_panel;
-                    std::call_once(log_panel, [=] {
-                        std::fprintf(stderr, "[ncx] NCX_IDX_PANEL: p0=%d rows=%d ftz=1\n", p0, tc);
-                    });
-                }
-                if (!did_fast_idx && hold_prefill && tc >= 32 &&
+                did_fast_idx = hold_prefill && tc >= 32 &&
                     ncx::launch_dsa_indexer_scores_hold(tile_q, tile_w, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD,
-                                                        smv, st, /*legacy_ftz=*/merged)) {
-                    did_fast_idx = true;
-                    if (t0 == 0) {
-                        static std::once_flag log_hold[2];
-                        std::call_once(log_hold[int(merged)], [=] {
-                            std::fprintf(stderr, "[ncx] NCX_IDX_HOLD: p0=%d rows=%d ftz=%d\n", p0, tc, int(merged));
-                        });
-                    }
+                                                        smv, st, /*legacy_ftz=*/merged);
+                if (did_fast_idx && t0 == 0) {
+                    static std::once_flag log_hold[2];
+                    std::call_once(log_hold[int(merged)], [=] {
+                        std::fprintf(stderr, "[ncx] NCX_IDX_HOLD: p0=%d rows=%d ftz=%d\n", p0, tc, int(merged));
+                    });
                 }
 #endif
                 if (!did_fast_idx) {
