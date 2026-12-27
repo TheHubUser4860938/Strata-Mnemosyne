@@ -5234,13 +5234,17 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_SIEVE");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_early = [] {
+            const char* v = std::getenv("NCX_IDX_EARLY");
+            return v && std::strcmp(v, "1") == 0;
+        }();
         static const bool idx_pair = [] {
             const char* v = std::getenv("NCX_IDX_PAIR");
             return v && std::strcmp(v, "1") == 0;
         }();
         const bool hold_prefill = idx_hold && smv == 89 && stage && p0 >= 131072;
         const bool par_prefill = idx_par && smv == 89 && stage && p0 >= 131072;
-        const bool sieve_prefill = idx_sieve && smv == 89 && stage && p0 >= 131072;
+        const bool sieve_prefill = idx_sieve && smv == 89 && stage && p0 >= (idx_early ? 65536 : 131072);
         const bool eligible = idx_batch && smv == 89 && kv_stage && stage && T >= 128 && p0 + T > 262144 &&
                               dyn_tile >= 8 && dyn_tile < 32 && topk_fast && idx_fast;
         const int batch = eligible ? (128 / dyn_tile) * dyn_tile : 0;
@@ -5315,7 +5319,10 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                 if (topk_fast && sieve_prefill &&
                     ncx::launch_topk_sieve(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
                                            d_idx_topk_scratch, idx_topk_scratch_words, smv, st)) {
-                    if (t0 == 0) {
+                    if (t0 == 0 && p0 < 131072) {
+                        static std::once_flag log_early;
+                        std::call_once(log_early, [=] { std::fprintf(stderr, "[ncx] NCX_IDX_EARLY: p0=%d rows=%d\n", p0, tc); });
+                    } else if (t0 == 0) {
                         static std::once_flag log_sieve;
                         std::call_once(log_sieve, [=] { std::fprintf(stderr, "[ncx] NCX_IDX_SIEVE: p0=%d rows=%d\n", p0, tc); });
                     }
