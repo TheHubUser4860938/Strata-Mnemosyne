@@ -41,6 +41,7 @@ int serve_shared(int argc, char** argv) try {
     limits.overlap = args->overlap;
     limits.q8_kv = args->q8_kv;
     limits.kv_resident = args->kv_resident;
+    limits.ordered_index = args->ordered_index;
     if (!args->expert_profile.empty()) {
         if (!split) throw std::runtime_error("--expert-profile requires split placement");
         if (!read_expert_profile(args->expert_profile, 28, experts, limits.seed))
@@ -79,6 +80,7 @@ int serve_shared(int argc, char** argv) try {
         const auto c = device.index_counts();
         std::cerr << "[nano] indexed layer rows: " << c.prefill_rows << " prefill, " << c.decode_rows
                   << " decode, " << c.tiles << " tiles, " << c.parallel << " parallel selections\n";
+        std::cerr << "[nano] native ordered selections: " << c.native_ordered << '\n';
     }
     if (args->overlap) {
         const auto c = device.split_counts();

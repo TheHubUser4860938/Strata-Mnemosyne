@@ -37,6 +37,22 @@ int main() {
     CHECK(!cap->cpu_threads && !cold->cpu_threads);
     CHECK(cap->expert_profile.empty());
     CHECK(!cap->mapped_upload && !cap->ordered_batches && !cap->overlap);
+    CHECK(!cap->ordered_index);
+    auto selector = base;
+    selector.insert(selector.end(), {"--ordered-index", "0"});
+    CHECK(parse(selector) && !parse(selector)->ordered_index);
+    selector.back() = "1";
+    selector[6] = "2048";
+    CHECK(!parse(selector));
+    selector[6] = "2049";
+    CHECK(parse(selector) && parse(selector)->ordered_index && !parse(selector)->ordered_batches);
+    for (const char* bad : {"", "-1", "2", "01", "true", "1x"}) {
+        selector.back() = bad;
+        CHECK(!parse(selector));
+    }
+    selector.back() = "0";
+    selector.insert(selector.end(), {"--ordered-index", "1"});
+    CHECK(!parse(selector));
     for (auto args : {pack, backed}) {
         args[6] = "1048576";
         args.insert(args.end(), {"--kv", "q8_0"});
@@ -138,6 +154,7 @@ int main() {
         {"--mapped-upload", "0", "--mapped-upload", "1"},
         {"--ordered-batches"}, {"--ordered-batches", "01"}, {"--ordered-batches", "true"},
         {"--ordered-batches", "0", "--ordered-batches", "1"},
+        {"--ordered-index"},
         {"--overlap"}, {"--overlap", "01"}, {"--overlap", "yes"}, {"--overlap", "-1"},
         {"--overlap", "1", "--overlap", "0"},
         {"--native", "path"}, {"--port", "80"}, {"--info"}, {"--kv"}, {"--bogus", "0"}, {"extra"}

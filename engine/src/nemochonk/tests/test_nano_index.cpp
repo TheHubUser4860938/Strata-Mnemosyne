@@ -10,12 +10,13 @@
 namespace {
 using namespace strata::nemochonk::nano::indexing;
 constexpr auto internal = Policy::Internal, ordered = Policy::Deterministic;
+constexpr auto ordered_internal = Policy::OrderedInternal;
 constexpr int limit = 1 << 20;
 
 void boundaries() {
     Plan p;
     Buffers<uint16_t> empty{};
-    for (auto policy : {internal,ordered}) {
+    for (auto policy : {internal,ordered,ordered_internal}) {
         CHECK(validate({policy,0,9,9,89},empty,p) && !p.count);
         CHECK(validate({policy,2047,1,limit,89},empty,p) && !p.count);
         CHECK(validate({policy,2017,31,limit,89},empty,p) && !p.count);
@@ -33,6 +34,7 @@ void boundaries() {
         CHECK(!plan({policy,0,9,limit,90},SIZE_MAX,p));
     }
     CHECK(!plan({static_cast<Policy>(0),0,9,limit,89},SIZE_MAX,p));
+    CHECK(!plan({static_cast<Policy>(3),0,9,limit,89},SIZE_MAX,p));
     CHECK(p.count==1 && p.tiles[0].stride()==2049); // rejection never publishes a partial plan
 }
 
@@ -45,15 +47,15 @@ void sizing() {
         9,31,2047,2048,2049,8191,8192,8193,16383,16384,16385,32767,32768,32769,
         262143,262144,262145,524287,524288,524289,limit-1,limit
     };
-    for (auto policy : {internal,ordered}) {
+    for (auto policy : {internal,ordered,ordered_internal}) {
         for (int context : {INT_MIN,-1,0,1,8,limit+1,INT_MAX})
             CHECK(!workspace(policy,context));
         for (int context : lengths) {
             const auto w = workspace(policy,context);
             CHECK(w);
-            const size_t width = policy==internal || context<262144 ? 31 : context<524288 ? 16 : 8;
-            const size_t words = policy==internal ? (context>8192 ? 2052+context : 0)
-                                                  : (context>16384 ? 2568 : 0);
+            const size_t width = policy!=ordered || context<262144 ? 31 : context<524288 ? 16 : 8;
+            const size_t words = policy==internal && context>8192 ? 2052+context :
+                                 policy==ordered && context>16384 ? 2568 : 0;
             CHECK(w->score_floats==(context>2048 ? width*context : 0));
             CHECK(w->scratch_words==words && w->id_count==(context>2048 ? 31u*2048 : 0));
 
@@ -72,6 +74,12 @@ void sizing() {
                     CHECK(size_t(rows)*2048<=w->id_count);
                     CHECK(p.tiles[0].rows==std::min(rows,int(w->score_floats/end)));
                     CHECK(p.tiles[p.count-1].stride()==end);
+                    if (policy==ordered_internal) {
+                        // Even at NCX's narrowest base, keep the full native scorer tile or fail.
+                        CHECK(p.count==1 && p.tiles[0].first==0 && p.tiles[0].pos==end-rows &&
+                              p.tiles[0].rows==rows && p.score_floats==size_t(rows)*end && !p.scratch_words);
+                        CHECK(!plan({policy,end-rows,rows,context,89},size_t(rows)*end-1,p));
+                    }
                 }
             }
         }
@@ -132,11 +140,11 @@ void storage() {
     --batch.query.size;
     CHECK(!validate(crossing,batch,prior) && prior.count==4);
 
-    for (auto policy : {internal,ordered}) {
+    for (auto policy : {internal,ordered,ordered_internal}) {
         const Request r{policy,end-1,1,limit,89};
-        const size_t words = policy==internal ? 2052+end : 2568;
+        const size_t words = policy==internal ? 2052+end : policy==ordered ? 2568 : 0;
         const Buffers<uint16_t> good{{q,512},{w,4},{k,end*128},
-                                     {scores,end},{ids,2048},{scratch,words}};
+                                     {scores,end},{ids,2048},{words ? scratch : nullptr,words}};
         Plan p;
         CHECK(validate(r,good,p) && p.scratch_words==words);
         auto bad = [&](auto b) {
@@ -148,8 +156,10 @@ void storage() {
         b=good; --b.cache.size; bad(b);
         b=good; --b.scores.size; bad(b);
         b=good; --b.ids.size; bad(b);
-        b=good; --b.scratch.size; bad(b);
-        b=good; b.scratch.data=nullptr; bad(b);
+        if (words) {
+            b=good; --b.scratch.size; bad(b);
+            b=good; b.scratch.data=nullptr; bad(b);
+        }
         b=good; b.ids.data=nullptr; bad(b);
         b=good; ++b.query.data; bad(b);
         b=good; ++b.cache.data; bad(b);

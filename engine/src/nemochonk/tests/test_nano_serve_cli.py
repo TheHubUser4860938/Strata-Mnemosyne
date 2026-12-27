@@ -44,6 +44,9 @@ if __name__ == "__main__":
         check(["--serve", *options[:3], "1048576", *options[4:], "--kv-resident", "32768",
                "--kv", "q8_0", flag], 1, "Nano shared: model:")
         check(["--serve", flag, *options, "--kv-resident", "0"], 1, "Nano shared: model:")
+        check(["--serve", *options[:3], "2049", *options[4:], "--ordered-index", "1", flag],
+              1, "Nano shared: model:")
+        check(["--serve", flag, *options, "--ordered-index", "0"], 1, "Nano shared: model:")
         check(["--serve", *options[:3], "1048577", *options[4:], flag],
               2, "Nano shared: invalid arguments")
         check(["--serve", *options[:-1], "40", flag], 1, "Nano shared: model:")
@@ -70,6 +73,8 @@ if __name__ == "__main__":
                      ["--serve", flag, *options, "--expert-profile", "off", "--expert-profile", "x"],
                      ["--serve", flag, *options, "--mapped-upload", "2"],
                      ["--serve", flag, *options, "--ordered-batches", "2"],
+                     ["--serve", flag, *options, "--ordered-index", "1"],
+                     ["--serve", flag, *options, "--ordered-index", "2"],
                      ["--serve", flag, *options, "--overlap", "2"],
                      ["--serve", flag, *options, "--mtp", "1"]):
             check(args, 2, "Nano shared: invalid arguments")

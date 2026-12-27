@@ -19,7 +19,7 @@ enum class MqaMath { Fast, Standard };
 struct IndexCounts {
     // One submission per DSA layer. Crossing frames include dense causal
     // rows, whose spare ID slots are filled with -1 by the selector.
-    uint64_t prefill_rows = 0, decode_rows = 0, tiles = 0, parallel = 0;
+    uint64_t prefill_rows = 0, decode_rows = 0, tiles = 0, parallel = 0, native_ordered = 0;
 };
 
 struct KvCounts {
@@ -44,6 +44,7 @@ struct FullLimits {
     bool overlap = false;
     bool q8_kv = false;
     int kv_resident = 0;
+    bool ordered_index = false;
 
     bool automatic() const { return cap || reserve; }
 };
@@ -96,6 +97,7 @@ class CudaTarget : private RequestSlot {
     const Target target_;
     const ForwardShape shape_;
     const MqaMath mqa_math_;
+    const bool ordered_index_;
     const NcKvType kv_type_;
     const size_t kv_stride_ = nc_kv_row_bytes(attention_dim,kv_type_);
     KvCounts kv_counts_;
@@ -135,6 +137,7 @@ class CudaTarget : private RequestSlot {
     std::array<BF*,3> conv_{};
     cudaStream_t stream() const { return mem_.stream; }
     indexing::Policy index_policy() const {
+        if (ordered_index_) return indexing::Policy::OrderedInternal;
         return mqa_math_==MqaMath::Fast ? indexing::Policy::Internal : indexing::Policy::Deterministic;
     }
     bool scan_step() const { return rows_==1 && shape_.recurrence==R::Scan; }
@@ -471,6 +474,7 @@ class CudaTarget : private RequestSlot {
         }
         indexed_.tiles += submitted.plan.count;
         indexed_.parallel += submitted.parallel;
+        indexed_.native_ordered += submitted.native_ordered;
         (rows_==1 ? indexed_.decode_rows : indexed_.prefill_rows) += rows_;
         tap(i,"idx_topk",submitted.sparse,rows_,indexing::top);
         return submitted.sparse;
@@ -675,6 +679,10 @@ class CudaTarget : private RequestSlot {
             prefill::require(limits->q8_kv && s.context>indexing::top &&
                              limits->kv_resident>0 && limits->kv_resident<=s.context,
                              "mapped KV needs Q8_0 and a valid device prefix");
+        if (limits && limits->ordered_index)
+            prefill::require(limits->automatic() && s.context>indexing::top &&
+                             limits->experts.policy==RoutePolicy::Split && s.recurrence==R::Serial,
+                             "--ordered-index needs automatic split placement and context > 2048");
         if (limits && limits->mapped_upload)
             prefill::require(limits->automatic(),"mapped upload requires automatic placement");
         if (limits && (limits->ordered_batches || limits->overlap))
@@ -737,6 +745,7 @@ public:
                std::optional<FullLimits> limits=std::nullopt, MqaMath mqa_math=MqaMath::Fast)
         : mem_(limits ? limits->arena : size_t(1)<<30),
           target_(bind(std::move(plan),mode,shape,limits)), shape_(shape), mqa_math_(mqa_math),
+          ordered_index_(limits && limits->ordered_index),
           kv_type_(limits && limits->q8_kv ? NcKvType::Q8_0 : NcKvType::BF16) {
         prefill::require(mqa_math==MqaMath::Fast || mqa_math==MqaMath::Standard,"invalid MQA math");
         if (shape.single)

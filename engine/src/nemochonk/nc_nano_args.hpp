@@ -22,6 +22,7 @@ struct ServeArgs {
     bool overlap = false;
     bool q8_kv = false;
     int kv_resident = 0;  // rows of K/V on device before the pinned host tail
+    bool ordered_index = false;  // native score tiles, deterministic winner order
 };
 
 inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
@@ -88,10 +89,12 @@ inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
             if (value == "auto") return {};
             if (value != "off" && value != "0" && value != "none")
                 args.expert_profile = value;
-        } else if (key == "--mapped-upload" || key == "--ordered-batches" || key == "--overlap") {
+        } else if (key == "--mapped-upload" || key == "--ordered-batches" ||
+                   key == "--ordered-index" || key == "--overlap") {
             if (value != "0" && value != "1") return {};
             if (key == "--mapped-upload") args.mapped_upload = value == "1";
             else if (key == "--ordered-batches") args.ordered_batches = value == "1";
+            else if (key == "--ordered-index") args.ordered_index = value == "1";
             else args.overlap = value == "1";
         } else if (key == "--vram-gib" || key == "--vram-reserve-gb") {
             auto& bytes = key == "--vram-gib" ? args.cap : args.reserve;
@@ -106,6 +109,7 @@ inline std::optional<ServeArgs> parse_serve_args(int argc, char** argv) {
         return {};
     if (args.kv_resident && (!args.q8_kv || args.context <= 2048 || args.kv_resident > args.context))
         return {};
+    if (args.ordered_index && args.context <= 2048) return {};
     return args;
 }
 

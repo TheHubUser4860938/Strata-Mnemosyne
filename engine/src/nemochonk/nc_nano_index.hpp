@@ -12,9 +12,11 @@ namespace strata::nemochonk::nano::indexing {
 static_assert(index_heads==4 && index_dim==128);
 constexpr int top = 2048, max_rows = 31, max_tiles = (max_rows+7)/8;
 
-// Internal retains the library selector on a fast-score miss. Deterministic
-// always selects in ascending key order with lowest-index tie breaking.
-enum class Policy { Internal = 1, Deterministic };
+// Internal retains the library selector on a fast-score miss. OrderedInternal
+// keeps the same native score tiles but always uses native ordered selection.
+// Deterministic uses NCX tiles and selectors. Both ordered policies emit
+// ascending keys and prefer lower keys on ties. Value 3 remains invalid.
+enum class Policy { Internal = 1, Deterministic, OrderedInternal = 4 };
 struct Request {
     Policy policy;
     int pos, rows, context, sm;
@@ -33,8 +35,11 @@ struct Plan {
 };
 
 namespace detail {
+constexpr bool native_scores(Policy policy) {
+    return policy==Policy::Internal || policy==Policy::OrderedInternal;
+}
 constexpr int base_tile(Policy policy, int context) {
-    if (policy==Policy::Internal) return 64;
+    if (native_scores(policy)) return 64;
     return context>=524288 ? 8 : context>=262144 ? 16 : 32; // NCX idx_tile()
 }
 } // namespace detail
@@ -42,8 +47,7 @@ constexpr int base_tile(Policy policy, int context) {
 // Match the v0.2.44 tile choice before checking *every* actual extent.
 // Shrinking a tile to fit can change the scorer (TC starts at 16 rows).
 inline bool plan(Request r, size_t score_capacity, Plan& out) {
-    const bool internal = r.policy==Policy::Internal;
-    if ((!internal && r.policy!=Policy::Deterministic) || r.sm!=89 ||
+    if ((!detail::native_scores(r.policy) && r.policy!=Policy::Deterministic) || r.sm!=89 ||
         (r.rows!=1 && (r.rows<9 || r.rows>max_rows)) ||
         r.context<1 || r.context>(1<<20) || r.pos<0 || r.pos>r.context-r.rows) return false;
 
@@ -63,11 +67,11 @@ inline bool plan(Request r, size_t score_capacity, Plan& out) {
 
         // Internal has one tile. hist11 reuses one histogram, four metadata
         // words and up to a full causal row of candidates (no FP8 shortlist).
-        if (internal && end>8192 && (r.rows<=6 || end>=32768))
+        if (r.policy==Policy::Internal && end>8192 && (r.rows<=6 || end>=32768))
             next.scratch_words = 2048+4+size_t(end);
         // ncx_topk_par.cuh: eligibility uses the whole request, never a
         // short prefill tail. Only one-row decode is in scope here.
-        if (!internal && r.rows==1 && r.pos>=4*4096)
+        if (r.policy==Policy::Deterministic && r.rows==1 && r.pos>=4*4096)
             next.scratch_words = 2048+8+2*256;
     }
     out = next;
@@ -151,6 +155,7 @@ struct Dispatch {
     Plan plan;
     const int32_t* sparse = nullptr;
     int parallel = 0;
+    int native_ordered = 0;
     struct Leaves {
         const char* scores = nullptr;
         const char* selection = nullptr; // null for combined scoring + selection
@@ -164,7 +169,7 @@ struct Dispatch {
                                        cudaStream_t stream, Dispatch& out) {
     Dispatch next;
     if (!validate(r,b,next.plan)) return cudaErrorInvalidValue;
-    const bool internal = r.policy==Policy::Internal;
+    const bool native = detail::native_scores(r.policy);
     auto* work = next.plan.scratch_words ? b.scratch.data : nullptr;
     for (int i=0;i<next.plan.count;++i) {
         const auto& t = next.plan.tiles[i];
@@ -176,22 +181,24 @@ struct Dispatch {
 
         // Both current fast launchers decline T<32. Keep their return value
         // authoritative; a scores-only fallback still needs ordered selection.
-        const bool fast = internal
+        const bool fast = native
             ? nc_dsa_indexer_scores_fast(q,w,b.cache.data,scores,t.pos,t.rows,index_heads,index_dim,r.sm,stream)
             : ncx::launch_dsa_indexer_scores_fast(q,w,b.cache.data,scores,t.pos,t.rows,index_heads,index_dim,r.sm,stream);
+        const bool combined = !fast && r.policy==Policy::Internal;
         if (fast) {
-            leaf.scores = internal ? "nc_dsa_indexer_scores_fast" : "launch_dsa_indexer_scores_fast";
+            leaf.scores = native ? "nc_dsa_indexer_scores_fast" : "launch_dsa_indexer_scores_fast";
         } else {
             nc_dsa_indexer_topk(q,w,b.cache.data,scores,ids,t.pos,t.rows,index_heads,index_dim,top,
-                                stream,work,true,!internal,nullptr,nullptr);
-            leaf.scores = internal ? "nc_dsa_indexer_topk" : "nc_dsa_indexer_topk.scores";
+                                stream,work,true,!combined,nullptr,nullptr);
+            leaf.scores = combined ? "nc_dsa_indexer_topk" : "nc_dsa_indexer_topk.scores";
         }
         if (const auto e=cudaGetLastError(); e!=cudaSuccess) return e;
-        if (internal && !fast) continue;
+        if (combined) continue;
 
-        if (internal) {
+        if (native) {
             nc_topk_det_fast(scores,t.stride(),ids,t.pos,t.rows,top,stream);
             leaf.selection = "nc_topk_det_fast";
+            ++next.native_ordered;
         } else if (r.rows<=8 && ncx::launch_topk_par(scores,t.stride(),ids,t.pos,t.rows,top,
                                                       work,next.plan.scratch_words,stream)) {
             leaf.selection = "launch_topk_par";
