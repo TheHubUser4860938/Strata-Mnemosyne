@@ -677,19 +677,7 @@ struct Engine {
         std::vector<int> slot_bkt;       // [nhot] current bucket id (-1 = unlinked)
         std::vector<int> prev, next;     // [nhot] intrusive doubly-linked list links
         std::vector<int> head, tail;     // [caps.size() * STRIDE]
-        struct HeatKey {
-            double density = 1e30;
-            uint64_t last = ~0ull;
-            int slot = -1;
-            bool operator<(const HeatKey& other) const {
-                if (density != other.density) return density < other.density;
-                if (last != other.last) return last < other.last;
-                return slot < other.slot;  // the linear scan visits lower slots first
-            }
-        };
-        std::vector<HeatKey> heat_min;  // lazy, one unrestricted minimum per bucket; slot < 0 means dirty
-        void invalidate_heat() { heat_min.clear(); }
-        void clear() { ready = false; nhot_cap = 0; caps.clear(); slot_ci.clear(); slot_bkt.clear(); prev.clear(); next.clear(); head.clear(); tail.clear(); invalidate_heat(); }
+        void clear() { ready = false; nhot_cap = 0; caps.clear(); slot_ci.clear(); slot_bkt.clear(); prev.clear(); next.clear(); head.clear(); tail.clear(); }
         void unlink(int s) {
             const int b = slot_bkt[(size_t)s];
             if (b < 0) return;
@@ -714,12 +702,8 @@ struct Engine {
         }
         void touch(int s, int g) {
             if (!ready || s < 0 || s >= nhot_cap) return;
-            const int b = bucket_for(s, g), old = slot_bkt[(size_t)s];
-            if (!heat_min.empty()) {  // heat and last can change even at the same tail
-                if (old >= 0 && old != b) heat_min[(size_t)old].slot = -1;
-                heat_min[(size_t)b].slot = -1;
-            }
-            if (old == b && tail[(size_t)b] == s) return;
+            const int b = bucket_for(s, g);
+            if (slot_bkt[(size_t)s] == b && tail[(size_t)b] == s) return;
             unlink(s);
             push_back(s, b);
         }
@@ -860,7 +844,6 @@ struct Engine {
     // decode copy overlap (Ampere class and any pool run): the routed branch is split around the mixer + shared expert so the PCIe copies of the missed experts run on a second stream while the mixer computes
     bool pool_overlap = std::getenv("NCX_POOL_OVERLAP") == nullptr || std::atoi(std::getenv("NCX_POOL_OVERLAP")) != 0;
     bool pool_heat = std::getenv("NCX_POOL_HEAT") != nullptr && std::atoi(std::getenv("NCX_POOL_HEAT")) != 0;  // opt-in heat-density bypass for GPU-copied misses (LRU + async_promo measured faster on 3070 & 5080)
-    bool heat_fast = false;
     bool async_promo = std::getenv("NCX_ASYNC_PROMO") == nullptr || std::atoi(std::getenv("NCX_ASYNC_PROMO")) != 0;  // Qwen-Flash-Next style: compute misses on CPU in place, promote hot misses asynchronously on stc
     int heat_rows = 0;
     int cpu_max_pinned = 0, cpu_max_pageable = 4, promo_budget = 2;
@@ -3351,10 +3334,6 @@ void Engine::setup_experts() {
         const char* kh = std::getenv("NCX_KEEP_HOMELESS");
         keep_homeless = kh ? (std::atoi(kh) != 0)
                            : (!peer && (tier.pin_bytes + tier.pageable_bytes < n4_local) && tier.nhot > 64);
-#if !defined(STRATA_USE_HIP)
-        const char* hf = std::getenv("NCX_HEAT_FAST");
-        heat_fast = pool_heat && arch.cls == ncx::ArchClass::ADA && hf && std::strcmp(hf, "1") == 0;
-#endif
     }
     const int hot_slots = tier.nhot;
     const int n_seed = std::min(hot_slots, (int)order.size());
@@ -4474,52 +4453,6 @@ int Engine::pick_victim(const std::vector<char>& protect, bool hot_region, uint3
 
 // Heat-density victim selection (lowest heat / slab_bytes among unprotected hot slots, tie-broken by LRU).
 int Engine::pick_victim_heat(const std::vector<char>& protect, uint32_t need) {
-    if (heat_fast && !cpool && !peer && !pp_on && !keep_homeless && vlru.ready && vlru.nhot_cap == tier.nhot_active) {
-        using Key = VictimLru::HeatKey;
-        if (vlru.heat_min.empty()) vlru.heat_min.resize(vlru.head.size());
-        auto reserved = [&](int s) {
-            return (size_t)s < slot_promo_gen.size() && slot_promo_gen[(size_t)s] == promo_gen;
-        };
-        auto bucket_min = [&](size_t b, bool restricted) {
-            Key m;
-            for (int s = vlru.head[b]; s >= 0; s = vlru.next[(size_t)s]) {
-                if (restricted && (protect[(size_t)s] || reserved(s))) continue;
-                const int gv = tier.slot_g[(size_t)s];
-                const double sc = gv < 0 ? -1.0 : (double)tier.heat[(size_t)gv] / (double)std::max<uint32_t>(1u, pack.experts[(size_t)gv].bytes);
-                const Key key{sc, (uint64_t)tier.last[(size_t)s], s};
-                if (key < m) m = key;
-            }
-            return m;
-        };
-        Key best;
-        bool reused = false;
-        for (size_t ci = 0; ci < vlru.caps.size(); ++ci) {
-            const uint32_t cap = vlru.caps[ci];
-            if (cap < need) continue;
-            const size_t end = (ci + 1) * VictimLru::STRIDE;
-            for (size_t b = ci * VictimLru::STRIDE; b < end; ++b) {
-                if (vlru.head[b] < 0) continue;
-                Key& cached = vlru.heat_min[b];
-                const bool hit = cached.slot >= 0;
-                Key m = hit ? cached : bucket_min(b, false);
-                if (m.slot < 0) continue;
-                // Reservations can expire without a touch. Never cache a runner-up
-                // chosen under either mask, or retain a reserved minimum.
-                const bool held = reserved(m.slot);
-                if (held) cached.slot = -1;
-                else if (!hit) cached = m;
-                if (held || protect[(size_t)m.slot]) m = bucket_min(b, true);
-                else if (hit) reused = true;
-                if (m.slot >= 0 && m < best) best = m;
-            }
-            if (cap == need && best.slot >= 0) break;  // otherwise compare all larger classes
-        }
-        if (reused) {
-            static std::once_flag log_first;
-            std::call_once(log_first, [] { std::fprintf(stderr, "[ncx] NCX_HEAT_FAST: reused bucket minimum\n"); });
-        }
-        return best.slot;
-    }
     auto scan = [&](bool skip_homeless) -> int {
         int best = -1, best_any = -1;
         double bs = 1e30, bs_any = 1e30;
@@ -4730,11 +4663,7 @@ void Engine::run_moe_pool(Layer& l, int T, int phase, bool ids_posted) {
     if (decode_like && (pool_heat || async_promo)) {
         if (l.moe_slot == 0) {
             heat_rows += T;
-            if (heat_rows >= 64) {
-                for (float& h : tier.heat) h *= 0.75f;
-                heat_rows = 0;
-                vlru.invalidate_heat();
-            }
+            if (heat_rows >= 64) { for (float& h : tier.heat) h *= 0.75f; heat_rows = 0; }
         }
         for (int e : pp.touched) tier.heat[(size_t)(base_g + e)] += 1.0f;
     }
@@ -5111,7 +5040,6 @@ void Engine::reset() {
         for (size_t i = 0; i < tier.heat.size(); ++i)
             tier.heat[i] = std::min(2.0f, std::max(0.05f, pack.experts[i].p_hit * 25.0f));
         heat_rows = 0;
-        vlru.invalidate_heat();
     }
     for (auto& l : L) {
         if (l.mixer == 1) {
