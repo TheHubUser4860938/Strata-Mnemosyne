@@ -504,10 +504,10 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                      conv_cache_mib, conv_cache_slots, conv_min_tokens);
     }
     std::printf("INFO engine=ncx-serve-0 arch=nemochonk backend=cuda gpus=1 blocks=44 vocab=%d chunk=%d vram_experts=%d/%d expert_slots=%d experts=%d "
-                "expert_cache_mib=%d mtp=%d images=%d prefix_cache=%d conversation_cache_mib=%d conversation_cache_slots=%d\n",
+                "expert_cache_mib=%d mtp=%d images=%d prefix_cache=%d conversation_cache_mib=%d conversation_cache_slots=%d kv_resident=%zu\n",
                 VOCAB, tmax, e.tier.full ? (int)e.pack.experts.size() : e.tier.nslots, (int)e.pack.experts.size(), e.tier.full ? (int)e.pack.experts.size() : e.tier.nslots,
                 (int)e.pack.experts.size(), 0, e.mtp.loaded ? 1 : 0, vis ? 1 : 0, prefix_cache ? 1 : 0,
-                conv_on ? conv_cache_mib : 0, conv_on ? conv_cache_slots : 0);
+                conv_on ? conv_cache_mib : 0, conv_on ? conv_cache_slots : 0, e.kv_resident);
     std::printf("READY %d stop hold\n", e.max_ctx);
     std::fflush(stdout);
 

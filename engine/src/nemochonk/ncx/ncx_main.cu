@@ -482,6 +482,8 @@ struct Engine {
     ncx::KvArena kv_arena;      // elastic KV (auto on <=24.5 GiB or ctx > 131072 or NCX_ELASTIC_KV=1): mapped as the context grows, unmapped by reset()
     ncx::PoolArena pool_arena;  // VMM backing for tier.d_pool when kv_elastic is on: unmaps tail hot slots to feed long-ctx KV growth
     bool kv_elastic = false;
+    size_t kv_resident = 0;
+    bool kv_host_logged = false;
     bool pool_elastic = false;
     NcKvType kv_type = parse_kv_type();
     bool kv_pinned = (std::getenv("NCX_KV_TYPE") != nullptr && std::getenv("NCX_KV_TYPE")[0] != '\0');
@@ -1737,6 +1739,42 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
         std::fprintf(stderr, "[ncx] KV cache type: %s (%s)\n", nc_kv_type_name(kv_type), kv_source);
     }
 #endif
+    const char* split = std::getenv("STRATA_NCX_KV_RESIDENT");
+    if (split && std::strcmp(split, "0") != 0) {
+        const int resident = std::strcmp(split, "16384") == 0 ? 16384 :
+                             std::strcmp(split, "32768") == 0 ? 32768 : 0;
+        if (!resident) {
+            std::fprintf(stderr, "[ncx] STRATA_NCX_KV_RESIDENT must be 0, 16384 or 32768\n");
+            return false;
+        }
+        if (ctx <= resident || !kv_elastic || peer_dev >= 0 ||
+            (kv_type != NcKvType::BF16 && kv_type != NcKvType::Q8_0)) {
+            std::fprintf(stderr, "[ncx] STRATA_NCX_KV_RESIDENT=%d requires a longer context, "
+                                 "BF16 or Q8_0 KV and single-GPU CUDA elastic KV\n", resident);
+            return false;
+        }
+#if !defined(STRATA_USE_HIP)
+        const size_t g = kv_arena.granule();
+        const size_t row = nc_kv_row_bytes(ATT_HD, kv_type);
+        const size_t edge = ((size_t)resident * row + g - 1) / g * g;
+        if ((size_t)ctx <= edge / row) {
+            std::fprintf(stderr, "[ncx] context does not extend beyond the page-rounded K/V prefix\n");
+            return false;
+        }
+        // A host allocation alone does not establish GPU read/write access.
+        NcVmmRange probe;
+        const auto h = probe.reserve(0, g) ? nc_vmm_chunk_new_host(0, g) : 0;
+        if (!h || !probe.map_range(0, 1, [h] { return h; })) {
+            std::fprintf(stderr, "[ncx] resident split needs GPU-accessible CUDA 12.6+ host VMM\n");
+            return false;
+        }
+        kv_resident = (size_t)resident;
+        kv_pinned = true; // keep the validated row format through tight-plan adaptation
+        std::fprintf(stderr, "[ncx] K/V device prefix: %zu rows rounded to pages; index on GPU\n", kv_resident);
+#else
+        return false;
+#endif
+    }
     if (!pack.open(path, err)) {
         std::fprintf(stderr, "open %s: %s\n", path.c_str(), err.c_str());
         return false;
@@ -1940,8 +1978,8 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
                 d.idx_wp = up_bf16(p + "attention.indexer.weights_proj.weight", IDX_HEADS, H);
                 const size_t kv_rb = nc_kv_row_bytes(ATT_HD, kv_type);
                 if (kv_elastic) {
-                    d.kc = kv_arena.add(kv_rb);
-                    d.vc = kv_arena.add(kv_rb);
+                    d.kc = kv_arena.add(kv_rb, kv_resident);
+                    d.vc = kv_arena.add(kv_rb, kv_resident);
                     d.ikc = (bf16*)kv_arena.add((size_t)IDX_HD * 2);
                     if (!d.kc || !d.vc || !d.ikc) { std::fprintf(stderr, "elastic KV: address reservation failed\n"); return false; }
                 } else {
@@ -3366,22 +3404,44 @@ void Engine::restore_hot_pool_after_kv() {
 
 bool Engine::ensure_kv_for(int tokens) {
     if (!kv_elastic) return true;
-    const size_t need_kv = kv_arena.bytes_needed((size_t)tokens);
-    if (need_kv > 0) {
-        const size_t margin = 128ull << 20;
+    if (tokens < 0 || tokens > max_ctx) return false;
+    const size_t growth = kv_arena.bytes_needed((size_t)tokens);
+    if (growth > 0) {
+        size_t need_kv = kv_resident ? kv_arena.device_bytes_needed(tokens) : growth;
+        size_t margin = 128ull << 20;
         size_t fb = 0, tb = 0;
-        ncx_mem_info(&fb, &tb);
-        if (fb < need_kv + margin && r4_extra_active) {
+        if (need_kv) ncx_mem_info(&fb, &tb);
+        // With a split the resident K/V and the *entire* growing index still
+        // consume device pages. Keep the launcher's existing cap as they grow.
+        // It already includes the user's reserve; don't subtract it twice.
+        if (kv_resident && vram_cap_gib > 0 && vram_cap_gib < tb / 1073741824.0)
+            margin = std::max(margin, tb - size_t(vram_cap_gib * 1073741824.0));
+        if (need_kv && fb < need_kv + margin && r4_extra_active) {
             evict_r4_extra();
             ncx_mem_info(&fb, &tb);
         }
-        if (fb < need_kv + margin && pool_elastic && !pp_on) {
-            shrink_hot_pool_for_kv(need_kv + margin - fb);
+        if (need_kv && fb < need_kv + margin && pool_elastic && !pp_on) {
+            const size_t deficit = need_kv + margin - fb;
+            shrink_hot_pool_for_kv(kv_resident ? pool_arena.trim_amount(deficit) : deficit);
+            if (kv_resident) ncx_mem_info(&fb, &tb);
+        }
+        if (kv_resident && need_kv && fb < need_kv + margin) {
+            std::fprintf(stderr, "[kv] unable to grow within the device budget (need=%zu free=%zu margin=%zu)\n", need_kv, fb, margin);
+            return false;
         }
         if (!kv_arena.ensure((size_t)tokens)) {
+            // A failed attempt can leave earlier chunks mapped. Never evict
+            // for a host failure or charge the same device pages twice.
+            auto retry_device = [&] {
+                if (kv_arena.host_failure()) return false;
+                if (kv_resident) need_kv = kv_arena.device_bytes_needed(tokens);
+                return need_kv != 0;
+            };
+            if (!retry_device()) return false;
             if (r4_extra_active) {
                 evict_r4_extra();
                 if (kv_arena.ensure((size_t)tokens)) goto kv_ok_done;
+                if (!retry_device()) return false;
             }
             if (pool_elastic && !pp_on) {
                 shrink_hot_pool_for_kv(need_kv + (256ull << 20));
@@ -3393,6 +3453,11 @@ bool Engine::ensure_kv_for(int tokens) {
     kv_ok_done:;
     }
     const size_t m = kv_arena.mapped_bytes();
+    if (kv_resident && (!kv_host_logged || m >= kv_logged + (128ull << 20)) && kv_arena.host_bytes()) {
+        std::fprintf(stderr, "[kv] pos %d: host mapped %zu bytes, device %zu bytes\n",
+                     tokens, kv_arena.host_bytes(), m - kv_arena.host_bytes());
+        kv_host_logged = true;
+    }
     if (m >= kv_logged + (128ull << 20) || (kv_logged == 0 && m > 0)) {
         kv_logged = m;
         size_t fb = 0, tb = 0;
@@ -4871,6 +4936,7 @@ void Engine::reset() {
     if (kv_elastic) {  // the context is empty again: give the KV memory back and restore any trimmed hot-pool chunks
         const size_t before = kv_arena.mapped_bytes();
         kv_arena.shrink(0);
+        kv_host_logged = false;
         kv_logged = 0;
         restore_hot_pool_after_kv();
         if (before > 0) {

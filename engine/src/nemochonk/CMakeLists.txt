@@ -204,6 +204,11 @@ if(_nc_standalone)
 endif()
 if(_nc_standalone OR STRATA_BUILD_TESTS)
   add_test(NAME nc_unit_test COMMAND nc_unit_test)
+  if(NOT NEMOCHONK_HIP AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.6)
+    # Requires a device and driver with host VMM support. Run explicitly.
+    add_executable(ncx_kv_split_test EXCLUDE_FROM_ALL tests/test_ncx_kv_split.cu)
+    target_link_libraries(ncx_kv_split_test PRIVATE nemochonk_core)
+  endif()
 endif()
 
 # ---- ncx: .strata v3.1 pack runtime (nc-cuda lane): PR kernels + codec-aware routed experts ----

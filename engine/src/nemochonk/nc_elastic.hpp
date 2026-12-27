@@ -13,6 +13,7 @@ namespace strata::nemochonk {
 // CUDA VMM (--elastic) is not yet wired for HIP; return unsupported cleanly so HIP builds do not require <cuda.h>.
 inline uint64_t nc_vmm_granularity(int) { return 0; }
 inline uint64_t nc_vmm_chunk_new(int, uint64_t) { return 0; }
+inline uint64_t nc_vmm_chunk_new_host(int, uint64_t) { return 0; }
 inline void nc_vmm_chunk_free(uint64_t) {}
 
 class NcVmmRange {
@@ -124,6 +125,24 @@ inline uint64_t nc_vmm_chunk_new(int dev_id, uint64_t gran) {
     CUmemGenericAllocationHandle h = 0;
     if (a.create(&h, (size_t)gran, &prop, 0) != CUDA_SUCCESS) return 0;
     return (uint64_t)h;
+}
+
+// Host-backed chunk: pinned system RAM mapped into a reserved VA range.
+// Return 0 where the driver/platform does not support host VMM allocations.
+inline uint64_t nc_vmm_chunk_new_host(int, uint64_t gran) {
+#if CUDA_VERSION >= 12060
+    const auto& a = NcVmmApi::get();
+    if (!a.ok || gran == 0) return 0;
+    CUmemAllocationProp prop{};
+    prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
+    prop.location.type = CU_MEM_LOCATION_TYPE_HOST;
+    prop.location.id = 0;
+    CUmemGenericAllocationHandle h = 0;
+    if (a.create(&h, (size_t)gran, &prop, 0) != CUDA_SUCCESS) return 0;
+    return (uint64_t)h;
+#else
+    return 0;
+#endif
 }
 
 inline void nc_vmm_chunk_free(uint64_t h) {
