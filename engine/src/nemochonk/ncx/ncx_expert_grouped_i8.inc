@@ -47,8 +47,8 @@ __device__ __forceinline__ float i8_wscale(const SbRaw& r) {
 
 // One 256-weight superblock `sbi` of the rows r0g (= row g) and r0g + 8 of a warp, against NT n-tiles (8 pairs each) of staged int8 activations.
 //   xh / xl   : smem planes, row stride xs (bytes), token row = n * 8 + g, tile-local k of this superblock = kloc
-//   xsc       : smem [token][8] activation scales, block b = sblk + (r >> 2)
-template <int C, bool X16, int NT>
+//   xsc       : eight activation scales per token, stride SC_PITCH floats, block b = sblk + (r >> 2)
+template <int C, bool X16, int NT, int SC_PITCH = 8>
 __device__ __forceinline__ void i8_sb(const uint8_t* __restrict__ base, int rows, int K, int row0, int sbi, int g, int t, const uint32_t* lut,
                                       const uint8_t* e8p, const int8_t* xh, const int8_t* xl, int xs, int kloc, const float* xsc, int sblk, int ntl,
                                       float (&acc)[NT][4]) {
@@ -107,7 +107,7 @@ __device__ __forceinline__ void i8_sb(const uint8_t* __restrict__ base, int rows
             #pragma unroll
             for (int n = 0; n < NT; ++n) {
                 if (n < ntl) {
-                    const float s0 = xsc[(n * 8 + 2 * t) * 8 + b], s1 = xsc[(n * 8 + 2 * t + 1) * 8 + b];
+                    const float s0 = xsc[(n * 8 + 2 * t) * SC_PITCH + b], s1 = xsc[(n * 8 + 2 * t + 1) * SC_PITCH + b];
                     acc[n][0] = fmaf(blk[n][0], s0, acc[n][0]);
                     acc[n][1] = fmaf(blk[n][1], s1, acc[n][1]);
                     acc[n][2] = fmaf(blk[n][2], s0, acc[n][2]);
@@ -248,7 +248,7 @@ __global__ void __launch_bounds__(128) k_expert_act_q(const ExpDesc* __restrict_
 }
 
 // W2: y[p][r] = dot(row r of w2 (768 x 4096), a_p); 1D expert-major grid (768 / 128) * need2, 256 threads; input staged in tiles of 1024
-template <bool X16, int NT>
+template <bool X16, int NT, bool PACK = false>
 __global__ void __launch_bounds__(256) k_i8_w2(const ExpDesc* __restrict__ tab, const int* __restrict__ order, const int* __restrict__ wl_e, const int* __restrict__ wl_s,
                                                 const int* __restrict__ wl_c, const int* __restrict__ ng, const int8_t* __restrict__ aq, const float* __restrict__ asc,
                                                 const uint8_t* __restrict__ e8p, float* __restrict__ y) {
@@ -260,7 +260,10 @@ __global__ void __launch_bounds__(256) k_i8_w2(const ExpDesc* __restrict__ tab, 
     __shared__ __align__(16) uint32_t lut[4096];
     int8_t* xh = sm2;
     int8_t* xl = sm2 + (X16 ? PLANE : 0);
-    float* xsc = reinterpret_cast<float*>(sm2 + (X16 ? 2 : 1) * PLANE);
+    // One plane: each 1024-byte row already has room for eight FP32 scales in its bank padding.
+    static_assert(!PACK || (!X16 && NCX_I8_XS2 == 1024 + 8 * sizeof(float)));
+    constexpr int SC_PITCH = PACK ? NCX_I8_XS2 / sizeof(float) : 8;
+    float* xsc = reinterpret_cast<float*>(sm2 + (PACK ? 1024 : (X16 ? 2 : 1) * PLANE));
     const int cnt = wl_c[it], s0 = wl_s[it];
     const ExpDesc d = tab[wl_e[it]];
     if (d.base == nullptr) return;
@@ -290,15 +293,15 @@ __global__ void __launch_bounds__(256) k_i8_w2(const ExpDesc* __restrict__ tab, 
         }
         for (int i = threadIdx.x; i < (8 * NT) * 8; i += 256) {
             const int q = i >> 3, j = i & 7;
-            xsc[q * 8 + j] = q < cnt ? asc[(size_t)order[s0 + q] * 32 + kt * 8 + j] : 1.0f;
+            xsc[q * SC_PITCH + j] = q < cnt ? asc[(size_t)order[s0 + q] * 32 + kt * 8 + j] : 1.0f;
         }
         __syncthreads();
         #pragma unroll 1
         for (int s = 0; s < 4; ++s) {
             const int sbi = kt * 4 + s;
-            if (d.c2 == DC_MX) i8_sb<DC_MX, X16, NT>(base, ROWS, COLS, row0, sbi, g, t, lut, e8p, xh, xl, NCX_I8_XS2, s * 256, xsc, s * 2, ntl, acc);
-            else if (d.c2 == DC_E8P) i8_sb<DC_E8P, X16, NT>(base, ROWS, COLS, row0, sbi, g, t, lut, e8p, xh, xl, NCX_I8_XS2, s * 256, xsc, s * 2, ntl, acc);
-            else i8_sb<DC_S3, X16, NT>(base, ROWS, COLS, row0, sbi, g, t, lut, e8p, xh, xl, NCX_I8_XS2, s * 256, xsc, s * 2, ntl, acc);
+            if (d.c2 == DC_MX) i8_sb<DC_MX, X16, NT, SC_PITCH>(base, ROWS, COLS, row0, sbi, g, t, lut, e8p, xh, xl, NCX_I8_XS2, s * 256, xsc, s * 2, ntl, acc);
+            else if (d.c2 == DC_E8P) i8_sb<DC_E8P, X16, NT, SC_PITCH>(base, ROWS, COLS, row0, sbi, g, t, lut, e8p, xh, xl, NCX_I8_XS2, s * 256, xsc, s * 2, ntl, acc);
+            else i8_sb<DC_S3, X16, NT, SC_PITCH>(base, ROWS, COLS, row0, sbi, g, t, lut, e8p, xh, xl, NCX_I8_XS2, s * 256, xsc, s * 2, ntl, acc);
         }
     }
     #pragma unroll
@@ -342,11 +345,12 @@ template <bool X16, int NT>
 static void launch_i8_chain(const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale, const uint8_t* e8p, ExpertScratch& sc,
                             const int* order, const int* wl_e, const int* wl_s, const int* wl_c, const int* ng, int need2, cudaStream_t st) {
     const size_t smem1 = (size_t)(X16 ? 2 : 1) * (8 * NT) * NCX_I8_XS1 + (8 * NT) * 8 * sizeof(float);
-    const size_t smem2 = (size_t)(X16 ? 2 : 1) * (8 * NT) * NCX_I8_XS2 + (8 * NT) * 8 * sizeof(float);
+    size_t smem2 = (size_t)(X16 ? 2 : 1) * (8 * NT) * NCX_I8_XS2 + (8 * NT) * 8 * sizeof(float);
     int dev = 0;
     cudaGetDevice(&dev);
     dev &= 15;
     auto w1 = k_i8_w1<X16, NT>;
+    auto w2 = k_i8_w2<X16, NT>;
     if constexpr (!X16 && NT == 4) {
         static const bool xpose = [] {
             const char* v = std::getenv("NCX_I8_XPOSE");
@@ -357,12 +361,22 @@ static void launch_i8_chain(const ExpDesc* tab, const int* d_ids, const int* d_p
             static const int logged = std::fprintf(stderr, "[ncx] NCX_I8_XPOSE: np=%d NT=4 pitch=132\n", np);
             (void)logged;
         }
+        static const bool pack = [] {
+            const char* v = std::getenv("NCX_I8_W2PACK");
+            return v && std::strcmp(v, "1") == 0;
+        }();
+        if (pack && grouped_device_sm(dev) == 89) {
+            w2 = k_i8_w2<false, 4, true>;
+            smem2 = (8 * NT) * NCX_I8_XS2;
+            static const int logged = std::fprintf(stderr, "[ncx] NCX_I8_W2PACK: np=%d NT=4 smem2=%zu\n", np, smem2);
+            (void)logged;
+        }
     }
     static bool attr_set[16] = {};
     if (!attr_set[dev]) {
         attr_set[dev] = true;
         cudaFuncSetAttribute(w1, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem1);
-        cudaFuncSetAttribute(k_i8_w2<X16, NT>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem2);
+        cudaFuncSetAttribute(w2, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem2);
     }
     if (g_cur_T > g_zq_cap[dev]) {
         if (g_zq[dev]) { cudaFree(g_zq[dev]); cudaFree(g_zs[dev]); }
@@ -372,6 +386,6 @@ static void launch_i8_chain(const ExpDesc* tab, const int* d_ids, const int* d_p
     k_zq<X16><<<g_cur_T, 192, 0, st>>>(sc.z, g_zq[dev], g_zs[dev]);
     w1<<<32 * need2, 256, smem1, st>>>(tab, order, wl_e, wl_s, wl_c, ng, g_zq[dev], g_zs[dev], e8p, K10, clamp_scale, sc.aq, sc.as);
     if (g_probe) g_probe("x_w1");
-    k_i8_w2<X16, NT><<<6 * need2, 256, smem2, st>>>(tab, order, wl_e, wl_s, wl_c, ng, sc.aq, sc.as, e8p, sc.y);
+    w2<<<6 * need2, 256, smem2, st>>>(tab, order, wl_e, wl_s, wl_c, ng, sc.aq, sc.as, e8p, sc.y);
     if (g_probe) g_probe("x_w2");
 }
