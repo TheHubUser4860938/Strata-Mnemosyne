@@ -5212,23 +5212,28 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_BATCH");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_tc64 = [] {
+            const char* v = std::getenv("NCX_IDX_TC64");
+            return v && std::strcmp(v, "1") == 0;
+        }();
         const bool eligible = idx_batch && smv == 89 && kv_stage && stage && T >= 128 && p0 + T > 262144 &&
                               dyn_tile >= 8 && dyn_tile < 32 && topk_fast && idx_fast;
         const int batch = eligible ? (128 / dyn_tile) * dyn_tile : 0;
         float* const batch_scores = eligible ? stage->score_space(d_row_buf_bytes, p0 + T, batch) : nullptr;
 #else
+        constexpr bool idx_tc64 = false;
         constexpr int batch = 0;
         float* const batch_scores = nullptr;
 #endif
         if (prof && stage) pmark("dsa_pre_idx");
         for (int t0 = 0; t0 < T;) {
-            // Merge only complete tiles, keeping their original WMMA/vector scorer and the original tail cuts.
+            // Never substitute tensor cores for vector arithmetic, or change a residual tile's cut.
             const bool merged = batch_scores && T - t0 >= batch;
             const int tc = merged ? batch : std::min(dyn_tile, T - t0);
             float* const scores = merged ? batch_scores : d_idx_scores;
-            const bool did_fast_idx = !merged && det_topk && idx_fast &&
+            const bool did_fast_idx = (!merged || (idx_tc64 && dyn_tile >= 16)) && det_topk && idx_fast &&
                 ncx::launch_dsa_indexer_scores_fast(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD, d_idx_w + (size_t)t0 * IDX_HEADS,
-                                                    d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD, smv, st);
+                                                    d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD, smv, st, /*legacy_ftz=*/merged);
             if (!did_fast_idx) {
                 nc_dsa_indexer_topk(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD, d_idx_w + (size_t)t0 * IDX_HEADS, d.ikc, scores,
                                     d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, IDX_HEADS, IDX_HD, DSA_TOPK, st, d_idx_topk_scratch,
@@ -5246,7 +5251,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             if (merged && t0 == 0) {
                 static std::once_flag log_once;
                 std::call_once(log_once, [=] {
-                    std::fprintf(stderr, "[ncx] NCX_IDX_BATCH: p0=%d rows=%d->%d\n", p0, dyn_tile, tc);
+                    std::fprintf(stderr, "[ncx] NCX_IDX_BATCH: p0=%d rows=%d->%d tc64=%d\n", p0, dyn_tile, tc, int(did_fast_idx));
                 });
             }
             t0 += tc;

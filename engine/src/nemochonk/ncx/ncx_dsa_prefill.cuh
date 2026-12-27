@@ -315,6 +315,9 @@ __device__ __forceinline__ void mqa_mma_bf16(float* x, const uint32_t* a, uint32
 //   - Loads K[64, 128] ONCE into SMEM (2x-4x less K DRAM bandwidth vs 32x32 WMMA).
 //   - Accumulates sum_h w_h * relu(q_h . k) purely in registers (zero s_dot/s_tot SMEM round-trips!).
 //   - Uses cp.async.cg 16-byte transfers. SMEM = 34.8 KiB -> 2+ CTAs/SM.
+// Merged small WMMA tiles came from nc_kernels.cu (--use_fast_math).
+// Match its flush-to-zero at each FP32 operation, not just at the store.
+template <bool LegacyFtz>
 __global__ void __launch_bounds__(128, 2) k_dsa_indexer_scores_fast(
     const __nv_bfloat16* __restrict__ q_idx,
     const __nv_bfloat16* __restrict__ w_idx,
@@ -341,9 +344,15 @@ __global__ void __launch_bounds__(128, 2) k_dsa_indexer_scores_fast(
 
     if (tid < 64) {
         for (int h = 0; h < idx_heads; ++h) {
-            sW[tid][h] = (tid < tc)
-                ? (__bfloat162float(__ldg(w_idx + (size_t)(t0 + tid) * idx_heads + h)) * w_scale)
-                : 0.0f;
+            float w = 0.0f;
+            if (tid < tc) {
+                w = __bfloat162float(__ldg(w_idx + (size_t)(t0 + tid) * idx_heads + h));
+                if constexpr (LegacyFtz)
+                    asm("mul.rn.ftz.f32 %0, %0, %1;" : "+f"(w) : "f"(w_scale));
+                else
+                    w *= w_scale;
+            }
+            sW[tid][h] = w;
         }
     }
 
@@ -395,10 +404,20 @@ __global__ void __launch_bounds__(128, 2) k_dsa_indexer_scores_fast(
         const float w1 = sW[m0 + r + 8][h];
         #pragma unroll
         for (int n = 0; n < 8; ++n) {
-            tot[n][0] = fmaf(w0, fmaxf(0.0f, dot[n][0]), tot[n][0]);
-            tot[n][1] = fmaf(w0, fmaxf(0.0f, dot[n][1]), tot[n][1]);
-            tot[n][2] = fmaf(w1, fmaxf(0.0f, dot[n][2]), tot[n][2]);
-            tot[n][3] = fmaf(w1, fmaxf(0.0f, dot[n][3]), tot[n][3]);
+            if constexpr (LegacyFtz) {
+                #pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    float d = dot[n][i];
+                    asm("max.ftz.f32 %0, 0f00000000, %0;" : "+f"(d));
+                    asm("fma.rn.ftz.f32 %0, %1, %2, %0;"
+                        : "+f"(tot[n][i]) : "f"(i < 2 ? w0 : w1), "f"(d));
+                }
+            } else {
+                tot[n][0] = fmaf(w0, fmaxf(0.0f, dot[n][0]), tot[n][0]);
+                tot[n][1] = fmaf(w0, fmaxf(0.0f, dot[n][1]), tot[n][1]);
+                tot[n][2] = fmaf(w1, fmaxf(0.0f, dot[n][2]), tot[n][2]);
+                tot[n][3] = fmaf(w1, fmaxf(0.0f, dot[n][3]), tot[n][3]);
+            }
         }
         if (h + 1 < idx_heads) __syncthreads();
     }
@@ -1035,16 +1054,28 @@ __global__ void __launch_bounds__(512, 2) k_mqa_prefill_whole_row_portable(
 
 static bool launch_dsa_indexer_scores_fast_impl(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
                                                 const __nv_bfloat16* idx_k_cache, float* scores,
-                                                int pos_start, int T, int idx_heads, int idx_dim, int sm_ver, cudaStream_t st) {
+                                                int pos_start, int T, int idx_heads, int idx_dim, int sm_ver, cudaStream_t st,
+                                                bool legacy_ftz) {
 #if !defined(STRATA_USE_HIP)
     if (sm_ver >= 80 && T >= 32 && idx_dim == 128 && idx_heads <= 8) {
         const int max_kv = pos_start + T;
         const float w_scale = 1.0f / sqrtf((float)(idx_dim * idx_heads));
         dim3 grid((max_kv + 63) / 64, (T + 63) / 64);
-        k_dsa_indexer_scores_fast<<<grid, 128, 0, st>>>(q_idx, w_idx, idx_k_cache, scores, pos_start, T, max_kv, idx_heads, w_scale);
+        if (legacy_ftz) {
+#if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
+            constexpr int targets[] = {__CUDA_ARCH_LIST__};
+            if (sm_ver != 89 || idx_heads != 4 || sizeof(targets) != sizeof(int) || targets[0] != 890) return false;
+            k_dsa_indexer_scores_fast<true><<<grid, 128, 0, st>>>(q_idx, w_idx, idx_k_cache, scores, pos_start, T, max_kv, idx_heads, w_scale);
+#else
+            return false;
+#endif
+        } else {
+            k_dsa_indexer_scores_fast<false><<<grid, 128, 0, st>>>(q_idx, w_idx, idx_k_cache, scores, pos_start, T, max_kv, idx_heads, w_scale);
+        }
         return true;
     }
 #else
+    if (legacy_ftz) return false;
     (void)sm_ver;
     if (dsa_hip_arch_gen() >= 11 && T >= 16 && idx_dim == 128 && idx_heads <= 8) {
         const int max_kv = pos_start + T;

@@ -2077,8 +2077,8 @@ void launch_wide_step(float* streams,
 
 bool launch_dsa_indexer_scores_fast(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
                                     const __nv_bfloat16* idx_k_cache, float* scores,
-                                    int pos_start, int T, int idx_heads, int idx_dim, int sm_ver, cudaStream_t st) {
-    return dsapp::launch_dsa_indexer_scores_fast_impl(q_idx, w_idx, idx_k_cache, scores, pos_start, T, idx_heads, idx_dim, sm_ver, st);
+                                    int pos_start, int T, int idx_heads, int idx_dim, int sm_ver, cudaStream_t st, bool legacy_ftz) {
+    return dsapp::launch_dsa_indexer_scores_fast_impl(q_idx, w_idx, idx_k_cache, scores, pos_start, T, idx_heads, idx_dim, sm_ver, st, legacy_ftz);
 }
 
 bool launch_topk_par(const float* scores, int stride, int32_t* topk_out, int pos_start, int T, int topk,
