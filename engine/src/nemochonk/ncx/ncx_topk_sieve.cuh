@@ -5,7 +5,7 @@ namespace ncx::dsapp {
 
 // One row in the existing selector scratch: cutoff, inclusive tie limit,
 // uncapped population, 128 chunk descriptors, padding, then just the IDs.
-constexpr int SIEVE_K = 2048, SIEVE_CAP = 6144, SIEVE_IDS = 256;
+constexpr int SIEVE_CAP = 6144, SIEVE_IDS = 256;
 constexpr int SIEVE_WORDS = SIEVE_IDS + SIEVE_CAP;
 
 __device__ __forceinline__ uint32_t sieve_exclusive(uint32_t n, uint32_t* sums) {
@@ -87,7 +87,7 @@ __device__ __forceinline__ uint32_t sieve_kth(const uint32_t (&keys)[R], int fir
     return prefix;
 }
 
-template<bool Parallel>
+template<bool Parallel, int K>
 __global__ void __launch_bounds__(256) k_sieve_sample(
     const float* scores, int stride, int pos, uint32_t* scratch) {
     const int t = blockIdx.x, end = pos + t + 1;
@@ -100,9 +100,9 @@ __global__ void __launch_bounds__(256) k_sieve_sample(
         const uint32_t salt = b * 0x9e3779b9u + (end - 1) * 0x85ebca6bu;
         keys[i] = b < end/64 ? ord_u32(__ldg(s + 64*b + (salt >> 26))) : 0;
     }
-    // 64th of one per 64 estimates a frontier of 4096, midway between
-    // insufficient and overflowing. The next kernel checks every key.
-    uint32_t rank = 64, last = end - 1;
+    // One sample per 64: aim midway between K and capacity (rank 64 or 80).
+    // The next kernel checks every key.
+    uint32_t rank = (K + SIEVE_CAP) / (2 * 64), last = end - 1;
     const uint32_t cut = sieve_kth<Parallel>(keys, first, end/64, rank, last);
     if (!threadIdx.x) {
         uint32_t* row = scratch + t * SIEVE_WORDS;
@@ -145,7 +145,7 @@ __global__ void __launch_bounds__(256) k_sieve_collect(
         row[SIEVE_IDS + j++] = start + 16*lane + __ffs(bits) - 1;
 }
 
-template<bool Parallel>
+template<bool Parallel, int K>
 __global__ void __launch_bounds__(256) k_sieve_finish(
     const float* scores, int stride, int32_t* out, int pos, const uint32_t* scratch) {
     const int t = blockIdx.x, tid = threadIdx.x, warp = tid/32, lane = tid%32;
@@ -153,8 +153,8 @@ __global__ void __launch_bounds__(256) k_sieve_finish(
     const int n = row[2];
     // The admitted set is an entire prefix of (score descending, ID
     // ascending). Outside these bounds ignore it, including partial writes.
-    if (n < SIEVE_K || n > SIEVE_CAP) {
-        topk_det_fast_row(scores, stride, out, pos, SIEVE_K);
+    if (n < K || n > SIEVE_CAP) {
+        topk_det_fast_row(scores, stride, out, pos, K);
         return;
     }
     // Reassemble by logical chunk number, not atomic reservation order.
@@ -179,7 +179,7 @@ __global__ void __launch_bounds__(256) k_sieve_finish(
         const int j = first + 32*i;
         keys[i] = j < n ? ord_u32(__ldg(s + ids[j])) : 0;
     }
-    uint32_t need = SIEVE_K, unused = 0;
+    uint32_t need = K, unused = 0;
     const uint32_t cut = sieve_kth<Parallel>(keys, first, n, need, unused);
     // One lane per 32-ID stripe. A single packed scan gives both the
     // exact number of preceding winners and the tie budget already used.
@@ -196,17 +196,25 @@ __global__ void __launch_bounds__(256) k_sieve_finish(
     uint32_t dst = (prior & 0xffffu) + used;
     for (uint32_t i = used; eq && i < need; ++i, eq &= eq - 1) gt |= eq & -eq;
     for (; gt; gt &= gt - 1)
-        out[(size_t)t*SIEVE_K + dst++] = ids[(warp*R + lane)*32 + __ffs(gt) - 1];
+        out[(size_t)t*K + dst++] = ids[(warp*R + lane)*32 + __ffs(gt) - 1];
+}
+
+template<bool Parallel, int K>
+static void launch_sieve_k(const float* scores, int stride, int32_t* out, int pos, int T,
+                           uint32_t* scratch, cudaStream_t st) {
+    k_sieve_sample<Parallel, K><<<T, 256, 0, st>>>(scores, stride, pos, scratch);
+    k_sieve_collect<<<dim3((pos + T + 4095)/4096, T), 256, 0, st>>>(scores, stride, pos, scratch);
+    k_sieve_finish<Parallel, K><<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
 }
 
 template<bool Parallel>
 static bool launch_sieve(const float* scores, int stride, int32_t* out, int pos, int T, int k,
                          uint32_t* scratch, size_t words, int sm, cudaStream_t st) {
-    if (sm != 89 || k != SIEVE_K || T <= 8 || T > 128 || pos < 16384 || pos > 524288 - T ||
+    if (sm != 89 || T <= 8 || T > 128 || pos < 16384 || pos > 524288 - T ||
         stride < pos + T || !scratch || words < (size_t)T*SIEVE_WORDS) return false;
-    k_sieve_sample<Parallel><<<T, 256, 0, st>>>(scores, stride, pos, scratch);
-    k_sieve_collect<<<dim3((pos + T + 4095)/4096, T), 256, 0, st>>>(scores, stride, pos, scratch);
-    k_sieve_finish<Parallel><<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
+    if (k == 2048) launch_sieve_k<Parallel, 2048>(scores, stride, out, pos, T, scratch, st);
+    else if (k == 4096) launch_sieve_k<Parallel, 4096>(scores, stride, out, pos, T, scratch, st);
+    else return false;
     return true;
 }
 
