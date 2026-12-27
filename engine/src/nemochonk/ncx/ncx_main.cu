@@ -5207,22 +5207,45 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
         }
         static const bool idx_fast = !std::getenv("NCX_IDX_FAST") || std::atoi(std::getenv("NCX_IDX_FAST")) != 0;
         const int smv = nc_device_sm_version(0);
-        for (int t0 = 0; t0 < T; t0 += dyn_tile) {
-            const int tc = std::min(dyn_tile, T - t0);
-            const bool did_fast_idx = det_topk && idx_fast &&
+#if !defined(STRATA_USE_HIP)
+        static const bool idx_batch = [] {
+            const char* v = std::getenv("NCX_IDX_BATCH");
+            return v && std::strcmp(v, "1") == 0;
+        }();
+        const bool eligible = idx_batch && smv == 89 && kv_stage && stage && T >= 128 && p0 + T > 262144 &&
+                              dyn_tile >= 8 && dyn_tile < 32 && topk_fast && idx_fast;
+        const int batch = eligible ? (128 / dyn_tile) * dyn_tile : 0;
+        float* const batch_scores = eligible ? stage->score_space(d_row_buf_bytes, p0 + T, batch) : nullptr;
+#else
+        constexpr int batch = 0;
+        float* const batch_scores = nullptr;
+#endif
+        for (int t0 = 0; t0 < T;) {
+            // Merge only complete tiles, keeping their original WMMA/vector scorer and the original tail cuts.
+            const bool merged = batch_scores && T - t0 >= batch;
+            const int tc = merged ? batch : std::min(dyn_tile, T - t0);
+            float* const scores = merged ? batch_scores : d_idx_scores;
+            const bool did_fast_idx = !merged && det_topk && idx_fast &&
                 ncx::launch_dsa_indexer_scores_fast(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD, d_idx_w + (size_t)t0 * IDX_HEADS,
-                                                    d.ikc, d_idx_scores, p0 + t0, tc, IDX_HEADS, IDX_HD, smv, st);
+                                                    d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD, smv, st);
             if (!did_fast_idx) {
-                nc_dsa_indexer_topk(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD, d_idx_w + (size_t)t0 * IDX_HEADS, d.ikc, d_idx_scores,
+                nc_dsa_indexer_topk(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD, d_idx_w + (size_t)t0 * IDX_HEADS, d.ikc, scores,
                                     d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, IDX_HEADS, IDX_HD, DSA_TOPK, st, d_idx_topk_scratch,
-                                    smv >= 80, det_topk);
+                                    merged ? dyn_tile >= 16 : smv >= 80, det_topk);
             }
             if (det_topk) {
-                if (topk_fast && T <= 8 && ncx::launch_topk_par(d_idx_scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
+                if (topk_fast && T <= 8 && ncx::launch_topk_par(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
                                                                 d_idx_topk_scratch, idx_topk_scratch_words, st)) {}
-                else if (topk_fast) ncx::launch_topk_det_fast(d_idx_scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
-                else ncx::launch_topk_det(d_idx_scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
+                else if (topk_fast) ncx::launch_topk_det_fast(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
+                else ncx::launch_topk_det(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
             }
+            if (merged && t0 == 0) {
+                static std::once_flag log_once;
+                std::call_once(log_once, [=] {
+                    std::fprintf(stderr, "[ncx] NCX_IDX_BATCH: p0=%d rows=%d->%d\n", p0, dyn_tile, tc);
+                });
+            }
+            t0 += tc;
         }
         if (!det_topk) ncx::launch_sort_topk_rows(d_idx_topk, T, DSA_TOPK, st);
         sparse = d_idx_topk;

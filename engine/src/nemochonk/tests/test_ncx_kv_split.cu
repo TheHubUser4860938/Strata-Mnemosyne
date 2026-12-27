@@ -70,7 +70,9 @@ void test_stage() {
     uint8_t* scratch = nullptr;
     cudaStream_t st;
     assert(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking) == cudaSuccess);
-    assert(cudaMalloc(&scratch, 2 * bytes) == cudaSuccess);
+    constexpr size_t score_bytes = 64 * capacity * sizeof(float);
+    constexpr size_t total = 2 * bytes + score_bytes;
+    assert(cudaMalloc(&scratch, total) == cudaSuccess);
     const size_t first = (prefix + 1) * row;
     std::vector<uint8_t> result(bytes);
     for (int layer : {1, 2}) {
@@ -80,12 +82,22 @@ void test_stage() {
         assert(cudaMemsetAsync(k, layer, bytes, st) == cudaSuccess);
         assert(cudaMemsetAsync(v, layer + 10, bytes, st) == cudaSuccess);
         assert(stage.extend(k, v, first, st, staged) == cudaSuccess && staged);
+        // Reserve both complete planes, not just the rows copied so far.
+        float* scores = stage.score_space(total, capacity, 64);
+        assert(reinterpret_cast<uint8_t*>(scores) == scratch + 2 * bytes);
+        assert(!stage.score_space(total - 1, capacity, 64));
+        assert(!stage.score_space(total, capacity + 1, 32));
+        assert(!ncx::KvStage{}.score_space(total, capacity, 64));
+        assert(cudaMemsetAsync(scores, 0xa5, score_bytes, st) == cudaSuccess);
         // Poison the old source to catch accidentally copying it again.
         assert(cudaMemsetAsync(k, 99, first, st) == cudaSuccess);
         assert(cudaMemsetAsync(v, 98, first, st) == cudaSuccess);
         assert(cudaMemsetAsync(k + first, layer + 1, bytes - first, st) == cudaSuccess);
         assert(cudaMemsetAsync(v + first, layer + 11, bytes - first, st) == cudaSuccess);
         assert(stage.extend(k, v, bytes, st, staged) == cudaSuccess && staged);
+        assert(cudaMemcpyAsync(result.data(), scores, score_bytes, cudaMemcpyDeviceToHost, st) == cudaSuccess);
+        assert(cudaStreamSynchronize(st) == cudaSuccess);
+        for (size_t i = 0; i < score_bytes; ++i) assert(result[i] == 0xa5);
         for (int plane : {0, 1}) {
             assert(cudaMemcpyAsync(result.data(), scratch + plane * bytes, bytes, cudaMemcpyDeviceToHost, st) == cudaSuccess);
             assert(cudaStreamSynchronize(st) == cudaSuccess);

@@ -313,6 +313,16 @@ struct KvStage {
     size_t filled = 0;
 
 #if !defined(STRATA_USE_HIP)
+    // Only the unused tail of the fixed arena is available. An incremental
+    // append may still write right up to the end of the second BF16 plane.
+    float* score_space(size_t arena_bytes, size_t end, int rows) const {
+        if (!keys || !end || rows <= 0 || capacity_per_plane > arena_bytes / 2 ||
+            end > capacity_per_plane / 512 || values != keys + capacity_per_plane) return nullptr;
+        const size_t available = arena_bytes - 2 * capacity_per_plane;
+        if (end > available / sizeof(float) / size_t(rows)) return nullptr;
+        return reinterpret_cast<float*>(values + capacity_per_plane);
+    }
+
     cudaError_t extend(const void* k, const void* v, size_t bytes, cudaStream_t st, bool& staged) {
         staged = false;
         if (bytes <= filled || bytes > capacity_per_plane) return cudaSuccess;
