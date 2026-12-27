@@ -5230,6 +5230,10 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_BITMAP");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_widemask = [] {
+            const char* v = std::getenv("NCX_IDX_WIDEMASK");
+            return v && std::strcmp(v, "1") == 0;
+        }();
         static const bool idx_par = [] {
             const char* v = std::getenv("NCX_IDX_PAR");
             return v && std::strcmp(v, "1") == 0;
@@ -5281,17 +5285,21 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                 const bf16* tile_q = d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD;
                 const bf16* tile_w = d_idx_w + (size_t)t0 * IDX_HEADS;
 #if !defined(STRATA_USE_HIP)
-                // Merged tiles use the stage tail, leaving the regular score buffer free.
-                did_bitmap = idx_bitmap && merged && hold_prefill && sieve_prefill && topk_fast &&
-                    ncx::launch_dsa_indexer_bitmap(tile_q, tile_w, d.ikc, scores, d_idx_topk + (size_t)t0 * DSA_TOPK,
-                                                   d_idx_scores, idx_scores_elems, d_idx_topk_scratch, idx_topk_scratch_words,
-                                                   p0 + t0, tc, IDX_HEADS, IDX_HD, DSA_TOPK, smv, st);
+                // Only stage-tail tiles leave the regular score buffer free for the masks.
+                if (idx_bitmap && (merged || (wide && idx_widemask)) && hold_prefill && sieve_prefill && topk_fast) {
+                    const auto mask = wide ? ncx::launch_dsa_indexer_widemask : ncx::launch_dsa_indexer_bitmap;
+                    did_bitmap = mask(tile_q, tile_w, d.ikc, scores, d_idx_topk + (size_t)t0 * DSA_TOPK,
+                                      d_idx_scores, idx_scores_elems, d_idx_topk_scratch, idx_topk_scratch_words,
+                                      p0 + t0, tc, IDX_HEADS, IDX_HD, DSA_TOPK, smv, st);
+                }
                 did_fast_idx = did_bitmap || (hold_prefill && tc >= 32 &&
                     ncx::launch_dsa_indexer_scores_hold(tile_q, tile_w, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD,
                                                         smv, st, /*legacy_ftz=*/merged));
                 if (did_bitmap && t0 == 0) {
-                    static std::once_flag log_bitmap;
-                    std::call_once(log_bitmap, [=] { std::fprintf(stderr, "[ncx] NCX_IDX_BITMAP: p0=%d rows=%d\n", p0, tc); });
+                    static std::once_flag log_bitmap[2];
+                    std::call_once(log_bitmap[int(wide)], [=] {
+                        std::fprintf(stderr, "[ncx] NCX_IDX_%s: p0=%d rows=%d\n", wide ? "WIDEMASK" : "BITMAP", p0, tc);
+                    });
                 } else if (did_fast_idx && t0 == 0) {
                     static std::once_flag log_hold[2];
                     std::call_once(log_hold[int(merged)], [=] {

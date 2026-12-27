@@ -166,14 +166,16 @@ bool launch_dsa_indexer_scores_hold(const __nv_bfloat16* q, const __nv_bfloat16*
 #endif
 }
 
-bool launch_dsa_indexer_bitmap(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
-                               float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
-                               size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
+// The pilot, sparse pass and any dense replay must all use the original tile's arithmetic.
+template<bool LegacyFtz>
+static bool indexer_mask(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
+                         float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
+                         size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
 #if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
     using namespace dsapp;
     constexpr int targets[] = {__CUDA_ARCH_LIST__};
     if (sizeof(targets) != sizeof(int) || targets[0] != 890 || sm != 89 || heads != 4 || dim != 128 ||
-        k != SIEVE_K || T < 96 || T > 128 || pos < 16384 || pos > 524288 - T ||
+        k != SIEVE_K || T < 96 || T > 128 || pos < 16384 || pos > (LegacyFtz ? 524288 : 262144) - T ||
         !work || !scratch || words < (size_t)T*SIEVE_WORDS ||
         ((uintptr_t(q) | uintptr_t(keys) | uintptr_t(work)) & 15)) return false;
     const int stride = pos + T, pilot_stride = pos/64 - 1 + T;
@@ -183,17 +185,29 @@ bool launch_dsa_indexer_bitmap(const __nv_bfloat16* q, const __nv_bfloat16* w, c
     const dim3 grid((stride + 255)/256, (T + 63)/64);
     const dim3 pilot((pos/64 + 255)/256, grid.y);
     const float scale = 1.0f / sqrtf(float(dim * heads));
-    k_dsa_indexer_scores_hold<true, Pilot><<<pilot, 128, 0, st>>>(q, w, keys, work, pos, T, scale, nullptr, nullptr);
+    k_dsa_indexer_scores_hold<LegacyFtz, Pilot><<<pilot, 128, 0, st>>>(q, w, keys, work, pos, T, scale, nullptr, nullptr);
     k_sieve_sample<true><<<T, 256, 0, st>>>(work, pilot_stride, pos, scratch);
     // The rank estimate only proposes a prefix. Never consume omitted scores.
-    k_dsa_indexer_scores_hold<true, Bitmap><<<grid, 128, 0, st>>>(
+    k_dsa_indexer_scores_hold<LegacyFtz, Bitmap><<<grid, 128, 0, st>>>(
         q, w, keys, scores, pos, T, scale, scratch, reinterpret_cast<uint32_t*>(work));
     k_sieve_collect<true><<<dim3((stride + 4095)/4096, T), 256, 0, st>>>(work, stride, pos, scratch);
-    k_dsa_indexer_scores_hold<true, Replay><<<grid, 128, 0, st>>>(q, w, keys, scores, pos, T, scale, scratch, nullptr);
+    k_dsa_indexer_scores_hold<LegacyFtz, Replay><<<grid, 128, 0, st>>>(q, w, keys, scores, pos, T, scale, scratch, nullptr);
     k_sieve_finish<<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
     return true;
 #else
     return false;
 #endif
+}
+
+bool launch_dsa_indexer_bitmap(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
+                               float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
+                               size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
+    return indexer_mask<true>(q, w, keys, scores, out, work, work_elems, scratch, words, pos, T, heads, dim, k, sm, st);
+}
+
+bool launch_dsa_indexer_widemask(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
+                                 float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
+                                 size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
+    return indexer_mask<false>(q, w, keys, scores, out, work, work_elems, scratch, words, pos, T, heads, dim, k, sm, st);
 }
 }  // namespace ncx
