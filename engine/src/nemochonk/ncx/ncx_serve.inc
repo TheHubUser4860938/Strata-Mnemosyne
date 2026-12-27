@@ -129,12 +129,18 @@ struct NcxParkedConv {
     std::vector<NcxCkpt> ckpts;
     std::vector<uint8_t> dsa_kv;  // per DSA layer: kc [saved_len, kv_rb], vc [saved_len, kv_rb], ikc [saved_len, IDX_HD * 2]
     std::vector<uint8_t> mtp_ring;  // Fast Partial-MTP bounded INT8 KV ring (kc_i8, vc_i8, ks_f32, vs_f32)
+#ifdef NCX_DFLASH2
+    ncx::df::Snapshot df_ring;  // optional, one per parked conversation, never per GDP checkpoint
+#endif
     int saved_len = 0;
     int prompt_len = 0;  // token length of the turn's prompt so thinking-turn follow-ups supersede prior snapshots (#10551)
     int mtp_mpos = 0, mtp_mpos_lo = 0, mtp_ring_max = 0, mtp_w = 0;
     uint64_t used = 0;
     size_t total_bytes() const {
         size_t bytes = dsa_kv.size() + mtp_ring.size() + toks.size() * sizeof(int);
+#ifdef NCX_DFLASH2
+        bytes += df_ring.bytes.size();
+#endif
         for (const auto& c : ckpts) bytes += c.blob.size() + c.hprev.size() * 2 + c.toks.size() * sizeof(int);
         return bytes;
     }
@@ -504,10 +510,10 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                      conv_cache_mib, conv_cache_slots, conv_min_tokens);
     }
     std::printf("INFO engine=ncx-serve-0 arch=nemochonk backend=cuda gpus=1 blocks=44 vocab=%d chunk=%d vram_experts=%d/%d expert_slots=%d experts=%d "
-                "expert_cache_mib=%d mtp=%d images=%d prefix_cache=%d conversation_cache_mib=%d conversation_cache_slots=%d kv_resident=%zu\n",
+                "expert_cache_mib=%d mtp=%d images=%d prefix_cache=%d conversation_cache_mib=%d conversation_cache_slots=%d kv_resident=%zu dflash2=%d\n",
                 VOCAB, tmax, e.tier.full ? (int)e.pack.experts.size() : e.tier.nslots, (int)e.pack.experts.size(), e.tier.full ? (int)e.pack.experts.size() : e.tier.nslots,
                 (int)e.pack.experts.size(), 0, e.mtp.loaded ? 1 : 0, vis ? 1 : 0, prefix_cache ? 1 : 0,
-                conv_on ? conv_cache_mib : 0, conv_on ? conv_cache_slots : 0, e.kv_resident);
+                conv_on ? conv_cache_mib : 0, conv_on ? conv_cache_slots : 0, e.kv_resident, int(e.df_loaded()));
     std::printf("READY %d stop hold\n", e.max_ctx);
     std::fflush(stdout);
 
@@ -586,6 +592,17 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
         const double tp0 = now_s();
         std::unique_ptr<NcxParkedConv> p(new NcxParkedConv());
         ncx_park_save(e, *p, live, cur_imgs, cks);
+#ifdef NCX_DFLASH2
+        // A target checkpoint takes priority over the disposable proposal
+        // ring. Never evict an extra conversation just to save the latter.
+        if (e.df) {
+            const size_t budget = conv_cache_bytes - parked_bytes;
+            const size_t target = std::max(need, p->total_bytes());
+            if (target > budget) return;
+            if (cur_imgs.empty() && e.df->ready(e.pos) && ncx::df::snapshot_bytes(e.pos) <= budget - target)
+                e.df->save(p->df_ring, e.pos, e.st);
+        }
+#endif
         p->prompt_len = (live_prompt_len > 0 && (size_t)live_prompt_len <= len) ? live_prompt_len : (int)len;
         p->used = ++park_clock;
         const size_t pb = p->total_bytes();
@@ -824,6 +841,15 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                 continue;
             }
             reused = (int)best_parked_ckpt->toks.size();
+#ifdef NCX_DFLASH2
+            // ncx_park_restore reset both histories. Bind the image to the
+            // original end first; begin() will check what a rewind retained.
+            if (e.df && !has_img && !best_parked->df_ring.bytes.empty() &&
+                e.df->restore(best_parked->df_ring, best_parked->saved_len, e.st)) {
+                h2d_bytes += best_parked->df_ring.bytes.size();
+                std::fprintf(stderr, "[ncx] DFlash2: restored ring end=%d checkpoint=%d\n", best_parked->saved_len, reused);
+            }
+#endif
             live = best_parked_ckpt->toks;
             live_imgs = new_live_imgs;
             cks.clear();
@@ -880,6 +906,9 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             continue;
         }
         live_prompt_len = n;
+#ifdef NCX_DFLASH2
+        if (e.df) e.df->begin(reused, n, !has_img);
+#endif
         int o = reused;
         bool stopped = false;
         double last_pp = t0;
@@ -1061,6 +1090,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             }
             const int T = ncx::next_serve_prefill_chunk(o, n, pre_tail, ppc, tmax, e.pp_on, e.Tcap, e.Tmax);
             e.forward(ids.data() + o, T);
+            e.df_commit(o, T);
             if (mtp_live) mtp_prefill_chunk(e, ids.data(), o, T, n, have_prev);
             o += T;
             if (o == n) e.logits(T - 1, 1);
@@ -1076,6 +1106,9 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
         const double pp_ms = (now_s() - t0) * 1000.0;
         if (stopped) {
             if (e.pp_on) e.pp_end();
+#ifdef NCX_DFLASH2
+            if (e.df) e.df->reset();
+#endif
             live.resize((size_t)o);
             prune();
             std::printf("DONE 0 %d %.2f 0.00 stopped 0 0 %d 0 0\n", n, pp_ms, reused);
@@ -1196,9 +1229,10 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             if (std::getenv("NCX_SPEC_DEBUG")) std::fprintf(stderr, "[ncx] spec end: live %zu pos %d gen %d finish %s mpos %d\n", live.size(), e.pos, gen_cnt, finish, e.mtp.mpos);
             pred_drafted = S.st.drafted[0]; pred_accepted = S.st.accepted[0];
             look_drafted = S.st.drafted[1]; look_accepted = S.st.accepted[1];
-            mtp_drafted = S.st.drafted[2]; mtp_accepted = S.st.accepted[2];
-            mtp_used = S.st.used[2];
-            mtp_cycles = S.st.plain + S.st.used[0] + S.st.used[1] + S.st.used[2];
+            const int neural = e.df_loaded() ? 3 : 2;
+            mtp_drafted = S.st.drafted[neural]; mtp_accepted = S.st.accepted[neural];
+            mtp_used = S.st.used[neural];
+            mtp_cycles = S.st.cycles;
             mtp_emitted = S.st.emitted;
             next = -1;
             if (gen_cnt >= max_new && std::strcmp(finish, "stop") != 0 && std::strcmp(finish, "stopped") != 0 && std::strcmp(finish, "hold") != 0) finish = "length";
@@ -1214,16 +1248,24 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             if (gen_cnt >= max_new || e.pos + 1 >= e.max_ctx) { finish = "length"; break; }
             if (e.kv_elastic && !e.ensure_kv_for(e.pos + 1)) { finish = "length"; break; }
             e.forward(&next, 1);
+            e.df_commit(e.pos - 1, 1);
             live.push_back(next);
             e.logits(0, 1);
             next = pick();
         }
         const double tg_ms = (now_s() - tg0) * 1000.0;
         add_ckpt();  // end of generation (covers the prompt and every token fed back)
+        // DONE fields 6 and 7 are the active neural source only (MTP or DF15).
         // DONE ... <expert_hits> <expert_lookups> <pred_drafted> <pred_accepted>  (the two last fields: tokens proposed from the request's
         // `predict=` ids and how many of them the target accepted; history-lookup drafts are counted on stderr)
         std::printf("DONE %d %d %.2f %.2f %s %llu %llu %d %llu %llu %llu %llu\n", gen_cnt, n, pp_ms, tg_ms, finish, mtp_accepted, mtp_drafted, reused,
                     (unsigned long long)(e.tier.hits - h0), (unsigned long long)(e.tier.hits - h0 + e.tier.misses - m0), pred_drafted, pred_accepted);
+#ifdef NCX_DFLASH2
+        if (e.df)
+            std::fprintf(stderr, "[ncx] DFLASH2_STATS used=%llu accepted=%llu drafted=%llu cycles=%llu emitted=%llu ingest=%d\n",
+                         mtp_used, mtp_accepted, mtp_drafted, mtp_cycles, mtp_emitted, e.df->committed);
+        else
+#endif
         if (mtp_drafted || mtp_used)
             std::fprintf(stderr, "[ncx] MTP_STATS used=%llu accepted=%llu drafted=%llu cycles=%llu emitted=%llu\n",
                          mtp_used, mtp_accepted, mtp_drafted, mtp_cycles, mtp_emitted);

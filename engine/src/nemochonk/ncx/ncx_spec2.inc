@@ -11,6 +11,7 @@
 //          text and re-aligns itself by n-gram match after an edit, so unchanged regions after a change still match
 //   LOOK   prompt/history lookup: the continuation of the most recent earlier occurrence of the last tokens (code, JSON, quotes, tool calls)
 //   MTP    the DMTP-5 block (needs --dmtp5): chain of up to 5 drafts, costs ~1 ms, accepted ~25% of the time on free text
+//   DF15   optional Nano Code Q4 instead of MTP. Its scores only select proposals, never accepted tokens.
 // The window size follows measured times: expected tokens / (window cost + draft cost) against a plain step.
 
 
@@ -237,7 +238,7 @@ struct Spec2 {
     int since_mtp = 0;
     struct Stats {
         uint64_t cycles = 0, emitted = 0;
-        uint64_t used[3] = {0, 0, 0}, drafted[3] = {0, 0, 0}, accepted[3] = {0, 0, 0};
+        uint64_t used[4] = {}, drafted[4] = {}, accepted[4] = {}; // prediction, lookup, MTP, DF15
         uint64_t plain = 0, look_try = 0, look_found = 0, look_minlen = 0, look_Lsum = 0;
         double t_draft = 0, t_verify = 0;
     } st;
@@ -570,6 +571,9 @@ static int spec2_cycle(Spec2& S, int y_cur, int budget, std::vector<int>& emitte
         chain = c_look.toks;
         src = c_look.src;
         bin = c_look.bin;
+    } else if (!have_mtp && can_draft && e.df_loaded()) {
+        const int depth = std::min({5, S.cfg.max_t - 1, budget - 1, e.max_ctx - e.pos - 1, e.Tmax - 1, HIST_SLOTS - 1});
+        if (e.df_propose(y_cur, depth, chain)) src = 3;
     } else if (have_mtp && can_draft) {
         ++S.since_mtp;
         if (S.mtp_rate_ratio >= S.cfg.mtp_gate || S.since_mtp >= S.cfg.mtp_probe_every) {
@@ -702,6 +706,8 @@ static int spec2_cycle(Spec2& S, int y_cur, int budget, std::vector<int>& emitte
     if (n_acc > budget - 1) n_acc = std::max(0, budget - 1);
     if (K > 0) ncx::launch_gdp_commit(m.d_gdp_commit, m.n_gdp_commit, n_acc + 1, GDP_HEADS, -1e30f, e.st);
     e.pos = pos0 + n_acc + 1;  // the window advanced pos by K + 1: back to "after y_cur + the accepted drafts"
+    // Include plain, prediction and lookup cycles. The bonus is still pending.
+    e.df_commit(pos0, n_acc + 1);
     const double ms = 1e3 * (now_s() - tv0);
     S.st.t_verify += now_s() - tv0;
     S.measured(K + 1, ms);
@@ -726,7 +732,7 @@ static int spec2_cycle(Spec2& S, int y_cur, int budget, std::vector<int>& emitte
         auto upd = [&](Spec2::Bin& b) { b.acc = 0.98 * b.acc + n_acc; b.dr = 0.98 * b.dr + std::min(K, n_acc + 1); };
         if (src == 0) upd(S.pb[bin]);
         else if (src == 1) upd(S.lb[bin]);
-        else {
+        else if (src == 2) {
             for (int k = 0; k < S.last_mtp_len; ++k) {
                 if (k > n_acc) break;
                 Spec2::Bin& b = S.mp[k == 0 ? 0 : 1][S.last_b[k]];
