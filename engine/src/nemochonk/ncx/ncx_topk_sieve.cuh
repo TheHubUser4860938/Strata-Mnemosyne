@@ -61,50 +61,74 @@ __device__ __forceinline__ uint32_t sieve_kth(const uint32_t (&keys)[R], int fir
     return prefix;
 }
 
+template<bool Bitmap>
 __global__ void __launch_bounds__(256) k_sieve_sample(
     const float* scores, int stride, int pos, uint32_t* scratch) {
     const int t = blockIdx.x, end = pos + t + 1;
     const int first = threadIdx.x / 32 * 1024 + threadIdx.x % 32;
     const float* s = scores + (size_t)t * stride;
+    // The packed pilot samples only slabs complete before the first query.
+    const int n = Bitmap ? pos/64 : end/64;
     uint32_t keys[32];
     #pragma unroll
     for (int i = 0; i < 32; ++i) {
         const int b = first + i * 32;
-        const uint32_t salt = b * 0x9e3779b9u + (end - 1) * 0x85ebca6bu;
-        keys[i] = b < end/64 ? ord_u32(__ldg(s + 64*b + (salt >> 26))) : 0;
+        if constexpr (Bitmap) {
+            keys[i] = b < n ? ord_u32(__ldg(s + b)) : 0;
+        } else {
+            const uint32_t salt = b * 0x9e3779b9u + (end - 1) * 0x85ebca6bu;
+            keys[i] = b < n ? ord_u32(__ldg(s + 64*b + (salt >> 26))) : 0;
+        }
     }
     // 64th of one per 64 estimates a frontier of 4096, midway between
     // insufficient and overflowing. The next kernel checks every key.
     uint32_t rank = 64, last = end - 1;
-    const uint32_t cut = sieve_kth(keys, first, end/64, rank, last);
+    const uint32_t cut = sieve_kth(keys, first, n, rank, last);
     if (!threadIdx.x) {
         uint32_t* row = scratch + t * SIEVE_WORDS;
         row[0] = cut; row[1] = last; row[2] = 0;
     }
 }
 
+template<bool Bitmap>
 __global__ void __launch_bounds__(256) k_sieve_collect(
     const float* scores, int stride, int pos, uint32_t* scratch) {
     const int t = blockIdx.y, c = blockIdx.x, tid = threadIdx.x, lane = tid % 32;
     const int start = 4096*c + 512*(tid/32);
-    const float* s = scores + (size_t)t * stride;
     uint32_t* row = scratch + t * SIEVE_WORDS;
-    const uint32_t cut = row[0], last = row[1];
-    // Striped reads; each pair of lanes retains opposite halves of a
-    // ballot. Thus lane i can emit its own 16 consecutive IDs in order.
     uint32_t bits = 0;
-    #pragma unroll
-    for (int i = 0; i < 16; ++i) {
-        const int j = start + i*32 + lane;
-        bool keep = false;
+    if constexpr (Bitmap) {
+        const int j = 4096*c + 16*tid;
         if (j <= pos + t) {
-            const uint32_t key = ord_u32(__ldg(s + j));
-            keep = key > cut || (key == cut && uint32_t(j) <= last);
+            // Four adjacent producer lanes cover rows r and r+8. The producer
+            // clears noncausal bits and packs the four strips in reverse order.
+            const int slabs = (stride + 63)/64;
+            const int q = ((t >> 4)*slabs + (j >> 6))*8 + (t & 7);
+            const uint4 v = reinterpret_cast<const uint4*>(scores)[q];
+            const int d = 16*((t >> 3) & 1) + 2*(3 - (tid & 3));
+            bits =  ((v.x >> d) & 0x303u)
+                 | (((v.y >> d) & 0x303u) << 2)
+                 | (((v.z >> d) & 0x303u) << 4)
+                 | (((v.w >> d) & 0x303u) << 6);
         }
-        const uint32_t vote = __ballot_sync(0xffffffffu, keep);
-        if (i == lane/2) bits = vote;
+    } else {
+        const float* s = scores + (size_t)t * stride;
+        const uint32_t cut = row[0], last = row[1];
+        // Striped reads; each pair of lanes retains opposite halves of a
+        // ballot. Thus lane i can emit its own 16 consecutive IDs in order.
+        #pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            const int j = start + i*32 + lane;
+            bool keep = false;
+            if (j <= pos + t) {
+                const uint32_t key = ord_u32(__ldg(s + j));
+                keep = key > cut || (key == cut && uint32_t(j) <= last);
+            }
+            const uint32_t vote = __ballot_sync(0xffffffffu, keep);
+            if (i == lane/2) bits = vote;
+        }
+        bits = (bits >> ((lane & 1)*16)) & 0xffffu;
     }
-    bits = (bits >> ((lane & 1)*16)) & 0xffffu;
     __shared__ uint32_t sums[8], base;
     const uint32_t count = __popc(bits), before = sieve_exclusive(count, sums);
     if (tid == 255) {
@@ -179,8 +203,8 @@ bool launch_topk_sieve(const float* scores, int stride, int32_t* out, int pos, i
     using namespace dsapp;
     if (sm != 89 || k != SIEVE_K || T <= 8 || T > 128 || pos < 16384 || pos > 524288 - T ||
         stride < pos + T || !scratch || words < (size_t)T*SIEVE_WORDS) return false;
-    k_sieve_sample<<<T, 256, 0, st>>>(scores, stride, pos, scratch);
-    k_sieve_collect<<<dim3((pos + T + 4095)/4096, T), 256, 0, st>>>(scores, stride, pos, scratch);
+    k_sieve_sample<false><<<T, 256, 0, st>>>(scores, stride, pos, scratch);
+    k_sieve_collect<false><<<dim3((pos + T + 4095)/4096, T), 256, 0, st>>>(scores, stride, pos, scratch);
     k_sieve_finish<<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
     return true;
 }

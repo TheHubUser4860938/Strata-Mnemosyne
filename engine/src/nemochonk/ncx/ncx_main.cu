@@ -5226,6 +5226,10 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_HOLD");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_bitmap = [] {
+            const char* v = std::getenv("NCX_IDX_BITMAP");
+            return v && std::strcmp(v, "1") == 0;
+        }();
         static const bool idx_par = [] {
             const char* v = std::getenv("NCX_IDX_PAR");
             return v && std::strcmp(v, "1") == 0;
@@ -5268,15 +5272,23 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const bool wide = wide_scores && T - t0 >= wide_rows;
             const int tc = wide ? wide_rows : (merged ? batch : std::min(dyn_tile, T - t0));
             float* const scores = wide ? wide_scores : (merged ? batch_scores : d_idx_scores);
-            bool did_fast_idx = false;
+            bool did_fast_idx = false, did_bitmap = false;
             if ((!merged || (idx_tc64 && dyn_tile >= 16)) && det_topk && idx_fast) {
                 const bf16* tile_q = d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD;
                 const bf16* tile_w = d_idx_w + (size_t)t0 * IDX_HEADS;
 #if !defined(STRATA_USE_HIP)
-                did_fast_idx = hold_prefill && tc >= 32 &&
+                // Merged tiles use the stage tail, leaving the regular score buffer free.
+                did_bitmap = idx_bitmap && merged && hold_prefill && sieve_prefill && topk_fast &&
+                    ncx::launch_dsa_indexer_bitmap(tile_q, tile_w, d.ikc, scores, d_idx_topk + (size_t)t0 * DSA_TOPK,
+                                                   d_idx_scores, idx_scores_elems, d_idx_topk_scratch, idx_topk_scratch_words,
+                                                   p0 + t0, tc, IDX_HEADS, IDX_HD, DSA_TOPK, smv, st);
+                did_fast_idx = did_bitmap || (hold_prefill && tc >= 32 &&
                     ncx::launch_dsa_indexer_scores_hold(tile_q, tile_w, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD,
-                                                        smv, st, /*legacy_ftz=*/merged);
-                if (did_fast_idx && t0 == 0) {
+                                                        smv, st, /*legacy_ftz=*/merged));
+                if (did_bitmap && t0 == 0) {
+                    static std::once_flag log_bitmap;
+                    std::call_once(log_bitmap, [=] { std::fprintf(stderr, "[ncx] NCX_IDX_BITMAP: p0=%d rows=%d\n", p0, tc); });
+                } else if (did_fast_idx && t0 == 0) {
                     static std::once_flag log_hold[2];
                     std::call_once(log_hold[int(merged)], [=] {
                         std::fprintf(stderr, "[ncx] NCX_IDX_HOLD: p0=%d rows=%d ftz=%d\n", p0, tc, int(merged));
@@ -5314,7 +5326,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             }
             // Sample one tile per chunk. The existing dsa_idx mark covers all remaining tiles.
             if (prof && stage && t0 == 0) pmark("dsa_score0");
-            if (det_topk) {
+            if (det_topk && !did_bitmap) {
 #if !defined(STRATA_USE_HIP)
                 if (topk_fast && sieve_prefill &&
                     ncx::launch_topk_sieve(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
