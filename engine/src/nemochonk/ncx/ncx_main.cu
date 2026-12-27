@@ -1698,6 +1698,7 @@ struct Engine {
         bf16 *h_prev = nullptr, *out_b = nullptr, *u0_anchor = nullptr, *x_attn_anchor = nullptr;
         cudaGraphExec_t g_step0 = nullptr, g_reuse = nullptr, g_chain_ab = nullptr, g_chain_ba = nullptr;
         bool mtp_graphs_on = true;
+        bool graph_io = false, graph_io_logged = false;
         bool mtp_dual_stream = true;
         float dcut = 0.35f;
         uint64_t cycles = 0, drafted = 0, accepted = 0, emitted = 0;

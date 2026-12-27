@@ -296,6 +296,9 @@ bool Engine::load_dmtp(const std::string& path) {
 #else
     m.mtp_graphs_on = use_graph && acfg.graphs && !(std::getenv("NCX_MTP_NO_GRAPH") && std::atoi(std::getenv("NCX_MTP_NO_GRAPH")) != 0);
     m.mtp_dual_stream = (st2 != nullptr) && !(std::getenv("NCX_MTP_NO_DUAL") && std::atoi(std::getenv("NCX_MTP_NO_DUAL")) != 0);
+    const char* io = std::getenv("NCX_MTP_IO");
+    m.graph_io = io && std::strcmp(io, "1") == 0 && m.mtp_graphs_on &&
+                 arch.sm == 89 && arch.cls == ncx::ArchClass::ADA && !pack.is_gguf;
 #endif
     // Zero-history compact verify-input buffers + single-launch 2D-grid gdp_commit descriptors (saves ~208 MiB VRAM)
     std::vector<ncx::GdpCommitDesc> cdesc;
@@ -508,13 +511,20 @@ ncx::MtpProxyResult Engine::mtp_draft_step(const int* tok_or_null, int cell_pos,
     m.h_ring_meta->pos_lo = m.mpos_lo;
     m.h_ring_meta->n_tiles = Mtp::PROXY_TILES;
     m.h_ring_meta->pad = 0;
-    CK(cudaMemcpyAsync(m.d_ring_meta, m.h_ring_meta, sizeof(ncx::MtpRingMeta), cudaMemcpyHostToDevice, st));
+    // The graph keeps both pinned addresses. The final wait protects their reuse.
+    const bool graph_io = m.graph_io && m.mtp_graphs_on;
+    const bool replay_io = graph_io && *ge != nullptr;
+    auto upload = [&] { CK(cudaMemcpyAsync(m.d_ring_meta, m.h_ring_meta, sizeof(ncx::MtpRingMeta), cudaMemcpyHostToDevice, st)); };
+    auto download = [&] { CK(cudaMemcpyAsync(m.h_proxy_out, m.d_proxy_out, sizeof(ncx::MtpProxyResult), cudaMemcpyDeviceToHost, st)); };
+    if (!graph_io) upload();
     if (m.mtp_graphs_on) {
         if (!*ge) {
             CK(cudaStreamSynchronize(st));
             cudaGraph_t g = nullptr;
             CK(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
+            if (graph_io) upload();
             mtp_step_graph_body(h_in, h_out, reuse_row);
+            if (graph_io) download();
             CK(cudaStreamEndCapture(st, &g));
             CK(cudaGraphInstantiate(ge, g, 0));
             CK(cudaGraphDestroy(g));
@@ -523,8 +533,12 @@ ncx::MtpProxyResult Engine::mtp_draft_step(const int* tok_or_null, int cell_pos,
     } else {
         mtp_step_graph_body(h_in, h_out, reuse_row);
     }
-    CK(cudaMemcpyAsync(m.h_proxy_out, m.d_proxy_out, sizeof(ncx::MtpProxyResult), cudaMemcpyDeviceToHost, st));
+    if (!graph_io) download();
     CK(cudaStreamSynchronize(st));
+    if (replay_io && !m.graph_io_logged) {
+        std::fprintf(stderr, "[ncx] NCX_MTP_IO: replayed captured transfers\n");
+        m.graph_io_logged = true;
+    }
     return *m.h_proxy_out;
 }
 
