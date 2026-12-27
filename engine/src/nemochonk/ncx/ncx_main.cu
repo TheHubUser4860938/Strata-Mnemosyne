@@ -475,8 +475,10 @@ struct Engine {
         if (st) (void)cudaStreamSynchronize(st);
 #if defined(STRATA_USE_HIP)
         ncx::hip_iq_dump_w2_zstat();
-#endif
         if (arch_ready) (void)cudaDeviceSynchronize();
+#else
+        if (arch_ready && cudaDeviceSynchronize() == cudaSuccess) ncx::release_grouped_scratch();
+#endif
     }
     ncx::Pack pack;
 #ifdef NCX_DFLASH2
