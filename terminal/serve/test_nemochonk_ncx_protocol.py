@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -57,9 +59,46 @@ class Info(unittest.TestCase):
     def test_images_one_is_read_as_pictures_on(self):
         self.assertTrue(nemochonk_kind.stats_view(self.info(NCX_INFO.replace("images=0", "images=1")), None, None)["images"])
 
+    def test_neural_draft_counts_exclude_prediction_tokens(self):
+        eng = object.__new__(server.StrataEngine)
+        eng.nemochonk_engine = True
+        eng._parse_done("DONE 6 100 30 12 length 3 5 10 12 20 4 1")
+        info = self.info(NCX_INFO + " dflash2=1")
+        view = nemochonk_kind.stats_view(info, eng.last, {}, eng.last)
+        self.assertTrue(view["drafting"]["on"])
+        self.assertEqual(view["drafting"]["acceptance_total"], 0.6)
+        self.assertEqual((eng.last["pred_drafted"], eng.last["pred_accepted"]), (4, 1))
+
     def test_empty_info_never_raises(self):
         view = nemochonk_kind.stats_view({}, {}, {})
         self.assertIsNone(view["images"])
+
+
+@unittest.skipIf(os.name == "nt", "the test engine is a POSIX script")
+class NcxStart(unittest.TestCase):
+    def start(self, info, **settings):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        exe = Path(tmp.name) / "strata-nemochonk-fixture"
+        exe.write_text(f"#!/bin/sh\necho '{info}'\necho 'READY 1048576 stop hold'\nread cmd\n", encoding="utf-8")
+        exe.chmod(0o700)
+        env = {"STRATA_NCX_KV_RESIDENT": "0", "STRATA_NCX_DFLASH2": "0", **settings}
+        eng = server.StrataEngine(str(exe), ["--model", "test.strata"], env=env)
+        self.addCleanup(eng.close)
+        return eng.info
+
+    def test_active_engine_wins_over_launcher_defaults(self):
+        info = self.start(NCX_INFO + " dflash2=1 kv_resident=16384",
+                          STRATA_NCX_DFLASH2="/local/draft", STRATA_NCX_KV_RESIDENT="16384")
+        self.assertEqual(info["drafting"], "dflash2")
+        self.assertEqual(str(info["kv_resident"]), "16384")
+        self.assertEqual(self.start(NCX_INFO)["drafting"], "off")
+
+    def test_old_or_mismatched_engine_cannot_silently_ignore_opt_ins(self):
+        with self.assertRaisesRegex(server.EngineDied, "STRATA_NCX_DFLASH2"):
+            self.start(NCX_INFO.replace("mtp=0", "mtp=1"), STRATA_NCX_DFLASH2="1")
+        with self.assertRaisesRegex(server.EngineDied, "STRATA_NCX_KV_RESIDENT"):
+            self.start(NCX_INFO + " kv_resident=32768", STRATA_NCX_KV_RESIDENT="16384")
 
 
 class ContextMemoryError(unittest.TestCase):

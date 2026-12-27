@@ -1230,6 +1230,11 @@ class StrataEngine:
                 tail += "\n  (those are the launcher's own lines: the engine itself wrote nothing)"
             raise EngineDied(why + (f" (see {log})" if log else "") + note +
                              start_failure_hint(log, log_start) + tail)
+        if self.nemochonk_engine:
+            mismatch = nemochonk_kind.ncx_start_error(self.info, os.environ if env is None else env)
+            if mismatch:
+                self.close()
+                raise EngineDied(mismatch)
         self.known_ctx = self.max_context   # survives a failed restart: requests keep their limit and restart it
         # (from PR #41, midhatn) a locally built engine can sit next to another release's BUILD.json: engines that
         # report their own version (INFO engine=, 0.1.8+) win, the manifest stays the fallback for older ones
@@ -1254,6 +1259,9 @@ class StrataEngine:
                 self.info.update(drafting.engine_info(args, start_log_text(log, log_start), drafting.take_note()))
         except Exception:                               # noqa: BLE001 - a note must never stop a start
             pass
+        if self.nemochonk_engine and str(self.info.get("dflash2")) == "1":
+            # A local NCX drafter replaces --dmtp5 inside the engine, not in the generic launcher.
+            self.info.update(drafting="dflash2", drafting_note="")
         self.ended = False                              # READY: alive from here (restart() set it True, #344)
         self.closing = False                            # #6055: close() is ending this engine (set before its STOP)
         # the engine's stdout on a thread, so a request can wait with a timeout (heartbeats, cancel checks)

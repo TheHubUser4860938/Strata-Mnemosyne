@@ -569,6 +569,16 @@ def _experts(info: dict) -> tuple[int | None, int | None]:
         return None, None
 
 
+def ncx_start_error(info: dict, env: dict) -> str:
+    """An older installed engine accepts the environment but silently ignores these requests."""
+    prefix = str(env.get("STRATA_NCX_KV_RESIDENT", "0"))
+    if prefix != "0" and (prefix not in ("16384", "32768") or str(info.get("kv_resident")) != prefix):
+        return "STRATA_NCX_KV_RESIDENT: the engine did not confirm the requested K/V split"
+    if str(env.get("STRATA_NCX_DFLASH2", "0")) != "0" and (str(info.get("dflash2")) != "1" or str(info.get("mtp")) != "0"):
+        return "STRATA_NCX_DFLASH2: the engine did not confirm DFlash2 in place of DMTP-5"
+    return ""
+
+
 def stats_view(info: dict | None, last: dict | None, stat: dict | None, totals: dict | None = None, args=None) -> dict:
     """The facts for `/metrics` and `/v1/status`: what the engine said at its start (INFO) and what its last request measured (DONE).  Empty-safe."""
     info, last, stat, totals = info or {}, last or {}, stat or {}, totals or {}
@@ -578,7 +588,8 @@ def stats_view(info: dict | None, last: dict | None, stat: dict | None, totals: 
     return {
         "gpus": info.get("gpus"),
         "experts": {"vram": in_vram, "total": total, "vram_share": round(in_vram / total, 3) if in_vram is not None and total else None},
-        "drafting": {"on": str(info.get("mtp")) == "1", "acceptance": stat.get("spec_accept"), "tokens_per_verify": stat.get("tok_per_verify"),
+        "drafting": {"on": str(info.get("mtp")) == "1" or str(info.get("dflash2")) == "1",
+                     "acceptance": stat.get("spec_accept"), "tokens_per_verify": stat.get("tok_per_verify"),
                      "drafts_accepted_total": accepted, "drafts_offered_total": offered, "acceptance_total": round(accepted / offered, 3) if offered else None},
         "images": None if info.get("images") is None else str(info.get("images")) == "1",
         "last_request": {
