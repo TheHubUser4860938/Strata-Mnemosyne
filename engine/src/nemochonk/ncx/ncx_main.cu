@@ -5226,10 +5226,6 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_HOLD");
             return v && std::strcmp(v, "1") == 0;
         }();
-        static const bool idx_store2 = [] {
-            const char* v = std::getenv("NCX_IDX_STORE2");
-            return v && std::strcmp(v, "1") == 0;
-        }();
         static const bool idx_par = [] {
             const char* v = std::getenv("NCX_IDX_PAR");
             return v && std::strcmp(v, "1") == 0;
@@ -5277,17 +5273,13 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                 const bf16* tile_q = d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD;
                 const bf16* tile_w = d_idx_w + (size_t)t0 * IDX_HEADS;
 #if !defined(STRATA_USE_HIP)
-                const bool store2 = idx_store2 && hold_prefill && tc >= 32 &&
-                    ncx::launch_dsa_indexer_scores_store2(tile_q, tile_w, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD,
-                                                          smv, st, /*legacy_ftz=*/merged);
-                did_fast_idx = store2 || (hold_prefill && tc >= 32 &&
+                did_fast_idx = hold_prefill && tc >= 32 &&
                     ncx::launch_dsa_indexer_scores_hold(tile_q, tile_w, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD,
-                                                        smv, st, /*legacy_ftz=*/merged));
+                                                        smv, st, /*legacy_ftz=*/merged);
                 if (did_fast_idx && t0 == 0) {
-                    static std::once_flag log_hold[2][2];
-                    std::call_once(log_hold[int(store2)][int(merged)], [=] {
-                        std::fprintf(stderr, "[ncx] NCX_IDX_%s: p0=%d rows=%d ftz=%d\n",
-                                     store2 ? "STORE2" : "HOLD", p0, tc, int(merged));
+                    static std::once_flag log_hold[2];
+                    std::call_once(log_hold[int(merged)], [=] {
+                        std::fprintf(stderr, "[ncx] NCX_IDX_HOLD: p0=%d rows=%d ftz=%d\n", p0, tc, int(merged));
                     });
                 }
 #endif
