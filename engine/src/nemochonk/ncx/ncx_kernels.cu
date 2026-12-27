@@ -2084,30 +2084,6 @@ bool launch_dsa_indexer_scores_fast(const __nv_bfloat16* q_idx, const __nv_bfloa
     return dsapp::launch_dsa_indexer_scores_fast_impl(q_idx, w_idx, idx_k_cache, scores, pos_start, T, idx_heads, idx_dim, sm_ver, st, legacy_ftz);
 }
 
-#if !defined(STRATA_USE_HIP)
-bool launch_dsa_indexer_scores_ld(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
-                                  const __nv_bfloat16* idx_k_cache, float* scores,
-                                  int pos_start, int T, int idx_heads, int idx_dim, int sm_ver, cudaStream_t st,
-                                  bool legacy_ftz) {
-#if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
-    constexpr int targets[] = {__CUDA_ARCH_LIST__};
-    if constexpr (sizeof(targets) == sizeof(int) && targets[0] == 890) {
-        if (sm_ver != 89 || idx_heads != 4 || idx_dim != 128 || T < 32 || T > 4096 ||
-            ((reinterpret_cast<uintptr_t>(q_idx) | reinterpret_cast<uintptr_t>(idx_k_cache)) & 15)) return false;
-        const int stride = pos_start + T;
-        const float scale = 1.0f / sqrtf((float)(idx_dim * idx_heads));
-        dim3 grid((stride + 63) / 64, (T + 63) / 64);
-        if (legacy_ftz)
-            dsapp::k_dsa_indexer_scores_ld<true><<<grid, 128, 0, st>>>(q_idx, w_idx, idx_k_cache, scores, pos_start, T, stride, idx_heads, scale);
-        else
-            dsapp::k_dsa_indexer_scores_ld<false><<<grid, 128, 0, st>>>(q_idx, w_idx, idx_k_cache, scores, pos_start, T, stride, idx_heads, scale);
-        return true;
-    }
-#endif
-    return false;
-}
-#endif
-
 bool launch_topk_par(const float* scores, int stride, int32_t* topk_out, int pos_start, int T, int topk,
                      uint32_t* scratch, size_t scratch_words, cudaStream_t st) {
     return dsapp::launch_topk_par(scores, stride, topk_out, pos_start, T, topk, scratch, scratch_words, st);

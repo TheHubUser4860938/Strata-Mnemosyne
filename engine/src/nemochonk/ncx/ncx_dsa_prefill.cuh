@@ -322,8 +322,8 @@ __device__ __forceinline__ void mqa_mma_bf16(float* x, const uint32_t* a, uint32
 //   - Uses cp.async.cg 16-byte transfers. SMEM = 34.8 KiB -> 2+ CTAs/SM.
 // Merged small WMMA tiles came from nc_kernels.cu (--use_fast_math).
 // Match its flush-to-zero at each FP32 operation, not just at the store.
-template <bool LegacyFtz, bool MatrixLoad>
-__device__ __forceinline__ void dsa_indexer_scores_tile(
+template <bool LegacyFtz>
+__global__ void __launch_bounds__(128, 2) k_dsa_indexer_scores_fast(
     const __nv_bfloat16* __restrict__ q_idx,
     const __nv_bfloat16* __restrict__ w_idx,
     const __nv_bfloat16* __restrict__ idx_k_cache,
@@ -394,30 +394,15 @@ __device__ __forceinline__ void dsa_indexer_scores_tile(
         #pragma unroll
         for (int k0 = 0; k0 < 128; k0 += 16) {
             uint32_t a[4];
-            if constexpr (MatrixLoad) {
-                // Four 8x8 blocks: top left, bottom left, top right, bottom right.
-                // K is key-major, so each MMA column takes a row of K, without .trans.
-                const int row = lane & 15;
-                const int col = k0 + (lane >> 4) * 8;
-                pptrunk::ldsm_x4(pptrunk::smem_u32(&sQ[m0 + row][col]), a[0], a[1], a[2], a[3]);
-                #pragma unroll
-                for (int n = 0; n < 8; n += 2) {
-                    uint32_t b[4];
-                    pptrunk::ldsm_x4(pptrunk::smem_u32(&sK[n * 8 + row][col]), b[0], b[1], b[2], b[3]);
-                    mqa_mma_bf16(dot[n], a, b[0], b[2]);
-                    mqa_mma_bf16(dot[n + 1], a, b[1], b[3]);
-                }
-            } else {
-                a[0] = *reinterpret_cast<const uint32_t*>(&sQ[m0 + r + 0][k0 + 2 * c]);
-                a[1] = *reinterpret_cast<const uint32_t*>(&sQ[m0 + r + 8][k0 + 2 * c]);
-                a[2] = *reinterpret_cast<const uint32_t*>(&sQ[m0 + r + 0][k0 + 2 * c + 8]);
-                a[3] = *reinterpret_cast<const uint32_t*>(&sQ[m0 + r + 8][k0 + 2 * c + 8]);
-                #pragma unroll
-                for (int n = 0; n < 8; ++n) {
-                    const uint32_t b0 = *reinterpret_cast<const uint32_t*>(&sK[n * 8 + r][k0 + 2 * c]);
-                    const uint32_t b1 = *reinterpret_cast<const uint32_t*>(&sK[n * 8 + r][k0 + 2 * c + 8]);
-                    mqa_mma_bf16(dot[n], a, b0, b1);
-                }
+            a[0] = *reinterpret_cast<const uint32_t*>(&sQ[m0 + r + 0][k0 + 2 * c]);
+            a[1] = *reinterpret_cast<const uint32_t*>(&sQ[m0 + r + 8][k0 + 2 * c]);
+            a[2] = *reinterpret_cast<const uint32_t*>(&sQ[m0 + r + 0][k0 + 2 * c + 8]);
+            a[3] = *reinterpret_cast<const uint32_t*>(&sQ[m0 + r + 8][k0 + 2 * c + 8]);
+            #pragma unroll
+            for (int n = 0; n < 8; ++n) {
+                const uint32_t b0 = *reinterpret_cast<const uint32_t*>(&sK[n * 8 + r][k0 + 2 * c]);
+                const uint32_t b1 = *reinterpret_cast<const uint32_t*>(&sK[n * 8 + r][k0 + 2 * c + 8]);
+                mqa_mma_bf16(dot[n], a, b0, b1);
             }
         }
         const float w0 = sW[m0 + r + 0][h];
@@ -463,22 +448,6 @@ __device__ __forceinline__ void dsa_indexer_scores_tile(
     (void)q_idx; (void)w_idx; (void)idx_k_cache; (void)scores;
     (void)pos_start; (void)T; (void)score_stride; (void)idx_heads; (void)w_scale;
 #endif
-}
-
-template <bool LegacyFtz>
-__global__ void __launch_bounds__(128, 2) k_dsa_indexer_scores_fast(
-    const __nv_bfloat16* __restrict__ q_idx, const __nv_bfloat16* __restrict__ w_idx,
-    const __nv_bfloat16* __restrict__ idx_k_cache, float* __restrict__ scores,
-    int pos_start, int T, int score_stride, int idx_heads, float w_scale) {
-    dsa_indexer_scores_tile<LegacyFtz, false>(q_idx, w_idx, idx_k_cache, scores, pos_start, T, score_stride, idx_heads, w_scale);
-}
-
-template <bool LegacyFtz>
-__global__ void __launch_bounds__(128, 2) k_dsa_indexer_scores_ld(
-    const __nv_bfloat16* __restrict__ q_idx, const __nv_bfloat16* __restrict__ w_idx,
-    const __nv_bfloat16* __restrict__ idx_k_cache, float* __restrict__ scores,
-    int pos_start, int T, int score_stride, int idx_heads, float w_scale) {
-    dsa_indexer_scores_tile<LegacyFtz, true>(q_idx, w_idx, idx_k_cache, scores, pos_start, T, score_stride, idx_heads, w_scale);
 }
 
 __device__ __forceinline__ uint32_t mqa_pack_bf16(float x, float y) {

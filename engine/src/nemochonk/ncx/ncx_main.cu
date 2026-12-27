@@ -5216,10 +5216,6 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_TC64");
             return v && std::strcmp(v, "1") == 0;
         }();
-        static const bool idx_ld = [] {
-            const char* v = std::getenv("NCX_IDX_LD");
-            return v && std::strcmp(v, "1") == 0;
-        }();
         static const bool idx_par = [] {
             const char* v = std::getenv("NCX_IDX_PAR");
             return v && std::strcmp(v, "1") == 0;
@@ -5246,24 +5242,11 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const bool merged = batch_scores && T - t0 >= batch;
             const int tc = merged ? batch : std::min(dyn_tile, T - t0);
             float* const scores = merged ? batch_scores : d_idx_scores;
-            const auto* q = d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD;
-            const auto* w = d_idx_w + (size_t)t0 * IDX_HEADS;
-            bool did_fast_idx = false;
-            if ((!merged || (idx_tc64 && dyn_tile >= 16)) && det_topk && idx_fast) {
-#if !defined(STRATA_USE_HIP)
-                if (idx_ld && ncx::launch_dsa_indexer_scores_ld(q, w, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD, smv, st, merged)) {
-                    static std::once_flag log_ld[2];
-                    std::call_once(log_ld[merged], [=] {
-                        std::fprintf(stderr, "[ncx] NCX_IDX_LD: p0=%d rows=%d ftz=%d\n", p0 + t0, tc, int(merged));
-                    });
-                    did_fast_idx = true;
-                }
-#endif
-                if (!did_fast_idx)
-                    did_fast_idx = ncx::launch_dsa_indexer_scores_fast(q, w, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD, smv, st, merged);
-            }
+            const bool did_fast_idx = (!merged || (idx_tc64 && dyn_tile >= 16)) && det_topk && idx_fast &&
+                ncx::launch_dsa_indexer_scores_fast(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD, d_idx_w + (size_t)t0 * IDX_HEADS,
+                                                    d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD, smv, st, /*legacy_ftz=*/merged);
             if (!did_fast_idx) {
-                nc_dsa_indexer_topk(q, w, d.ikc, scores,
+                nc_dsa_indexer_topk(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD, d_idx_w + (size_t)t0 * IDX_HEADS, d.ikc, scores,
                                     d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, IDX_HEADS, IDX_HD, DSA_TOPK, st, d_idx_topk_scratch,
                                     merged ? dyn_tile >= 16 : smv >= 80, det_topk);
             }
