@@ -5216,12 +5216,18 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_TC64");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_par = [] {
+            const char* v = std::getenv("NCX_IDX_PAR");
+            return v && std::strcmp(v, "1") == 0;
+        }();
+        const bool par_prefill = idx_par && smv == 89 && stage && p0 >= 131072;
         const bool eligible = idx_batch && smv == 89 && kv_stage && stage && T >= 128 && p0 + T > 262144 &&
                               dyn_tile >= 8 && dyn_tile < 32 && topk_fast && idx_fast;
         const int batch = eligible ? (128 / dyn_tile) * dyn_tile : 0;
         float* const batch_scores = eligible ? stage->score_space(d_row_buf_bytes, p0 + T, batch) : nullptr;
 #else
         constexpr bool idx_tc64 = false;
+        constexpr bool par_prefill = false;
         constexpr int batch = 0;
         float* const batch_scores = nullptr;
 #endif
@@ -5242,9 +5248,15 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             // Sample one tile per chunk. The existing dsa_idx mark covers all remaining tiles.
             if (prof && stage && t0 == 0) pmark("dsa_score0");
             if (det_topk) {
-                if (topk_fast && T <= 8 && ncx::launch_topk_par(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
-                                                                d_idx_topk_scratch, idx_topk_scratch_words, st)) {}
-                else if (topk_fast) ncx::launch_topk_det_fast(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
+                // Split the key scan into 4096-key blocks, using the existing decode scratch.
+                if (topk_fast && (T <= 8 || (par_prefill && tc > 8)) &&
+                    ncx::launch_topk_par(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
+                                         d_idx_topk_scratch, idx_topk_scratch_words, st)) {
+                    if (tc > 8 && t0 == 0) {
+                        static std::once_flag log_par;
+                        std::call_once(log_par, [=] { std::fprintf(stderr, "[ncx] NCX_IDX_PAR: p0=%d rows=%d\n", p0, tc); });
+                    }
+                } else if (topk_fast) ncx::launch_topk_det_fast(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
                 else ncx::launch_topk_det(scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
             }
             if (prof && stage && t0 == 0) pmark("dsa_select0");
