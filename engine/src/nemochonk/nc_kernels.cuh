@@ -257,6 +257,11 @@ void nc_dsa_indexer_topk(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
                          cudaStream_t stream, uint32_t* topk_scratch = nullptr,
                          bool use_tc = false, bool scores_only = false);  // nc-fastmtp: scores_only leaves the selection to the caller
 
+#if !defined(STRATA_USE_HIP)
+bool nc_dsa_indexer_scores_pair(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* k,
+                                float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t stream);
+#endif
+
 void nc_mqa_attention(const __nv_bfloat16* q,
                       const void* k_cache, const void* v_cache,
                       const int32_t* sparse_idx, int topk,

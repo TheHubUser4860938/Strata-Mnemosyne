@@ -5224,6 +5224,10 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_SIEVE");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_pair = [] {
+            const char* v = std::getenv("NCX_IDX_PAIR");
+            return v && std::strcmp(v, "1") == 0;
+        }();
         const bool par_prefill = idx_par && smv == 89 && stage && p0 >= 131072;
         const bool sieve_prefill = idx_sieve && smv == 89 && stage && p0 >= 131072;
         const bool eligible = idx_batch && smv == 89 && kv_stage && stage && T >= 128 && p0 + T > 262144 &&
@@ -5242,9 +5246,18 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const bool merged = batch_scores && T - t0 >= batch;
             const int tc = merged ? batch : std::min(dyn_tile, T - t0);
             float* const scores = merged ? batch_scores : d_idx_scores;
-            const bool did_fast_idx = (!merged || (idx_tc64 && dyn_tile >= 16)) && det_topk && idx_fast &&
+            bool did_fast_idx = (!merged || (idx_tc64 && dyn_tile >= 16)) && det_topk && idx_fast &&
                 ncx::launch_dsa_indexer_scores_fast(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD, d_idx_w + (size_t)t0 * IDX_HEADS,
                                                     d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD, smv, st, /*legacy_ftz=*/merged);
+#if !defined(STRATA_USE_HIP)
+            if (!did_fast_idx && idx_pair && record_hist && mtp.loaded && !stage && !merged && tc == T &&
+                topk_fast && idx_fast && p0 >= 131072 && T >= 2 && T <= 8 &&
+                nc_dsa_indexer_scores_pair(d_idx_q, d_idx_w, d.ikc, scores, p0, T, IDX_HEADS, IDX_HD, smv, st)) {
+                static std::once_flag seen[9];
+                std::call_once(seen[T], [=] { std::fprintf(stderr, "[ncx] NCX_IDX_PAIR: p0=%d rows=%d\n", p0, T); });
+                did_fast_idx = true;
+            }
+#endif
             if (!did_fast_idx) {
                 nc_dsa_indexer_topk(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD, d_idx_w + (size_t)t0 * IDX_HEADS, d.ikc, scores,
                                     d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, IDX_HEADS, IDX_HD, DSA_TOPK, st, d_idx_topk_scratch,
