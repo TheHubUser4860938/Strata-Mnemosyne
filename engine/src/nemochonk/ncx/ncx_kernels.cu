@@ -700,22 +700,6 @@ int g_expert_int8 = 0;      // int8 activations + dp4a expert kernels (arch tabl
 
 void set_grouped_dp4a(int mode) { g_grouped_dp4a = mode; }
 void set_grouped_prefill(bool on) { g_grouped_on = on ? 1 : 0; }
-#if !defined(STRATA_USE_HIP)
-void release_grouped_scratch() {
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || (unsigned)dev >= 16) return;
-    GroupedScratch& gs = g_gs[dev];
-    if (gs.order) cudaFree(gs.order);
-    if (gs.wl) cudaFree(gs.wl);
-    if (gs.ng) cudaFree(gs.ng);
-    gs = {};
-    if (g_zq[dev]) cudaFree(g_zq[dev]);
-    if (g_zs[dev]) cudaFree(g_zs[dev]);
-    g_zq[dev] = nullptr;
-    g_zs[dev] = nullptr;
-    g_zq_cap[dev] = 0;
-}
-#endif
 void set_grouped_i8(int mode) { g_grouped_i8 = mode; }
 void set_bw_experts(bool on) {
     g_bw_on = 0;

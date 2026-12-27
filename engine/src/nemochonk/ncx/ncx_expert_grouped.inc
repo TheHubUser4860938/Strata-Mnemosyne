@@ -465,3 +465,20 @@ static bool launch_expert_pairs_grouped(const ExpDesc* tab, const int* d_ids, co
     if (g_probe) g_probe("x_w2");
     return true;
 }
+
+#if !defined(STRATA_USE_HIP)
+void release_grouped_scratch() {
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || (unsigned)dev >= 16) return;
+    GroupedScratch& gs = g_gs[dev];
+    if (gs.order) cudaFree(gs.order);
+    if (gs.wl) cudaFree(gs.wl);
+    if (gs.ng) cudaFree(gs.ng);
+    gs = {};
+    if (g_zq[dev]) cudaFree(g_zq[dev]);
+    if (g_zs[dev]) cudaFree(g_zs[dev]);
+    g_zq[dev] = nullptr;
+    g_zs[dev] = nullptr;
+    g_zq_cap[dev] = 0;
+}
+#endif
