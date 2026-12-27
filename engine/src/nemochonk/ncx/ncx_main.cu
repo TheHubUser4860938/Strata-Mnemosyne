@@ -1721,7 +1721,23 @@ struct Engine {
     void argmax_rows(int n, int* out);
     int spec_generate(const std::vector<int>& prompt, int max_new, std::vector<int>& out, bool use_spec);
 
-    bool load(const std::string& path, int ctx, int tmax);
+    bool row_free = false;
+    bool can_free_rows(bool serving) const {
+#if defined(STRATA_USE_HIP)
+        (void)serving;
+        return false;
+#else
+        // Both grouped prefill and its per-pair fallback must use aq/as, never the FP32 h/a workspace.
+        const char* v = std::getenv("NCX_ROW_FREE");
+        return v && std::strcmp(v, "1") == 0 && serving && arch.sm == 89 && arch.cls == ncx::ArchClass::ADA &&
+               !pack.is_gguf && peer_dev < 0 && Tmax == 4096 && max_ctx > 0 && max_ctx <= 1048576 &&
+               kv_stage && kv_type == NcKvType::BF16 && acfg.shortcut_overlap &&
+               acfg.expert_i8 == 1 && ncx::g_expert_i8 == 1 && acfg.grouped_prefill && acfg.grouped_i8 == 1 &&
+               !acfg.grouped_dp4a && !acfg.grouped_f16 && !acfg.bw_experts &&
+               !std::getenv("NCX_BW") && !std::getenv("NCX_I8_NT");
+#endif
+    }
+    bool load(const std::string& path, int ctx, int tmax, bool serving);
     void setup_experts();
     void run_moe_pool(Layer& l, int T, int phase = 0, bool ids_posted = false);  // phase 0: all at once; 1: request the router ids, 3: classify + start the copies, 2: finish (decode copy overlap)
     bool ensure_stage();
@@ -1748,7 +1764,7 @@ struct Engine {
     void reset();
 };
 
-bool Engine::load(const std::string& path, int ctx, int tmax) {
+bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
     max_ctx = ctx;
     Tmax = tmax;
     double t0 = now_s();
@@ -1949,6 +1965,7 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
                 p = plan(plan_base_gib, vram_cap_gib);
             }
         }
+        row_free = can_free_rows(serving);
         plan_total_gib = p.total;
         std::fprintf(stderr, "[ncx] PLAN: context %.2f + trunk %.2f + state %.2f (kv_max %.2f%s) + scratch %.2f + experts %.2f (%s%s) = %.2f GiB of budget %.2f GiB\n", p.ctx_gib, p.trunk,
                      p.state, p.kv_max, p.elastic_kv ? " elastic" : "", p.scratch, p.experts, p.full ? "full" : "pool ", p.full ? "" : std::to_string(p.nslots).c_str(), p.total, p.budget);
@@ -2135,6 +2152,8 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
         alloc_row_scratch((size_t)Tmax);
         dmode = 0;
         d_row_buf_bytes = arena_used + 256;
+        // Borrowed prefill reuses the idle fixed arena for both BF16 K/V planes and up to 128 FP32 index score rows.
+        if (row_free) d_row_buf_bytes = std::max(d_row_buf_bytes, (size_t)max_ctx * (2 * ATT_HD * sizeof(bf16) + 128 * sizeof(float)));
         d_row_buf = dalloc<uint8_t>(d_row_buf_bytes);
         d_arena = d_row_buf;
         arena_cap = d_row_buf_bytes;
@@ -2143,6 +2162,7 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
         alloc_row_scratch((size_t)Tmax);
         dmode = 0;
         d_arena = nullptr;
+        if (row_free) std::fprintf(stderr, "[ncx] NCX_ROW_FREE: steady %zu bytes, fixed %zu bytes\n", arena_used, d_row_buf_bytes);
     }
     Tcap = Tmax;
     if (acfg.gdp_wy) {
@@ -2255,9 +2275,10 @@ void Engine::alloc_row_scratch(size_t T) {
     const bool i8_active = (acfg.grouped_i8 > 0) || (std::getenv("NCX_GROUPED_I8") && std::atoi(std::getenv("NCX_GROUPED_I8")) > 0);
 #if !defined(STRATA_USE_HIP)
     static const bool iq_q8_env = !std::getenv("NCX_IQ_FP32") || std::atoi(std::getenv("NCX_IQ_FP32")) == 0;
-    const bool skip_xs_ha = pp_aliasing && !f16tc && (
+    const bool skip_borrowed_xs_ha = !f16tc && (
         (pack.is_gguf && iq_q8_env) ||
         (!pack.is_gguf && !no_grp_env && !acfg.grouped_dp4a && acfg.grouped_prefill && (i8_active || bw_active)));
+    const bool skip_xs_ha = pp_aliasing ? skip_borrowed_xs_ha : row_free;
 #else
     const bool skip_xs_ha = false;
 #endif
@@ -6480,7 +6501,7 @@ int main(int argc, char** argv) {
         ctx = ctx_need;
     }
     e.tmax_explicit = tmax_arg_set;
-    if (!e.load(model, ctx, tmax)) return 1;
+    if (!e.load(model, ctx, tmax, cmd == "serve")) return 1;
     tmax = e.Tmax;  // propagate any tight-VRAM long-context Tmax clamp (e.g., 512 -> 256 at 128K, #11238)
     if (!dmtp_path.empty() && !e.load_dmtp(dmtp_path)) {
         std::fprintf(stderr, "[ncx] WARNING: drafter failed to load (%s); continuing without speculative drafting\n", dmtp_path.c_str());
