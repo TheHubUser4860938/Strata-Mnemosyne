@@ -4,7 +4,8 @@
 #if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
 namespace ncx::dsapp {
 
-enum HoldPass { Dense, Pilot, Bitmap, Replay };
+enum HoldPass { Dense, Pilot, Bitmap, Replay, StripeBitmap };
+constexpr int stripe_tiles = 8;
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
 template<bool Sample, bool Long>
@@ -27,13 +28,15 @@ __device__ __forceinline__ void hold_keys(__nv_bfloat16* plane, const __nv_bfloa
 }
 #endif
 
-template<bool LegacyFtz, HoldPass Pass, bool Long = false>
+template<bool LegacyFtz, HoldPass Mode, bool Long = false>
 __global__ void __launch_bounds__(128, 2) k_dsa_indexer_scores_hold(
     const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ w,
     const __nv_bfloat16* __restrict__ keys, float* __restrict__ scores, int pos, int T, float scale,
     const uint32_t* __restrict__ scratch, uint32_t* __restrict__ masks) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    const int start = blockIdx.x * 256, t0 = blockIdx.y * 64;
+    constexpr HoldPass Pass = Mode == StripeBitmap ? Bitmap : Mode;
+    const int tile = Mode == StripeBitmap ? blockIdx.z * stripe_tiles + blockIdx.x : blockIdx.x;
+    const int start = tile * 256, t0 = blockIdx.y * 64;
     const int end = Pass == Pilot ? pos/SieveLayout<Long>::step : pos + min(T, t0 + 64);
     if (start >= end) return;
     if constexpr (Pass == Replay) {
@@ -167,7 +170,7 @@ bool launch_dsa_indexer_scores_hold(const __nv_bfloat16* q, const __nv_bfloat16*
 }
 
 // The pilot, sparse pass and any dense replay must all use the original tile's arithmetic.
-template<bool LegacyFtz, bool Long = false, bool Pilot64 = false>
+template<bool LegacyFtz, bool Long = false, bool Pilot64 = false, bool Stripe = false>
 static bool indexer_mask(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
                          float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
                          size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
@@ -175,6 +178,8 @@ static bool indexer_mask(const __nv_bfloat16* q, const __nv_bfloat16* w, const _
     using namespace dsapp;
     static_assert(!Long || LegacyFtz);
     static_assert(!Pilot64 || Long);
+    static_assert(!Stripe || (LegacyFtz && !Long));
+    if constexpr (Stripe) if (pos < 262144) return false;
     // Only the pilot uses the shorter stratum. Keep the full Long layout
     // for the masks, survivor count, replay and exact final selection.
     constexpr bool pilot_long = Long && !Pilot64;
@@ -198,7 +203,10 @@ static bool indexer_mask(const __nv_bfloat16* q, const __nv_bfloat16* w, const _
     k_sieve_sample<true, pilot_long, Pilot64 ? 64 : 32><<<T, 256, 0, st>>>(work, pilot_stride, pos, scratch);
     if (probe) probe("bm_pilot");
     // The rank estimate only proposes a prefix. Never consume omitted scores.
-    k_dsa_indexer_scores_hold<LegacyFtz, Bitmap><<<grid, 128, 0, st>>>(
+    // Put both query panels next to each other for each 512 KiB of keys.
+    // Block order is only a locality hint. Padded tiles exit before any loads.
+    const dim3 score_grid = Stripe ? dim3(stripe_tiles, grid.y, (grid.x + stripe_tiles - 1) / stripe_tiles) : grid;
+    k_dsa_indexer_scores_hold<LegacyFtz, Stripe ? StripeBitmap : Bitmap><<<score_grid, 128, 0, st>>>(
         q, w, keys, scores, pos, T, scale, scratch, reinterpret_cast<uint32_t*>(work));
     if (probe) probe("bm_score");
     k_sieve_collect<true, Long><<<dim3((stride + 4095)/4096, T), 256, 0, st>>>(work, stride, pos, scratch);
@@ -217,6 +225,13 @@ bool launch_dsa_indexer_bitmap(const __nv_bfloat16* q, const __nv_bfloat16* w, c
                                float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
                                size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
     return indexer_mask<true>(q, w, keys, scores, out, work, work_elems, scratch, words, pos, T, heads, dim, k, sm, st);
+}
+
+bool launch_dsa_indexer_bitmap_stripe(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
+                                      float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
+                                      size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
+    return indexer_mask<true, false, false, /*Stripe=*/true>(q, w, keys, scores, out, work, work_elems, scratch, words,
+                                                           pos, T, heads, dim, k, sm, st);
 }
 
 bool launch_dsa_indexer_bitmap_long(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,

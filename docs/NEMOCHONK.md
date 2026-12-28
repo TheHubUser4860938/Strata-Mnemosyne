@@ -178,6 +178,10 @@ Keep your model paths, context, reserve and other options. Values inside
 * `NCX_IDX_*` selects scoring and lookup paths by request size. `FAN`
   needs `PAIR`; `EARLY` changes when `SIEVE` starts. `NCX_I8_*` changes
   grouped expert layouts, not K/V precision.
+* `NCX_IDX_STRIPE=1` changes the order of score tiles for the RTX 4090
+  bitmap path between 262,144 and 524,288 positions. It groups two sets
+  of queries that read the same keys. Look for `NCX_IDX_STRIPE:` in the
+  log. Remove the switch to return to the usual order.
 * `HEAT_DENSE` needs `POOL_HEAT`. `MISS_TAIL` also needs `ROUTE_FIRST`
   and eligible misses. `ROW_FREE` requires staging and the grouped INT8
   path. Leave `NCX_BW` and `NCX_I8_NT` unset for it.
