@@ -125,10 +125,14 @@ constexpr int NCX_I8_XS2 = 1024 + 32;   // the same for one 1024-wide tile of th
 
 // W1 with fused relu^2 (+ optional FWHT128) + int8 quantize epilogue -> aq[p][plane][4096], asc[p][32] (zero FP32 h DRAM round-trip!).
 // 1D expert-major grid: (4096 / 128) * need2 blocks, 256 threads (8 warps x 16 rows). Dynamic smem: planes + scales (reused for fused epilogue).
-template <bool X16, int NT, bool XPOSE = false>
+template <bool X16, int NT, bool XPOSE = false, bool MMA = false>
 __global__ void __launch_bounds__(256) k_i8_w1(const ExpDesc* __restrict__ tab, const int* __restrict__ order, const int* __restrict__ wl_e, const int* __restrict__ wl_s,
                                                 const int* __restrict__ wl_c, const int* __restrict__ ng, const int8_t* __restrict__ zq, const float* __restrict__ zs,
                                                 const uint8_t* __restrict__ e8p, int K10, float clamp_scale, int8_t* __restrict__ aq, float* __restrict__ asc) {
+    static_assert(!MMA || (!X16 && NT == 4 && XPOSE));
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 890
+    if constexpr (MMA) asm volatile(".pragma \"mma_throughput\";\n");
+#endif
     constexpr int ROWS = 4096, COLS = 768, PLANE = (8 * NT) * NCX_I8_XS1;
     const int rtile = blockIdx.x & 31;
     const int it = blockIdx.x >> 5;
@@ -412,6 +416,21 @@ static void launch_i8_chain(const ExpDesc* tab, const int* d_ids, const int* d_p
             w1 = k_i8_w1<false, 4, true>;
             static const int logged = std::fprintf(stderr, "[ncx] NCX_I8_XPOSE: np=%d NT=4 pitch=132\n", np);
             (void)logged;
+#if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__) && __CUDACC_VER_MAJOR__ == 13 && __CUDACC_VER_MINOR__ == 5
+            // Limit the PTX scheduling hint to the single-target build we tested.
+            constexpr int targets[] = {__CUDA_ARCH_LIST__};
+            if constexpr (sizeof(targets) == sizeof(int) && targets[0] == 890) {
+                static const bool mma = [] {
+                    const char* v = std::getenv("NCX_I8_MMAW1");
+                    return v && std::strcmp(v, "1") == 0;
+                }();
+                if (mma) {
+                    w1 = k_i8_w1<false, 4, true, true>;
+                    static const int noted = std::fprintf(stderr, "[ncx] NCX_I8_MMAW1: np=%d NT=4 pitch=132\n", np);
+                    (void)noted;
+                }
+            }
+#endif
         }
         static const bool pack = [] {
             const char* v = std::getenv("NCX_I8_W2PACK");
