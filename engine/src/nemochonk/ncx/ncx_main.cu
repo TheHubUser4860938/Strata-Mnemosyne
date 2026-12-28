@@ -5351,6 +5351,10 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_TC64");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_tc64_long = [] {
+            const char* v = std::getenv("NCX_IDX_TC64_LONG");
+            return v && std::strcmp(v, "1") == 0;
+        }();
         static const bool idx_hold = [] {
             const char* v = std::getenv("NCX_IDX_HOLD");
             return v && std::strcmp(v, "1") == 0;
@@ -5397,20 +5401,24 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             wide_scores = stage->score_space(d_row_buf_bytes, p0 + T, wide_rows);
         }
 #else
-        constexpr bool idx_tc64 = false;
+        constexpr bool idx_tc64 = false, idx_tc64_long = false;
         constexpr bool par_prefill = false;
         constexpr int batch = 0;
         float* const batch_scores = nullptr;
 #endif
         if (prof && stage) pmark("dsa_pre_idx");
         for (int t0 = 0; t0 < T;) {
-            // Never substitute tensor cores for vector arithmetic, or change a residual tile's cut.
+            // Only full batches own the staged score space. Leave residual cuts alone.
             const bool merged = batch_scores && T - t0 >= batch;
             const bool wide = wide_scores && T - t0 >= wide_rows;
             const int tc = wide ? wide_rows : (merged ? batch : std::min(dyn_tile, T - t0));
             float* const scores = wide ? wide_scores : (merged ? batch_scores : d_idx_scores);
             bool did_fast_idx = false, did_bitmap = false;
-            if ((!merged || (idx_tc64 && dyn_tile >= 16)) && det_topk && idx_fast) {
+            // Beyond 512K the regular buffer fits <16 rows. Opt in separately:
+            // scoring the merged batch on tensor cores changes the vector reduction order.
+            const bool long_tc = idx_tc64_long && merged && dyn_tile < 16 &&
+                                 p0 + t0 >= 524288 && p0 + t0 <= 1048576 - tc;
+            if ((!merged || (idx_tc64 && (dyn_tile >= 16 || long_tc))) && det_topk && idx_fast) {
                 const bf16* tile_q = d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD;
                 const bf16* tile_w = d_idx_w + (size_t)t0 * IDX_HEADS;
 #if !defined(STRATA_USE_HIP)
@@ -5439,6 +5447,12 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                 if (!did_fast_idx) {
                     did_fast_idx = ncx::launch_dsa_indexer_scores_fast(tile_q, tile_w, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD,
                                                                      smv, st, /*legacy_ftz=*/merged);
+                    if (long_tc && did_fast_idx && t0 == 0) {
+                        static std::once_flag log_long;
+                        std::call_once(log_long, [=] {
+                            std::fprintf(stderr, "[ncx] NCX_IDX_TC64_LONG: p0=%d rows=%d->%d\n", p0, dyn_tile, tc);
+                        });
+                    }
                 }
             }
 #if !defined(STRATA_USE_HIP)
