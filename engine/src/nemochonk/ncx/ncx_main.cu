@@ -5379,6 +5379,10 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_SIEVE_LONG");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_pilot64 = [] {
+            const char* v = std::getenv("NCX_IDX_PILOT64");
+            return v && std::strcmp(v, "1") == 0;
+        }();
         static const bool idx_early = [] {
             const char* v = std::getenv("NCX_IDX_EARLY");
             return v && std::strcmp(v, "1") == 0;
@@ -5441,8 +5445,9 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
 #if !defined(STRATA_USE_HIP)
                 // Only stage-tail tiles leave the regular score buffer free for the masks.
                 if (idx_bitmap && (merged || (wide && idx_widemask)) && hold_prefill && sieve_prefill && topk_fast) {
+                    const auto deep_mask = idx_pilot64 ? ncx::launch_dsa_indexer_bitmap_pilot64 : ncx::launch_dsa_indexer_bitmap_long;
                     const auto mask = wide ? ncx::launch_dsa_indexer_widemask :
-                                      long_sieve ? ncx::launch_dsa_indexer_bitmap_long : ncx::launch_dsa_indexer_bitmap;
+                                      long_sieve ? deep_mask : ncx::launch_dsa_indexer_bitmap;
                     did_bitmap = mask(tile_q, tile_w, d.ikc, scores, d_idx_topk + (size_t)t0 * DSA_TOPK,
                                       d_idx_scores, idx_scores_elems, d_idx_topk_scratch, idx_topk_scratch_words,
                                       p0 + t0, tc, IDX_HEADS, IDX_HD, DSA_TOPK, smv, st);
@@ -5453,7 +5458,8 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                 if (did_bitmap && t0 == 0) {
                     static std::once_flag log_bitmap[3];
                     std::call_once(log_bitmap[long_sieve ? 2 : int(wide)], [=] {
-                        const char* label = wide ? "WIDEMASK" : long_sieve ? "BITMAP_LONG" : "BITMAP";
+                        const char* deep = idx_pilot64 ? "PILOT64" : "BITMAP_LONG";
+                        const char* label = wide ? "WIDEMASK" : long_sieve ? deep : "BITMAP";
                         std::fprintf(stderr, "[ncx] NCX_IDX_%s: p0=%d rows=%d\n", label, p0, tc);
                     });
                 } else if (did_fast_idx && t0 == 0) {

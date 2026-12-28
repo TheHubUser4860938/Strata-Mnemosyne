@@ -5,7 +5,7 @@ namespace ncx::dsapp {
 
 constexpr int SIEVE_K = 2048, SIEVE_WORDS = 6400;
 
-// Keep the same scratch budget and 8192-key pilot at both depths.
+// Keep the same scratch budget and default 8192-key pilot at both depths.
 // The first three words hold cutoff, tie limit and uncapped count.
 // At 1M, 256 chunk descriptors need four more words before the IDs.
 template<bool Long>
@@ -58,36 +58,38 @@ __device__ __forceinline__ uint32_t sieve_kth(const uint32_t (&keys)[R], int fir
         rank = rem;
         mask |= uint32_t(m) << shift;
     }
-    if constexpr (R == 32) {
+    if constexpr (R == 32 || R == 64) {
         // For e.g. a flat row, approximate rank by position within the
-        // cutoff ties. Each histogram bin covers four sampling strata.
+        // cutoff ties. Map the full pilot to 2048 bins at either density.
+        constexpr int strata = 256 * R / 2048;
         if (cnt > 1) {
             for (int j = tid; j < 2048; j += 256) hist[j] = 0;
             __syncthreads();
             #pragma unroll
             for (int i = 0; i < R; ++i)
                 if (first + 32*i < n && keys[i] == prefix)
-                    atomicAdd(hist + 2047 - (first + 32*i)/4, 1u);
+                    atomicAdd(hist + 2047 - (first + 32*i)/strata, 1u);
             __syncthreads();
             find_bin_desc<2048>(hist, groups, tid, rank, bin, rem, cnt);
-            last = (2048 - bin) * (4 * Step) - 1;
+            last = (2048 - bin) * (strata * Step) - 1;
         }
     }
     return prefix;
 }
 
-template<bool Bitmap, bool Long>
+template<bool Bitmap, bool Long, int R = 32>
 __global__ void __launch_bounds__(256) k_sieve_sample(
     const float* scores, int stride, int pos, uint32_t* scratch) {
+    static_assert(R == 32 || (R == 64 && Bitmap && !Long));
     using Layout = SieveLayout<Long>;
     const int t = blockIdx.x, end = pos + t + 1;
-    const int first = threadIdx.x / 32 * 1024 + threadIdx.x % 32;
+    const int first = threadIdx.x / 32 * (R * 32) + threadIdx.x % 32;
     const float* s = scores + (size_t)t * stride;
     // The packed pilot samples only slabs complete before the first query.
     const int n = (Bitmap ? pos : end) / Layout::step;
-    uint32_t keys[32];
+    uint32_t keys[R];
     #pragma unroll
-    for (int i = 0; i < 32; ++i) {
+    for (int i = 0; i < R; ++i) {
         const int b = first + i * 32;
         if constexpr (Bitmap) {
             keys[i] = b < n ? ord_u32(__ldg(s + b)) : 0;
@@ -98,7 +100,7 @@ __global__ void __launch_bounds__(256) k_sieve_sample(
     }
     // Aim for 4096 survivors. The next kernel still checks every key.
     uint32_t rank = 4096 / Layout::step, last = end - 1;
-    const uint32_t cut = sieve_kth<32, Layout::step>(keys, first, n, rank, last);
+    const uint32_t cut = sieve_kth<R, Layout::step>(keys, first, n, rank, last);
     if (!threadIdx.x) {
         uint32_t* row = scratch + t * SIEVE_WORDS;
         row[0] = cut; row[1] = last; row[2] = 0;

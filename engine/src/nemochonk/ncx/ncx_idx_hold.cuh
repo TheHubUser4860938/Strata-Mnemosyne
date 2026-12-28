@@ -167,20 +167,24 @@ bool launch_dsa_indexer_scores_hold(const __nv_bfloat16* q, const __nv_bfloat16*
 }
 
 // The pilot, sparse pass and any dense replay must all use the original tile's arithmetic.
-template<bool LegacyFtz, bool Long = false>
+template<bool LegacyFtz, bool Long = false, bool Pilot64 = false>
 static bool indexer_mask(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
                          float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
                          size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
 #if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
     using namespace dsapp;
     static_assert(!Long || LegacyFtz);
+    static_assert(!Pilot64 || Long);
+    // Only the pilot uses the shorter stratum. Keep the full Long layout
+    // for the masks, survivor count, replay and exact final selection.
+    constexpr bool pilot_long = Long && !Pilot64;
     constexpr int limit = LegacyFtz ? SieveLayout<Long>::chunks * 4096 : 262144;
     constexpr int targets[] = {__CUDA_ARCH_LIST__};
     if (sizeof(targets) != sizeof(int) || targets[0] != 890 || sm != 89 || heads != 4 || dim != 128 ||
         k != SIEVE_K || T < 96 || T > 128 || pos < (Long ? 524288 : 16384) || pos > limit - T ||
         !work || !scratch || words < (size_t)T*SIEVE_WORDS ||
         ((uintptr_t(q) | uintptr_t(keys) | uintptr_t(work)) & 15)) return false;
-    const int stride = pos + T, samples = pos/SieveLayout<Long>::step, pilot_stride = samples - 1 + T;
+    const int stride = pos + T, samples = pos/SieveLayout<pilot_long>::step, pilot_stride = samples - 1 + T;
     const size_t masks = (size_t)((T + 15)/16) * ((stride + 63)/64) * 32;
     if (work_elems < masks || work_elems < (size_t)T*pilot_stride) return false;
 
@@ -190,8 +194,8 @@ static bool indexer_mask(const __nv_bfloat16* q, const __nv_bfloat16* w, const _
     // Split the existing first-tile profile on aligned 4K prefill chunks.
     // Replay always launches, but can exit without recomputing scores.
     const auto probe = Long && pos % 4096 == 0 ? g_probe : nullptr;
-    k_dsa_indexer_scores_hold<LegacyFtz, Pilot, Long><<<pilot, 128, 0, st>>>(q, w, keys, work, pos, T, scale, nullptr, nullptr);
-    k_sieve_sample<true, Long><<<T, 256, 0, st>>>(work, pilot_stride, pos, scratch);
+    k_dsa_indexer_scores_hold<LegacyFtz, Pilot, pilot_long><<<pilot, 128, 0, st>>>(q, w, keys, work, pos, T, scale, nullptr, nullptr);
+    k_sieve_sample<true, pilot_long, Pilot64 ? 64 : 32><<<T, 256, 0, st>>>(work, pilot_stride, pos, scratch);
     if (probe) probe("bm_pilot");
     // The rank estimate only proposes a prefix. Never consume omitted scores.
     k_dsa_indexer_scores_hold<LegacyFtz, Bitmap><<<grid, 128, 0, st>>>(
@@ -219,6 +223,13 @@ bool launch_dsa_indexer_bitmap_long(const __nv_bfloat16* q, const __nv_bfloat16*
                                     float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
                                     size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
     return indexer_mask<true, true>(q, w, keys, scores, out, work, work_elems, scratch, words, pos, T, heads, dim, k, sm, st);
+}
+
+bool launch_dsa_indexer_bitmap_pilot64(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
+                                       float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
+                                       size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
+    return indexer_mask<true, true, /*Pilot64=*/true>(q, w, keys, scores, out, work, work_elems, scratch, words,
+                                                     pos, T, heads, dim, k, sm, st);
 }
 
 bool launch_dsa_indexer_widemask(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
