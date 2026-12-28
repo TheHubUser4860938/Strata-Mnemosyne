@@ -7,6 +7,11 @@
 
 namespace ncx {
 
+#ifdef NCX_HAVE_ROUTER_RED
+void launch_router_red_512x10(const float* logits, const float* biases, int32_t* ids, float* weights,
+                            int T, float routed_scale, cudaStream_t st);
+#endif
+
 struct ExpDesc {
     const uint8_t* base;  // device pointer to the expert slab (w1 at +0, w2 at +w2off)
     uint32_t w2off;

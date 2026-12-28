@@ -260,6 +260,15 @@ if(_nc_target_cuda_archs)
   set_target_properties(ncx PROPERTIES CUDA_ARCHITECTURES "${_nc_target_cuda_archs}")
 endif()
 
+# Only the experimental target router needs the same fast math as nemochonk_core.
+get_target_property(_ncx_archs ncx CUDA_ARCHITECTURES)
+if(_nc_standalone AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT NEMOCHONK_HIP
+   AND CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND "${_ncx_archs}" STREQUAL "89")
+  target_sources(ncx PRIVATE ncx/ncx_router_red.cu)
+  set_property(SOURCE ncx/ncx_router_red.cu APPEND PROPERTY COMPILE_OPTIONS --use_fast_math)
+  target_compile_definitions(ncx PRIVATE NCX_HAVE_ROUTER_RED=1)
+endif()
+
 # ---- ncx_vision: Pixtral vision encoder of the NemoChonk Vision pack (GPU via cuBLAS, CPU via AVX2 threads) ----
 add_library(ncx_vision STATIC ncx/ncx_vision.cu ncx/ncx_vision_cpu.cpp ncx/ncx_vision_img.cpp ncx/ncx_kernels.cu ncx/ncx_pack.cpp)
 target_include_directories(ncx_vision PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/ncx ${CMAKE_CURRENT_SOURCE_DIR} ${_engine_root}/include PRIVATE ${_engine_root}/third_party/stb)

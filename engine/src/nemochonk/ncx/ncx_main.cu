@@ -1770,17 +1770,47 @@ struct Engine {
                !std::getenv("NCX_BW") && !std::getenv("NCX_I8_NT");
 #endif
     }
-    bool scan_groups = false;
-    bool can_scan_groups() const {
-        // row_free already requires single-device Ada, serving, default NT
-        // and single-plane grouped INT8. Further restrict this to Nano Ultra.
-        const char* v = std::getenv("NCX_I8_GROUPSCAN");
-        if (!row_free || !v || std::strcmp(v, "1") != 0 || pack.is_gguf) return false;
+    bool nano_ultra() const {
+        if (pack.is_gguf) return false;
         const auto* model = pack.manifest.get("architecture");
         const auto* tier = pack.manifest.get("tier");
         return model && model->str == "nemochonk_mistral5_nano_95b_a7b" && tier && tier->str == "ultra" &&
                pack.layer_ids.size() == 44 && pack.n_experts == 512 && pack.moe_ids.size() == 28 &&
                pack.experts.size() == 28 * 512;
+    }
+    bool scan_groups = false;
+    bool can_scan_groups() const {
+        // row_free already requires single-device Ada, serving, default NT and single-plane grouped INT8.
+        const char* v = std::getenv("NCX_I8_GROUPSCAN");
+        return row_free && v && std::strcmp(v, "1") == 0 && nano_ultra();
+    }
+    bool reduce_router = false;
+    unsigned router_logged = 0;
+    bool can_reduce_router(bool serving) const {
+#ifdef NCX_HAVE_ROUTER_RED
+        // Freeze before any graph capture. The core warp override is presence-based, even "0".
+        const char* v = std::getenv("NCX_ROUTER_RED");
+        return v && std::strcmp(v, "1") == 0 && !std::getenv("NCX_TOPK_WARP") && serving &&
+               peer_dev < 0 && arch.sm == 89 && arch.cls == ncx::ArchClass::ADA && nano_ultra();
+#else
+        (void)serving;
+        return false;
+#endif
+    }
+    void target_topk(const float* bias, int32_t* ids, float* weights, int T) {
+#ifdef NCX_HAVE_ROUTER_RED
+        static_assert(NEXP == 512 && TOPK == 10);
+        if (reduce_router && T >= 1 && T <= 4096) {
+            ncx::launch_router_red_512x10(d_router, bias, ids, weights, T, ROUTED_SCALE, st);
+            const unsigned bit = T == 1 ? 1 : T == 6 ? 2 : T <= 8 ? 4 : 8;
+            if (!(router_logged & bit)) {
+                router_logged |= bit;
+                std::fprintf(stderr, "[ncx] NCX_ROUTER_RED: submitted target top-10 T=%d\n", T);
+            }
+            return;
+        }
+#endif
+        nc_moe_router_topk(d_router, bias, ids, weights, T, NEXP, TOPK, ROUTED_SCALE, true, st);
     }
     bool load(const std::string& path, int ctx, int tmax, bool serving);
     void setup_experts();
@@ -2021,6 +2051,7 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
         }
         row_free = can_free_rows(serving);
         scan_groups = can_scan_groups();
+        reduce_router = can_reduce_router(serving);
         plan_total_gib = p.total;
         std::fprintf(stderr, "[ncx] PLAN: context %.2f + trunk %.2f + state %.2f (kv_max %.2f%s) + scratch %.2f + experts %.2f (%s%s) = %.2f GiB of budget %.2f GiB\n", p.ctx_gib, p.trunk,
                      p.state, p.kv_max, p.elastic_kv ? " elastic" : "", p.scratch, p.experts, p.full ? "full" : "pool ", p.full ? "" : std::to_string(p.nslots).c_str(), p.total, p.budget);
@@ -4233,7 +4264,7 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
             d_streams = d_lm_streams + (size_t)off * R * H;
             nc_wide_read_rmsnorm(d_streams, l.sc_read, l.sc_norm, d_shortcut, Tc, H, R, EPS, st, pack.is_gguf, nullptr);
             nc_bf16_linear_f32(cb, d_shortcut, l.gate, d_router, Tc, NEXP, H, st);
-            nc_moe_router_topk(d_router, l.router_bias, d_lm_ids + (size_t)off * TOPK, d_lm_wts + (size_t)off * TOPK, Tc, NEXP, TOPK, ROUTED_SCALE, true, st);
+            target_topk(l.router_bias, d_lm_ids + (size_t)off * TOPK, d_lm_wts + (size_t)off * TOPK, Tc);
             if (routed) {
                 // The two pinned Tmax x TOPK buffers are idle during super prefill.
                 CK(cudaMemcpyAsync(c == 0 ? h_ids : h_cpidx_pin, d_lm_ids + (size_t)off * TOPK,
@@ -5926,7 +5957,7 @@ void Engine::forward(const int* ids, int T) {
                         std::swap(st, st2);
                     }
                 }
-                nc_moe_router_topk(d_router, l.router_bias, d_topk_ids, d_topk_wts, T, NEXP, TOPK, ROUTED_SCALE, true, st);
+                target_topk(l.router_bias, d_topk_ids, d_topk_wts, T);
             } else {
             if (use_wstep) {
                 if (l.mixer != 0) {
@@ -5949,7 +5980,7 @@ void Engine::forward(const int* ids, int T) {
             }
             auto submit_router = [&] {
                 bf16_linear(d_shortcut, l.gate, d_router, T, NEXP, H);
-                nc_moe_router_topk(d_router, l.router_bias, d_topk_ids, d_topk_wts, T, NEXP, TOPK, ROUTED_SCALE, true, st);
+                target_topk(l.router_bias, d_topk_ids, d_topk_wts, T);
             };
             if (ov) {
                 CK(cudaEventRecord(ev_fork, st));

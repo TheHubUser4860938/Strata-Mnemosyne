@@ -200,6 +200,12 @@ Keep your model paths, context, reserve and other options. Values inside
   single RTX 4090 build. It needs `ROW_FREE` and an Ultra pool prefill
   chunk of 768–4096 rows. It doesn't change which experts run. Look
   for `NCX_I8_GROUPSCAN:` in the log. Remove the switch to disable it.
+* `NCX_ROUTER_RED=1` tests warp reductions when selecting the target's
+  ten experts. It needs a standalone Linux CUDA build for `sm_89` alone,
+  serving Nano Ultra on one Ada GPU. It covers 1–4096 rows and leaves
+  the draft router alone. Leave `NCX_TOPK_WARP` unset, even if its
+  value is `"0"`. `NCX_ROUTER_RED:` logs submission, not graph replays.
+  Remove the switch and restart to use the original router.
 * To compare draft transfers, change only `NCX_MTP_IO` to `"0"` and
   restart. With `"1"`, look for `NCX_MTP_IO: replayed captured transfers`
   in the new log. A switch by itself doesn't prove it ran. The Monitor's
