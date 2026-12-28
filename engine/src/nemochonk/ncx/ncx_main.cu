@@ -762,6 +762,25 @@ struct Engine {
         if (max_ctx >= 262144) return 16;
         return IDX_TILE;
     }
+    // WIDE and SIEVE can use 128 rows of selector scratch even in a smaller
+    // window. Don't resize the score buffer: its tile width selects the math.
+    size_t idx_selector_words() const {
+        const size_t base = (size_t)max_ctx + 2052;
+        if (!kv_stage || arch.sm != 89 || max_ctx < 131072 || max_ctx > 524288 || Tmax <= 8 || pp_max <= 0)
+            return base;
+        const auto on = [](const char* name) {
+            const char* v = std::getenv(name);
+            return v && std::strcmp(v, "1") == 0;
+        };
+        const auto default_on = [](const char* name) {
+            const char* v = std::getenv(name);
+            return !v || std::atoi(v) != 0;
+        };
+        if (!on("NCX_IDX_SEL128") || !default_on("NCX_PP_LM") || !default_on("NCX_TOPK_FAST")) return base;
+        const bool wide = on("NCX_IDX_WIDE") && default_on("NCX_IDX_FAST");
+        const bool sieve = on("NCX_IDX_SIEVE") && (max_ctx > 131072 + 8 || on("NCX_IDX_EARLY"));
+        return wide || sieve ? size_t{128 * 6400} : base;
+    }
     void alloc_row_scratch(size_t T);
     int pp_begin(int n_tokens, int tmax, bool allow_super = false);  // returns the chunk size the caller should use for a prefill of n_tokens rows (Tmax when the borrow is not possible / not useful)
     void pp_end();
@@ -1599,7 +1618,7 @@ struct Engine {
                               split * ATT_HEADS * ATT_HD * 4 + split * ATT_HEADS * 2 * 4;
         sc += std::max(gdp_sc, dsa_sc);              // GDP and DSA scratch aliased
         if (acfg.gdp_wy) sc += (double)nc_gdp_wy_workspace_bytes(wy_sub(), GDP_HEADS);
-        sc += (double)std::min(Tmax, idx_tile()) * max_ctx * 4 + (2052.0 + max_ctx) * 4;
+        sc += (double)std::min(Tmax, idx_tile()) * max_ctx * 4 + (double)idx_selector_words() * 4;
         sc += T * NEXP * 4 + T * TOPK * 8 + T * LAT * 2 * 3 + T * LAT * 4 * 2 + T * TOPK * IDIM * 4 + T * TOPK * LAT * 4 + T * TOPK * (8192 + 32 * 4);
         sc += T * H * 2;                              // final_h
         sc += (double)(want_golden ? std::min(Tmax, 128) : 8) * VOCAB * 4;
@@ -2178,8 +2197,11 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
     }
     idx_scores_elems = (size_t)std::min(Tmax, idx_tile()) * (size_t)max_ctx;
     d_idx_scores = dalloc<float>(idx_scores_elems);
-    idx_topk_scratch_words = std::max<size_t>((size_t)2052 + (size_t)max_ctx, (size_t)8 * (2048 + 8 + 2 * 256));
+    const size_t selector_words = idx_selector_words();
+    idx_topk_scratch_words = std::max<size_t>(selector_words, (size_t)8 * (2048 + 8 + 2 * 256));
     d_idx_topk_scratch = dalloc<uint32_t>(idx_topk_scratch_words);
+    if (selector_words > (size_t)max_ctx + 2052)
+        std::fprintf(stderr, "[ncx] NCX_IDX_SEL128: selector %zu->%zu words\n", (size_t)max_ctx + 2052, selector_words);
     logit_rows = want_golden ? std::min(Tmax, 128) : 8;
     d_logits = dalloc<float>((size_t)logit_rows * VOCAB);
     d_xh = dalloc<float>((size_t)8 * 12288);
