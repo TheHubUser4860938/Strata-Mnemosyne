@@ -3,10 +3,25 @@
 
 namespace ncx::dsapp {
 
-// One row in the existing selector scratch: cutoff, inclusive tie limit,
-// uncapped population, 128 chunk descriptors, padding, then just the IDs.
-constexpr int SIEVE_K = 2048, SIEVE_CAP = 6144, SIEVE_IDS = 256;
-constexpr int SIEVE_WORDS = SIEVE_IDS + SIEVE_CAP;
+constexpr int SIEVE_K = 2048, SIEVE_WORDS = 6400;
+
+// Keep the same scratch budget and 8192-key pilot at both depths.
+// The first three words hold cutoff, tie limit and uncapped count.
+// At 1M, 256 chunk descriptors need four more words before the IDs.
+template<bool Long>
+struct SieveLayout {
+    static constexpr int chunks = Long ? 256 : 128;
+    static constexpr int ids = Long ? 260 : 256;
+    static constexpr int cap = SIEVE_WORDS - ids;
+    static constexpr int step = Long ? 128 : 64;
+    static constexpr int shift = Long ? 25 : 26;
+    static_assert(3 + chunks <= ids && chunks * 4096 == step * 8192);
+
+    // Dense replay must populate every row that finish will rescan.
+    static __device__ __forceinline__ bool accepts(uint32_t n) {
+        return n >= SIEVE_K && n <= cap;
+    }
+};
 
 __device__ __forceinline__ uint32_t sieve_exclusive(uint32_t n, uint32_t* sums) {
     const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
@@ -20,7 +35,7 @@ __device__ __forceinline__ uint32_t sieve_exclusive(uint32_t n, uint32_t* sums) 
 
 // Each warp owns R consecutive stripes of 32 keys. Select by the same
 // unsigned FP32 ordering as the original selector. Rank is one-based.
-template<int R>
+template<int R, int Step = 64>
 __device__ __forceinline__ uint32_t sieve_kth(const uint32_t (&keys)[R], int first, int n, uint32_t& rank,
                                              uint32_t& last) {
     const int tid = threadIdx.x;
@@ -45,7 +60,7 @@ __device__ __forceinline__ uint32_t sieve_kth(const uint32_t (&keys)[R], int fir
     }
     if constexpr (R == 32) {
         // For e.g. a flat row, approximate rank by position within the
-        // cutoff ties. A 256-ID group contains four sampling strata.
+        // cutoff ties. Each histogram bin covers four sampling strata.
         if (cnt > 1) {
             for (int j = tid; j < 2048; j += 256) hist[j] = 0;
             __syncthreads();
@@ -55,20 +70,21 @@ __device__ __forceinline__ uint32_t sieve_kth(const uint32_t (&keys)[R], int fir
                     atomicAdd(hist + 2047 - (first + 32*i)/4, 1u);
             __syncthreads();
             find_bin_desc<2048>(hist, groups, tid, rank, bin, rem, cnt);
-            last = (2048 - bin) * 256 - 1;
+            last = (2048 - bin) * (4 * Step) - 1;
         }
     }
     return prefix;
 }
 
-template<bool Bitmap>
+template<bool Bitmap, bool Long>
 __global__ void __launch_bounds__(256) k_sieve_sample(
     const float* scores, int stride, int pos, uint32_t* scratch) {
+    using Layout = SieveLayout<Long>;
     const int t = blockIdx.x, end = pos + t + 1;
     const int first = threadIdx.x / 32 * 1024 + threadIdx.x % 32;
     const float* s = scores + (size_t)t * stride;
     // The packed pilot samples only slabs complete before the first query.
-    const int n = Bitmap ? pos/64 : end/64;
+    const int n = (Bitmap ? pos : end) / Layout::step;
     uint32_t keys[32];
     #pragma unroll
     for (int i = 0; i < 32; ++i) {
@@ -77,22 +93,22 @@ __global__ void __launch_bounds__(256) k_sieve_sample(
             keys[i] = b < n ? ord_u32(__ldg(s + b)) : 0;
         } else {
             const uint32_t salt = b * 0x9e3779b9u + (end - 1) * 0x85ebca6bu;
-            keys[i] = b < n ? ord_u32(__ldg(s + 64*b + (salt >> 26))) : 0;
+            keys[i] = b < n ? ord_u32(__ldg(s + Layout::step*b + (salt >> Layout::shift))) : 0;
         }
     }
-    // 64th of one per 64 estimates a frontier of 4096, midway between
-    // insufficient and overflowing. The next kernel checks every key.
-    uint32_t rank = 64, last = end - 1;
-    const uint32_t cut = sieve_kth(keys, first, n, rank, last);
+    // Aim for 4096 survivors. The next kernel still checks every key.
+    uint32_t rank = 4096 / Layout::step, last = end - 1;
+    const uint32_t cut = sieve_kth<32, Layout::step>(keys, first, n, rank, last);
     if (!threadIdx.x) {
         uint32_t* row = scratch + t * SIEVE_WORDS;
         row[0] = cut; row[1] = last; row[2] = 0;
     }
 }
 
-template<bool Bitmap>
+template<bool Bitmap, bool Long>
 __global__ void __launch_bounds__(256) k_sieve_collect(
     const float* scores, int stride, int pos, uint32_t* scratch) {
+    using Layout = SieveLayout<Long>;
     const int t = blockIdx.y, c = blockIdx.x, tid = threadIdx.x, lane = tid % 32;
     const int start = 4096*c + 512*(tid/32);
     uint32_t* row = scratch + t * SIEVE_WORDS;
@@ -138,35 +154,37 @@ __global__ void __launch_bounds__(256) k_sieve_collect(
     }
     __syncthreads();
     uint32_t j = base + before;
-    for (; bits && j < SIEVE_CAP; bits &= bits - 1)
-        row[SIEVE_IDS + j++] = start + 16*lane + __ffs(bits) - 1;
+    for (; bits && j < Layout::cap; bits &= bits - 1)
+        row[Layout::ids + j++] = start + 16*lane + __ffs(bits) - 1;
 }
 
+template<bool Long>
 __global__ void __launch_bounds__(256) k_sieve_finish(
     const float* scores, int stride, int32_t* out, int pos, const uint32_t* scratch) {
+    using Layout = SieveLayout<Long>;
     const int t = blockIdx.x, tid = threadIdx.x, warp = tid/32, lane = tid%32;
     const uint32_t* row = scratch + t * SIEVE_WORDS;
     const int n = row[2];
     // The admitted set is an entire prefix of (score descending, ID
     // ascending). Outside these bounds ignore it, including partial writes.
-    if (n < SIEVE_K || n > SIEVE_CAP) {
+    if (!Layout::accepts(n)) {
         topk_det_fast_row(scores, stride, out, pos, SIEVE_K);
         return;
     }
     // Reassemble by logical chunk number, not atomic reservation order.
-    __shared__ uint32_t sums[8], ids[SIEVE_CAP];
-    __shared__ int delta[128];
+    __shared__ uint32_t sums[8], ids[Layout::cap];
+    __shared__ int delta[Layout::chunks];
     const int chunks = (pos + t + 4096) / 4096;
     const uint32_t desc = tid < chunks ? row[3 + tid] : 0;
     const int logical = sieve_exclusive(desc & 0xffffu, sums);
     if (tid < chunks) delta[tid] = logical - int(desc >> 16);
     __syncthreads();
     for (int j = tid; j < n; j += 256) {
-        const int id = row[SIEVE_IDS + j];
+        const int id = row[Layout::ids + j];
         ids[j + delta[id / 4096]] = id;
     }
     __syncthreads();
-    constexpr int R = SIEVE_CAP / 256;
+    constexpr int R = (Layout::cap + 255) / 256;
     const int first = warp * R * 32 + lane;
     const float* s = scores + (size_t)t * stride;
     uint32_t keys[R];
@@ -198,14 +216,26 @@ __global__ void __launch_bounds__(256) k_sieve_finish(
 } // namespace ncx::dsapp
 
 namespace ncx {
-bool launch_topk_sieve(const float* scores, int stride, int32_t* out, int pos, int T, int k,
+template<bool Long>
+static bool topk_sieve(const float* scores, int stride, int32_t* out, int pos, int T, int k,
                        uint32_t* scratch, size_t words, int sm, cudaStream_t st) {
     using namespace dsapp;
-    if (sm != 89 || k != SIEVE_K || T <= 8 || T > 128 || pos < 16384 || pos > 524288 - T ||
+    if (sm != 89 || k != SIEVE_K || T <= 8 || T > 128 ||
+        pos < (Long ? 524288 : 16384) || pos > SieveLayout<Long>::chunks * 4096 - T ||
         stride < pos + T || !scratch || words < (size_t)T*SIEVE_WORDS) return false;
-    k_sieve_sample<false><<<T, 256, 0, st>>>(scores, stride, pos, scratch);
-    k_sieve_collect<false><<<dim3((pos + T + 4095)/4096, T), 256, 0, st>>>(scores, stride, pos, scratch);
-    k_sieve_finish<<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
+    k_sieve_sample<false, Long><<<T, 256, 0, st>>>(scores, stride, pos, scratch);
+    k_sieve_collect<false, Long><<<dim3((pos + T + 4095)/4096, T), 256, 0, st>>>(scores, stride, pos, scratch);
+    k_sieve_finish<Long><<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
     return true;
+}
+
+bool launch_topk_sieve(const float* scores, int stride, int32_t* out, int pos, int T, int k,
+                       uint32_t* scratch, size_t words, int sm, cudaStream_t st) {
+    return topk_sieve<false>(scores, stride, out, pos, T, k, scratch, words, sm, st);
+}
+
+bool launch_topk_sieve_long(const float* scores, int stride, int32_t* out, int pos, int T, int k,
+                            uint32_t* scratch, size_t words, int sm, cudaStream_t st) {
+    return topk_sieve<true>(scores, stride, out, pos, T, k, scratch, words, sm, st);
 }
 } // namespace ncx

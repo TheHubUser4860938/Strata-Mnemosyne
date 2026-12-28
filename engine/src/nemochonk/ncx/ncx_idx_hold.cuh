@@ -7,7 +7,7 @@ namespace ncx::dsapp {
 enum HoldPass { Dense, Pilot, Bitmap, Replay };
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-template<bool Sample>
+template<bool Sample, bool Long>
 __device__ __forceinline__ void hold_keys(__nv_bfloat16* plane, const __nv_bfloat16* keys, int start, int end, int pos) {
     const int x = (threadIdx.x & 15) * 8;
     #pragma unroll
@@ -17,7 +17,7 @@ __device__ __forceinline__ void hold_keys(__nv_bfloat16* plane, const __nv_bfloa
         int id = min(start + row, end - 1);
         if constexpr (Sample) {
             const uint32_t salt = id * 0x9e3779b9u + pos * 0x85ebca6bu;
-            id = 64*id + (salt >> 26);  // one key in each complete pre-batch stratum
+            id = SieveLayout<Long>::step*id + (salt >> SieveLayout<Long>::shift);
         }
         const auto* src = keys + id*128 + x;
         asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;"
@@ -27,24 +27,24 @@ __device__ __forceinline__ void hold_keys(__nv_bfloat16* plane, const __nv_bfloa
 }
 #endif
 
-template<bool LegacyFtz, HoldPass Pass>
+template<bool LegacyFtz, HoldPass Pass, bool Long = false>
 __global__ void __launch_bounds__(128, 2) k_dsa_indexer_scores_hold(
     const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ w,
     const __nv_bfloat16* __restrict__ keys, float* __restrict__ scores, int pos, int T, float scale,
     const uint32_t* __restrict__ scratch, uint32_t* __restrict__ masks) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     const int start = blockIdx.x * 256, t0 = blockIdx.y * 64;
-    const int end = Pass == Pilot ? pos/64 : pos + min(T, t0 + 64);
+    const int end = Pass == Pilot ? pos/SieveLayout<Long>::step : pos + min(T, t0 + 64);
     if (start >= end) return;
     if constexpr (Pass == Replay) {
         // The previous collector is complete. One bad row needs a dense panel.
         const int row = t0 + threadIdx.x;
         const bool bad = threadIdx.x < 64 && row < T &&
-                         scratch[row*SIEVE_WORDS + 2] - SIEVE_K > unsigned(SIEVE_CAP - SIEVE_K);
+                         !SieveLayout<Long>::accepts(scratch[row*SIEVE_WORDS + 2]);
         if (!__syncthreads_or(bad)) return;
     }
     __shared__ __align__(16) __nv_bfloat16 buf[2][64*136];
-    hold_keys<Pass == Pilot>(buf[0], keys, start, end, pos);
+    hold_keys<Pass == Pilot, Long>(buf[0], keys, start, end, pos);
 
     const int warp = threadIdx.x / 32, r = (threadIdx.x % 32) / 4, c = threadIdx.x % 4;
     const int t = t0 + warp * 16 + r;
@@ -87,7 +87,7 @@ __global__ void __launch_bounds__(128, 2) k_dsa_indexer_scores_hold(
         asm volatile("cp.async.wait_group 0;" ::: "memory");
         // Publish this tile and retire all reads of the other plane before reuse.
         __syncthreads();
-        if (j + 64 < min(start + 256, end)) hold_keys<Pass == Pilot>(buf[plane ^ 1], keys, j + 64, end, pos);
+        if (j + 64 < min(start + 256, end)) hold_keys<Pass == Pilot, Long>(buf[plane ^ 1], keys, j + 64, end, pos);
         if (t0 + warp*16 >= T) continue;  // inactive warps still copy and synchronize
 
         uint32_t flags = 0;
@@ -167,32 +167,34 @@ bool launch_dsa_indexer_scores_hold(const __nv_bfloat16* q, const __nv_bfloat16*
 }
 
 // The pilot, sparse pass and any dense replay must all use the original tile's arithmetic.
-template<bool LegacyFtz>
+template<bool LegacyFtz, bool Long = false>
 static bool indexer_mask(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
                          float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
                          size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
 #if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
     using namespace dsapp;
+    static_assert(!Long || LegacyFtz);
+    constexpr int limit = LegacyFtz ? SieveLayout<Long>::chunks * 4096 : 262144;
     constexpr int targets[] = {__CUDA_ARCH_LIST__};
     if (sizeof(targets) != sizeof(int) || targets[0] != 890 || sm != 89 || heads != 4 || dim != 128 ||
-        k != SIEVE_K || T < 96 || T > 128 || pos < 16384 || pos > (LegacyFtz ? 524288 : 262144) - T ||
+        k != SIEVE_K || T < 96 || T > 128 || pos < (Long ? 524288 : 16384) || pos > limit - T ||
         !work || !scratch || words < (size_t)T*SIEVE_WORDS ||
         ((uintptr_t(q) | uintptr_t(keys) | uintptr_t(work)) & 15)) return false;
-    const int stride = pos + T, pilot_stride = pos/64 - 1 + T;
+    const int stride = pos + T, samples = pos/SieveLayout<Long>::step, pilot_stride = samples - 1 + T;
     const size_t masks = (size_t)((T + 15)/16) * ((stride + 63)/64) * 32;
     if (work_elems < masks || work_elems < (size_t)T*pilot_stride) return false;
 
     const dim3 grid((stride + 255)/256, (T + 63)/64);
-    const dim3 pilot((pos/64 + 255)/256, grid.y);
+    const dim3 pilot((samples + 255)/256, grid.y);
     const float scale = 1.0f / sqrtf(float(dim * heads));
-    k_dsa_indexer_scores_hold<LegacyFtz, Pilot><<<pilot, 128, 0, st>>>(q, w, keys, work, pos, T, scale, nullptr, nullptr);
-    k_sieve_sample<true><<<T, 256, 0, st>>>(work, pilot_stride, pos, scratch);
+    k_dsa_indexer_scores_hold<LegacyFtz, Pilot, Long><<<pilot, 128, 0, st>>>(q, w, keys, work, pos, T, scale, nullptr, nullptr);
+    k_sieve_sample<true, Long><<<T, 256, 0, st>>>(work, pilot_stride, pos, scratch);
     // The rank estimate only proposes a prefix. Never consume omitted scores.
     k_dsa_indexer_scores_hold<LegacyFtz, Bitmap><<<grid, 128, 0, st>>>(
         q, w, keys, scores, pos, T, scale, scratch, reinterpret_cast<uint32_t*>(work));
-    k_sieve_collect<true><<<dim3((stride + 4095)/4096, T), 256, 0, st>>>(work, stride, pos, scratch);
-    k_dsa_indexer_scores_hold<LegacyFtz, Replay><<<grid, 128, 0, st>>>(q, w, keys, scores, pos, T, scale, scratch, nullptr);
-    k_sieve_finish<<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
+    k_sieve_collect<true, Long><<<dim3((stride + 4095)/4096, T), 256, 0, st>>>(work, stride, pos, scratch);
+    k_dsa_indexer_scores_hold<LegacyFtz, Replay, Long><<<grid, 128, 0, st>>>(q, w, keys, scores, pos, T, scale, scratch, nullptr);
+    k_sieve_finish<Long><<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
     return true;
 #else
     return false;
@@ -203,6 +205,12 @@ bool launch_dsa_indexer_bitmap(const __nv_bfloat16* q, const __nv_bfloat16* w, c
                                float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
                                size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
     return indexer_mask<true>(q, w, keys, scores, out, work, work_elems, scratch, words, pos, T, heads, dim, k, sm, st);
+}
+
+bool launch_dsa_indexer_bitmap_long(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
+                                    float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
+                                    size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
+    return indexer_mask<true, true>(q, w, keys, scores, out, work, work_elems, scratch, words, pos, T, heads, dim, k, sm, st);
 }
 
 bool launch_dsa_indexer_widemask(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
