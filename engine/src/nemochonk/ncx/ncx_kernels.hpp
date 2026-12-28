@@ -14,17 +14,6 @@ struct ExpDesc {
     uint16_t flags;       // bit0 w1 fwht128, bit1 w2 fwht128
 };
 
-// Host state for one chunk in one MoE layer. Only the device buffers
-// survive the launch; they are owned by prefill, not by grouped scratch.
-struct ZOnceSlice {
-    const __nv_bfloat16* source;
-    int8_t* q;
-    float* scales;
-    cudaStream_t stream;
-    int rows;
-    int fills = 0, hits = 0;
-};
-
 struct ExpertScratch {
     float* zp = nullptr;  // [T,768]
     float* zh = nullptr;  // [T,768]
@@ -34,7 +23,6 @@ struct ExpertScratch {
     float* y = nullptr;   // [P,768]
     int8_t* aq = nullptr; // [P,8192] activation planes of the second matrix (Ampere int8 expert path, ncx_sm86_experts.cuh)
     float* as = nullptr;  // [P,32] its per-128 scales
-    ZOnceSlice* z_once = nullptr;  // only on a local copy in layer-major prefill
 };
 
 void launch_decode_bf16(int code, const uint8_t* src, int rows, int cols, bool fwht, const uint8_t* e8p,
