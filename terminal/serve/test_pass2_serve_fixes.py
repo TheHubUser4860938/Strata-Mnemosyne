@@ -135,7 +135,7 @@ class TestHy4AndInklingEffortAndWebUI6680(unittest.TestCase):
         self.assertEqual(health["family"], "hy4")
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
-    def test_web_ui_thinking_selector_for_hy4_inkling_and_qwen(self):
+    def test_web_ui_thinking_selector_for_hy4_nemochonk_inkling_and_qwen(self):
         html = (WEB / "index.html").read_text(encoding="utf-8")
         self.assertIn('id="thinking-field"', html)
         self.assertIn('id="show-thinking-row"', html)
@@ -176,6 +176,13 @@ class TestHy4AndInklingEffortAndWebUI6680(unittest.TestCase):
             "  sharedMax: sharedDefaults({thinking:'max', temperature:1, top_p:0.95, top_k:20}),\n"
             "  sharedXhigh: sharedDefaults({thinking:'xhigh', temperature:1, top_p:0.95, top_k:20}),\n"
             "};\n"
+            "health = {model:'nemochonk-ultra', family:'nemochonk'};\n"
+            "syncThinkingUI();\n"
+            "out.nemo = {\n"
+            "  visible: els['s-thinking'].children.filter(b => !b.hidden).map(b => b.dataset.v),\n"
+            "  map: ['none','low','medium','high','xhigh','max'].map(v => thinkingForFamily(v)),\n"
+            "  sharedMax: sharedDefaults({thinking:'max', temperature:1, top_p:1, top_k:0}),\n"
+            "};\n"
             "health = {model:'inkling-2-mini-sq-20', family:'inkling2'};\n"
             "syncThinkingUI();\n"
             "out.inkling = {\n"
@@ -204,6 +211,10 @@ class TestHy4AndInklingEffortAndWebUI6680(unittest.TestCase):
         self.assertEqual(got["hy4"]["map"], ["none", "high", "high", "high", "max", "max"])
         self.assertEqual(got["hy4"]["sharedMax"], {"reasoning_effort": "max"})
         self.assertEqual(got["hy4"]["sharedXhigh"], {"reasoning_effort": "max"})
+
+        self.assertEqual(got["nemo"]["visible"], ["none", "low", "high", "max"])
+        self.assertEqual(got["nemo"]["map"], ["none", "low", "high", "high", "max", "max"])
+        self.assertEqual(got["nemo"]["sharedMax"], {"reasoning_effort": "max"})
 
         # Inkling-2-Mini has its own thinking levels (none = 0, low 0.2, medium 0.7, high 0.9): the selector is shown, like Qwen's
         self.assertFalse(got["inkling"]["fieldHidden"])

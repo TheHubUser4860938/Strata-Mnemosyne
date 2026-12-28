@@ -229,6 +229,12 @@ function resetModelInfo() {
   drawerVersion++;
 }
 function thinkingForFamily(v, family = health && health.family) {
+  if (family === "nemochonk") {
+    if (v === "none" || v === "off") return "none";
+    if (v === "low") return "low";
+    if (v === "medium" || v === "high") return "high";
+    return "max"; // includes xhigh and the web chat default
+  }
   if (family === "hy4") {
     if (v === "none" || v === "no_think" || v === "off") return "none";
     if (v === "max" || v === "xhigh") return "max";
@@ -240,6 +246,7 @@ function thinkingForFamily(v, family = health && health.family) {
 function syncThinkingUI() {
   const fam = health && health.family;
   const isHy4 = fam === "hy4";
+  const isNemo = fam === "nemochonk";
   if ($("thinking-field")) $("thinking-field").hidden = false;
   if ($("show-thinking-row")) $("show-thinking-row").hidden = false;
   const seg = $("s-thinking");
@@ -247,8 +254,9 @@ function syncThinkingUI() {
     seg.classList.toggle("seg--3", isHy4);
     for (const b of seg.children) {
       const v = b.dataset.v;
-      if (v === "low" || v === "medium") b.hidden = isHy4;
-      else if (v === "max") b.hidden = !isHy4;
+      if (v === "low") b.hidden = isHy4;
+      else if (v === "medium") b.hidden = isHy4 || isNemo;
+      else if (v === "max") b.hidden = !isHy4 && !isNemo;
     }
   }
 }
@@ -272,14 +280,18 @@ async function loadHealth() {
     const result = await r.json();
     if (request !== healthEpoch || authBlocked) return;
     if (!result || typeof result !== "object" || result.error) throw new Error("No model information");
+    const familyChanged = health.family !== result.family;
     health = {...result, model:result.model || "strata"};
-    // Inkling-2-Mini: a page that never saved a thinking level starts at the server's own default level (low), not at the Qwen default (high)
-    if (health.family === "inkling2" && typeof settings !== "undefined" && !(store.get("sampling", {}) || {}).thinking) settings.thinking = "low";
+    if (typeof settings !== "undefined" && modelSamplingUntouched(settings)) {
+      const defaults = samplingDefaultsForFamily(health.family);
+      for (const key of ["temperature", "top_p", "top_k", "min_p"]) settings[key] = defaults[key];
+    }
+    if (familyChanged) settings.thinking = initialThinking(store.get("sampling", {}) || {}, health.family);
     renderEmptyChat();
     syncThinkingUI();
     if (!$("scrim").hidden) {
       // A late family change can hide the previously checked radio. Keep a visible tab stop.
-      const current = thinkingForFamily(segValue("s-thinking") || settings.thinking);
+      const current = thinkingForFamily(familyChanged ? settings.thinking : segValue("s-thinking") || settings.thinking);
       for (const b of $("s-thinking").children) b.setAttribute("aria-checked", String(b.dataset.v === current));
       $("esp-row").hidden = !projectionLoaded();
       outputs();
@@ -1442,12 +1454,26 @@ function markdown(text) {
 // fields: the server picks the card's set for the request's thinking state (thinking 1.0 / 0.95 / 20, not thinking
 // 0.7 / 0.8 / 20 with a presence penalty). Before 0.1.45 the page sent 0.6 itself; a stored 0.6 with the other two
 // values untouched counts as "not set" too.
-const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, esp: true, mcp: true, math: false,
+const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, min_p: 0, max: "", seed: "", show: true, esp: true, mcp: true, math: false,
                   chatList: false, chatEdit: false, whileBusy: "wait"};
+const NEMOCHONK_DEFAULTS = {...DEFAULTS, thinking: "max", temperature: 1.0, top_p: 1.0, top_k: 0, min_p: 0.005};
 const OLD_DEFAULT_TEMPERATURE = 0.6;
-function samplingUntouched(s) {
-  const t = +s.temperature;
-  return t === DEFAULTS.temperature && +s.top_p === DEFAULTS.top_p && +s.top_k === DEFAULTS.top_k;
+function samplingDefaultsForFamily(family) {
+  return family === "nemochonk" ? NEMOCHONK_DEFAULTS : DEFAULTS;
+}
+function initialThinking(saved, family) {
+  if (family !== "nemochonk") return saved.thinking || (family === "inkling2" ? "low" : DEFAULTS.thinking);
+  // Older drawers stored High even when the user only changed another setting.
+  // Keep lower levels and remember new NemoChonk choices separately.
+  const legacy = saved.thinking === "high" ? undefined : saved.thinking;
+  return thinkingForFamily(saved.nemoThinking ?? legacy ?? NEMOCHONK_DEFAULTS.thinking, family);
+}
+function samplingUntouched(s, family = health && health.family) {
+  const d = samplingDefaultsForFamily(family);
+  return +s.temperature === d.temperature && +s.top_p === d.top_p && +s.top_k === d.top_k && +(s.min_p ?? d.min_p) === d.min_p;
+}
+function modelSamplingUntouched(s) {
+  return samplingUntouched(s, null) || samplingUntouched(s, "nemochonk");
 }
 let settings = {...DEFAULTS, ...store.get("sampling", {})};
 // Only unversioned settings can contain the old automatic 0.6 default.
@@ -2007,6 +2033,7 @@ async function generateReply(opts = {}) {
     body.temperature = 0;
   } else if (!samplingUntouched(settings)) {
     Object.assign(body, {temperature: +settings.temperature, top_p: +settings.top_p, top_k: +settings.top_k});
+    if (health.family === "nemochonk") body.min_p = +settings.min_p;
   }
   if (settings.seed) body.seed = +settings.seed;
   if (settings.max) body.max_tokens = +settings.max;
@@ -2544,7 +2571,10 @@ function loadDrawer(s = settings) {
   syncThinkingUI();
   const curThink = thinkingForFamily(s.thinking);
   for (const b of $("s-thinking").children) b.setAttribute("aria-checked", String(b.dataset.v === curThink));
+  $("s-topk").min = health.family === "nemochonk" ? 0 : 1;
   $("s-temp").value = s.temperature; $("s-topp").value = s.top_p; $("s-topk").value = s.top_k;
+  $("s-minp").value = s.min_p;
+  $("min-p-field").hidden = health.family !== "nemochonk";
   $("s-max").value = s.max; $("s-seed").value = s.seed;
   $("s-math").setAttribute("aria-checked", String(!!s.math));
   $("s-show").setAttribute("aria-checked", String(!!s.show));
@@ -2574,13 +2604,12 @@ async function loadShared() {
 }
 function sharedDefaults(s) {
   const fam = typeof health !== "undefined" && health ? health.family : null;
-  const eff = fam === "hy4"
-    ? (s.thinking === "none" || s.thinking === "no_think" || s.thinking === "off" ? "none"
-       : (s.thinking === "max" || s.thinking === "xhigh") ? "max" : "high")
-    : (s.thinking === "max" ? "high" : s.thinking);
-  const d = {reasoning_effort: eff};
+  const d = {reasoning_effort: thinkingForFamily(s.thinking, fam)};
   if (!(+s.temperature > 0)) d.temperature = 0;
-  else if (!samplingUntouched(s)) Object.assign(d, {temperature: +s.temperature, top_p: +s.top_p, top_k: +s.top_k});
+  else if (!samplingUntouched(s)) {
+    Object.assign(d, {temperature: +s.temperature, top_p: +s.top_p, top_k: +s.top_k});
+    if (fam === "nemochonk") d.min_p = +s.min_p;
+  }
   if (s.seed) d.seed = +s.seed;
   if (s.max) d.max_tokens = +s.max;
   if (projectionLoaded()) d.experimental_speed_projection = s.esp !== false;
@@ -2609,15 +2638,16 @@ function outputs() {
   $("o-temp").textContent = t === 0 ? tr("drawer.greedy", "0 · greedy") : t.toFixed(2);
   $("o-topp").textContent = (+$("s-topp").value).toFixed(2);
   $("o-topk").textContent = $("s-topk").value;
+  $("o-minp").textContent = (+$("s-minp").value).toFixed(3);
   const sel = segValue("s-thinking");
   $("o-thinking").textContent = sel ? {none: tr("drawer.thinkNone", "answers right away"), low: tr("drawer.thinkLow", "short"),
-    medium: tr("drawer.thinkMedium", "medium"), high: tr("drawer.thinkHigh", "thorough (default)"),
+    medium: tr("drawer.thinkMedium", "medium"), high: health.family === "nemochonk" ? tr("drawer.high", "High") : tr("drawer.thinkHigh", "thorough (default)"),
     max: tr("drawer.thinkMax", "maximum")}[sel] : "";
   const busyMode = segValue("s-busy");
   $("o-busy").textContent = {wait: tr("drawer.busyWaitNote", "Send is off until the answer is done, as before."),
     queue: tr("drawer.busyQueueNote", "Your message waits and goes as soon as the answer is done."),
     interject: tr("drawer.busyInterjectNote", "The answer stops where it is (what is written stays) and your message goes at once. A tool that is running finishes first.")}[busyMode] || "";
-  for (const id of ["s-topp", "s-topk"]) $(id).disabled = t === 0;
+  for (const id of ["s-topp", "s-topk", "s-minp"]) $(id).disabled = t === 0;
   for (const el of document.querySelectorAll("#drawer input[type=range]")) {
     el.style.setProperty("--filled", `${percent(el.valueAsNumber - +el.min, +el.max - +el.min)}%`);
   }
@@ -2643,22 +2673,26 @@ for (const group of [$("s-thinking"), $("s-busy")]) {
     next.click(); next.focus();
   };
 }
-for (const id of ["s-temp", "s-topp", "s-topk"]) $(id).oninput = outputs;
+for (const id of ["s-temp", "s-topp", "s-topk", "s-minp"]) $(id).oninput = outputs;
 for (const id of ["s-math", "s-show", "s-esp", "s-mcp", "s-share", "s-list", "s-edit"]) {
   $(id).onclick = () => $(id).setAttribute("aria-checked", String($(id).getAttribute("aria-checked") !== "true"));
 }
-$("s-reset").onclick = () => loadDrawer(DEFAULTS);
+$("s-reset").onclick = () => loadDrawer(samplingDefaultsForFamily(health.family));
 $("s-apply").onclick = async () => {
   if (chatsLoading || !$("s-max").reportValidity() || !$("s-seed").reportValidity()) return;
   const prev = settings;
   // the list and the edit controls change the messages on the screen: not while an answer is written or something is open
   const locked = !!busy || !!panel;
   settings = {thinking: segValue("s-thinking") || "high", temperature: +$("s-temp").value, top_p: +$("s-topp").value,
-              top_k: +$("s-topk").value, max: $("s-max").value.trim(), seed: $("s-seed").value.trim(),
+              top_k: +$("s-topk").value, min_p: +$("s-minp").value, max: $("s-max").value.trim(), seed: $("s-seed").value.trim(),
               math: checked("s-math"), show: checked("s-show"), esp: checked("s-esp"), mcp: checked("s-mcp"),
               chatList: locked ? !!prev.chatList : checked("s-list"), chatEdit: locked ? !!prev.chatEdit : checked("s-edit"),
               whileBusy: segValue("s-busy") || "wait"};
-  const saved = store.set("sampling", {...settings, samplingVersion:1});
+  const prior = store.get("sampling", {}) || {};
+  const nemo = health.family === "nemochonk";
+  const saved = store.set("sampling", {...settings, samplingVersion:1,
+    thinking: nemo ? prior.thinking : settings.thinking,
+    nemoThinking: nemo ? settings.thinking : prior.nemoThinking});
   const feedback = saved ? tr("drawer.saved", "Chat settings saved") :
     tr("drawer.temporary", "This browser couldn't save your settings. Changes apply in this tab until reload.");
   const mathChanged = settings.math !== prev.math;

@@ -30,21 +30,22 @@ class WebSampling(unittest.TestCase):
     def setUpClass(cls):
         src = APP.read_text(encoding="utf-8")
         cls.defaults = slice_between(src, "const DEFAULTS", "let settings")
+        cls.defaults += slice_between(src, "function thinkingForFamily", "function syncThinkingUI")
         cls.shared = slice_between(src, "function sharedDefaults", "async function saveShared")
         cls.body = slice_between(src, "  if (!(settings.temperature > 0)) {", "  if (settings.seed)")
 
-    def run_js(self, settings: dict, pieces: str):
+    def run_js(self, settings: dict, pieces: str, family=None):
         js = (self.defaults + "function projectionLoaded() { return false; }\n" + self.shared +
-              f"\nconst settings = {json.dumps(settings)};\nconst body = {{}};\n{pieces}\n"
+              f"\nconst health = {{family: {json.dumps(family)}}};\nconst settings = {json.dumps(settings)};\nconst body = {{}};\n{pieces}\n"
               "console.log(JSON.stringify({body, shared: sharedDefaults(settings)}));")
         out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
         return json.loads(out.stdout)
 
-    def sampling(self, **kw):
+    def sampling(self, family=None, **kw):
         s = {"thinking": "high", "temperature": 1.0, "top_p": 0.95, "top_k": 20, "max": "", "seed": "", "esp": True}
         s.update(kw)
-        r = self.run_js(s, self.body)
+        r = self.run_js(s, self.body, family)
         return r["body"], r["shared"]
 
     def test_untouched_sends_nothing(self):
@@ -67,6 +68,38 @@ class WebSampling(unittest.TestCase):
         body, shared = self.sampling(temperature=0)
         self.assertEqual(body, {"temperature": 0})
         self.assertEqual(shared["temperature"], 0)
+
+    def test_nemochonk_reset_and_shared_settings_use_max(self):
+        result = self.run_js({}, 'Object.assign(settings, samplingDefaultsForFamily(health.family));', "nemochonk")
+        self.assertEqual(result["shared"], {"reasoning_effort": "max"})
+
+    def test_nemochonk_migrates_old_default_and_keeps_explicit_choices(self):
+        result = self.run_js({}, """
+          body.levels = [{}, {thinking:"high"}, {thinking:"medium"}, {thinking:"low"}, {thinking:"none"},
+                         {nemoThinking:"high"}, {nemoThinking:"max", thinking:"low"}]
+            .map(s => initialThinking(s, "nemochonk"));
+          body.other = initialThinking({nemoThinking:"max", thinking:"low"}, "qwen4");
+        """, "nemochonk")
+        self.assertEqual(result["body"]["levels"], ["max", "max", "high", "low", "none", "high", "max"])
+        self.assertEqual(result["body"]["other"], "low")
+
+    def test_nemochonk_uses_its_own_sampling_contract(self):
+        body, shared = self.sampling(family="nemochonk", temperature=1.0, top_p=1.0, top_k=0, min_p=0.005)
+        self.assertEqual(body, {})
+        self.assertEqual(shared, {"reasoning_effort": "high"})
+
+        body, shared = self.sampling(family="nemochonk", temperature=0.7, top_p=1.0, top_k=0, min_p=0.02)
+        self.assertEqual(body, {"temperature": 0.7, "top_p": 1.0, "top_k": 0, "min_p": 0.02})
+        self.assertEqual(shared["min_p"], 0.02)
+
+    def test_nemochonk_min_p_slider_is_in_the_chat_settings(self):
+        html = (APP.parent / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="s-minp"', html)
+        self.assertIn('id="min-p-field"', html)
+        src = APP.read_text(encoding="utf-8")
+        self.assertIn('$("s-minp").value = s.min_p', src)
+        self.assertIn('min_p: +$("s-minp").value', src)
+        self.assertIn('$("min-p-field").hidden = health.family !== "nemochonk"', src)
 
     def test_the_old_default_is_shown_as_the_new_one(self):
         src = APP.read_text(encoding="utf-8")
