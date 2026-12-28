@@ -164,6 +164,12 @@ Keep your model paths, context, reserve and other options. Values inside
   them back to BF16. The smaller temporary buffer can leave more room
   for experts at 1M capacity, but the GPU prefix also takes space.
   Q8 can change answers. Remove `NCX_KV_TYPE` to return to BF16.
+* For long prompts with new images, add `"NCX_IMG_SUPER": "1"` to
+  `env` and restart. This lets Nano Ultra batch image and text rows
+  together on the RTX 4090 with staging and `NCX_ROW_FREE` active.
+  It does not enable MTP for new images. Look for `NCX_IMG_SUPER:`
+  in the log to see how many image rows each batch used. Short prompts
+  and DFlash2 keep their existing behavior. Remove the switch to undo.
 * To keep **all persistent BF16 K/V in RAM**, change `STRATA_NCX_KV_RESIDENT`
   to `"host"`, not `"0"` (which keeps K/V on the GPU). The index and
   temporary buffers still use the GPU. Keep `STRATA_NCX_KV_STAGE` at `"1"`.

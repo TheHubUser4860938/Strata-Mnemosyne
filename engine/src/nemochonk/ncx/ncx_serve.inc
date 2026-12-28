@@ -929,9 +929,14 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
 #else
         static const bool serve_super_env = !std::getenv("NCX_SERVE_SUPER") || std::atoi(std::getenv("NCX_SERVE_SUPER")) != 0;
 #endif
-        const bool allow_super_serve = serve_super_env && !has_new_img_tokens && (pp_main_end - o) > tmax;
+        // Super prefill calls embed_rows in prompt order before reordering layer
+        // work. It consumes the same image rows as forward(), even across cuts.
+        const char* img_super = std::getenv("NCX_IMG_SUPER");
+        const bool image_batch = has_new_img_tokens && img_super && std::strcmp(img_super, "1") == 0 &&
+                                 e.row_free && e.nano_ultra() && !e.df_loaded() && !e.peer && !e.cpool;
+        const bool allow_super_serve = serve_super_env && (!has_new_img_tokens || image_batch) && (pp_main_end - o) > tmax;
         // P07/P15: pass allow_super=true ONLY when server super-batching can actually run (never waste ~1.96 GiB of hot experts on unused buffers).
-        const int ppc = has_new_img_tokens ? tmax : e.pp_begin(pp_main_end - o, tmax, allow_super_serve);
+        const int ppc = has_new_img_tokens && !allow_super_serve ? tmax : e.pp_begin(pp_main_end - o, tmax, allow_super_serve);
         auto publish_super_ckpt = [&](int pos_len, std::vector<uint8_t>&& blob, bool ck_mtp_ok, std::vector<uint16_t>&& ck_hprev) {
             if (!prefix_cache || pos_len < 16 || live.size() < (size_t)pos_len) return;
             std::vector<NcxImgSig> c_imgs;
@@ -1013,6 +1018,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                     if (e.prof) { e.pflush(); e.pacc.clear(); e.pmark("super_begin"); }
                     const bool single_round = o == 0 && round_tot == pp_main_end && !has_img &&
                                               e.pack.moe_ids.size() == ncx::PPRoutes::layers;
+                    const size_t image_start = e.img_next;
                     const bool ok = e.prefill_super_chunks(ids.data() + o, rchunks, /*want_last_logits=*/false, &ckpt_blobs, layer_cb, single_round);
                     if (e.prof) {
                         e.pmark("super_end");
@@ -1025,6 +1031,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                     }
                     if (!ok) {
                         // Mid-round STOP: drop unpublished checkpoints and restore clean recurrent state at round start `o`.
+                        e.img_next = image_start;
                         if (o > 0) {
                             ncx_ckpt_restore(e, existing_start ? *existing_start : round_start_snap);
                         } else {
@@ -1034,6 +1041,8 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                         stopped = true;
                         break;
                     }
+                    if (image_batch && e.img_next != image_start)
+                        std::fprintf(stderr, "[ncx] NCX_IMG_SUPER: pos=%d rows=%d image_rows=%zu\n", o, round_tot, e.img_next - image_start);
                     // Round succeeded: feed drafter from d_lm_streams, capture hprev for saved borders, and compute final logits if at end.
                     struct PendCk { int pos_len; size_t blob_idx; bool mtp_ok; std::vector<uint16_t> hprev; };
                     std::vector<PendCk> pend_cks;
