@@ -166,10 +166,14 @@ __global__ void __launch_bounds__(256) k_sieve_collect(
         row[Layout::ids + j++] = start + 16*lane + __ffs(bits) - 1;
 }
 
-template<bool Long, bool RadixCut>
-__device__ __forceinline__ void sieve_finish_row(
+// Keep the original <false> and <true> entries (including the scope of
+// the shared arrays). Only the short bitmap shortcut uses the enum tag.
+enum class SieveFinish { Short = 0, Long = 1, RadixCut };
+template<auto Mode>
+__global__ void __launch_bounds__(256) k_sieve_finish(
     const float* scores, int stride, int32_t* out, int pos, const uint32_t* scratch) {
-    using Layout = SieveLayout<Long>;
+    constexpr auto finish = static_cast<SieveFinish>(Mode);
+    using Layout = SieveLayout<finish == SieveFinish::Long>;
     const int t = blockIdx.x, tid = threadIdx.x, warp = tid/32, lane = tid%32;
     const uint32_t* row = scratch + t * SIEVE_WORDS;
     const int n = row[2];
@@ -202,7 +206,7 @@ __device__ __forceinline__ void sieve_finish_row(
         keys[i] = j < n ? ord_u32(__ldg(s + ids[j])) : 0;
     }
     uint32_t need = SIEVE_K, unused = 0;
-    const uint32_t cut = sieve_kth<R, Layout::step, RadixCut>(keys, first, n, need, unused);
+    const uint32_t cut = sieve_kth<R, 64, finish == SieveFinish::RadixCut>(keys, first, n, need, unused);
     // One lane per 32-ID stripe. A single packed scan gives both the
     // exact number of preceding winners and the tie budget already used.
     uint32_t gt = 0, eq = 0;
@@ -220,19 +224,6 @@ __device__ __forceinline__ void sieve_finish_row(
     for (; gt; gt &= gt - 1)
         out[(size_t)t*SIEVE_K + dst++] = ids[(warp*R + lane)*32 + __ffs(gt) - 1];
 }
-
-template<bool Long>
-__global__ void __launch_bounds__(256) k_sieve_finish(
-    const float* scores, int stride, int32_t* out, int pos, const uint32_t* scratch) {
-    sieve_finish_row<Long, false>(scores, stride, out, pos, scratch);
-}
-
-#if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
-__global__ void __launch_bounds__(256) k_sieve_finish_cut(
-    const float* scores, int stride, int32_t* out, int pos, const uint32_t* scratch) {
-    sieve_finish_row<false, true>(scores, stride, out, pos, scratch);
-}
-#endif
 
 } // namespace ncx::dsapp
 

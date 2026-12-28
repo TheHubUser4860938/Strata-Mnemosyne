@@ -215,7 +215,7 @@ static bool indexer_mask(const __nv_bfloat16* q, const __nv_bfloat16* w, const _
     k_dsa_indexer_scores_hold<LegacyFtz, Replay, Long><<<grid, 128, 0, st>>>(q, w, keys, scores, pos, T, scale, scratch, nullptr);
     if (probe) probe("bm_replay");
     if constexpr (RadixCut)
-        k_sieve_finish_cut<<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
+        k_sieve_finish<SieveFinish::RadixCut><<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
     else
         k_sieve_finish<Long><<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
     if (probe) probe("bm_finish");
