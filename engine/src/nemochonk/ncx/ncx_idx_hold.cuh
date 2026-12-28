@@ -187,14 +187,22 @@ static bool indexer_mask(const __nv_bfloat16* q, const __nv_bfloat16* w, const _
     const dim3 grid((stride + 255)/256, (T + 63)/64);
     const dim3 pilot((samples + 255)/256, grid.y);
     const float scale = 1.0f / sqrtf(float(dim * heads));
+    // Split the existing first-tile profile on aligned 4K prefill chunks.
+    // Replay always launches, but can exit without recomputing scores.
+    const auto probe = Long && pos % 4096 == 0 ? g_probe : nullptr;
     k_dsa_indexer_scores_hold<LegacyFtz, Pilot, Long><<<pilot, 128, 0, st>>>(q, w, keys, work, pos, T, scale, nullptr, nullptr);
     k_sieve_sample<true, Long><<<T, 256, 0, st>>>(work, pilot_stride, pos, scratch);
+    if (probe) probe("bm_pilot");
     // The rank estimate only proposes a prefix. Never consume omitted scores.
     k_dsa_indexer_scores_hold<LegacyFtz, Bitmap><<<grid, 128, 0, st>>>(
         q, w, keys, scores, pos, T, scale, scratch, reinterpret_cast<uint32_t*>(work));
+    if (probe) probe("bm_score");
     k_sieve_collect<true, Long><<<dim3((stride + 4095)/4096, T), 256, 0, st>>>(work, stride, pos, scratch);
+    if (probe) probe("bm_collect");
     k_dsa_indexer_scores_hold<LegacyFtz, Replay, Long><<<grid, 128, 0, st>>>(q, w, keys, scores, pos, T, scale, scratch, nullptr);
+    if (probe) probe("bm_replay");
     k_sieve_finish<Long><<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
+    if (probe) probe("bm_finish");
     return true;
 #else
     return false;
