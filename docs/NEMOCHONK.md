@@ -180,7 +180,10 @@ Keep your model paths, context, reserve and other options. Values inside
   It skips unused uploads, not expert calculations. Waiting can cost
   more than it saves. Look for `NCX_PP_ROUTED:` in the log. In these
   rounds expert lookups count distinct routed experts per layer rather
-  than the whole staging plan. Remove the switch to disable it.
+  than the whole staging plan. `NCX_PP_ROUTED=overlap` uses the same
+  filter but queues work for experts already in VRAM before the CPU
+  waits for routing decisions. Look for `NCX_PP_ROUTED: overlap` in
+  the log. Remove the switch to disable either mode.
 * `NCX_IDX_*` selects scoring and lookup paths by request size. `FAN`
   needs `PAIR`; `EARLY` changes when `SIEVE` starts. `NCX_I8_*` changes
   grouped expert layouts, not K/V precision.

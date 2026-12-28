@@ -4160,7 +4160,8 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
     static const bool nocopy = std::getenv("NCX_PP_NOCOPY") != nullptr;
     static_assert(NEXP == ncx::PPRoutes::experts && TOPK == ncx::PPRoutes::topk);
     const char* route_env = std::getenv("NCX_PP_ROUTED");
-    const bool routed = route_env && std::strcmp(route_env, "1") == 0 && single_round && !nocopy &&
+    const bool route_overlap = route_env && std::strcmp(route_env, "overlap") == 0;
+    const bool routed = (route_overlap || (route_env && std::strcmp(route_env, "1") == 0)) && single_round && !nocopy &&
                         !std::getenv("NCX_X_SKIP") && !std::getenv("NCX_DBG_SKIP") &&
                         row_free && kv_host_only() && empty_stage.capacity_per_plane && !pp_super_had_prev &&
                         !peer && !cpool && !df_loaded() && !prof && !tap_cb && !sub_cb && taps_dir.empty() &&
@@ -4299,7 +4300,7 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
         const int g0 = pp_layer_g0[(size_t)l.moe_slot];
         const int gn = pp_layer_gn[(size_t)l.moe_slot];
         const int copied_before = copied;
-        if (routed) {
+        auto stage_routed = [&]() {
             CK(cudaEventSynchronize(ev_ids));
             if (next_stg != g0 || !routes.gather(h_ids, chunks[0].len, h_cpidx_pin, chunks[1].len)) {
                 std::fprintf(stderr, "[ncx] invalid prefill routes at MoE layer %d\n", l.moe_slot);
@@ -4309,7 +4310,10 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
             issue_end = g0 + gn;  // Never apply this union to the next layer.
             issue_stg();
             issue_stg();
-        }
+        };
+        // Resident experts use device routes on st, not the host list or staging slots.
+        // In overlap mode queue them before the host waits for the route readback.
+        if (routed && !route_overlap) stage_routed();
         const ncx::ExpDesc* d_tab_res = d_pp_res_tab + (size_t)l.moe_slot * NEXP;
         for (int c = 0; c < S; ++c) {
             const int off = chunks[(size_t)c].off;
@@ -4321,6 +4325,7 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
                                                  Tc, TOPK, d_lm_zacc + (size_t)off * LAT, true, st);
         }
         pmark("super_res");
+        if (routed && route_overlap) stage_routed();
 #if defined(STRATA_USE_HIP)
         if (next_stg == 0) { issue_stg(); issue_stg(); }
 #endif
@@ -4385,6 +4390,7 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
     if (staged_bytes) std::fprintf(stderr, "[ncx] KV stage: end=%d bytes=%llu\n", pos, staged_bytes);
     if (routed) std::fprintf(stderr, "[ncx] NCX_PP_ROUTED: rows=%d planned=%d active=%d skipped=%d copied=%d\n",
                              M_tot, planned, active, planned - copied, copied);
+    if (routed && route_overlap) std::fprintf(stderr, "[ncx] NCX_PP_ROUTED: overlap rows=%d\n", M_tot);
     return true;
 }
 
