@@ -16,6 +16,7 @@
 #include "ncx_arch.hpp"
 #include "ncx_prefill_clamp.hpp"
 #include "ncx_pp_routes.hpp"
+#include "ncx_pp_zonce.hpp"
 #include "ncx_cpu_expert.hpp"
 #include "ncx_kernels.hpp"
 #include "ncx_kvarena.hpp"
@@ -4157,6 +4158,23 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
         CK(cudaEventCreateWithFlags(&ev_super_ly[1], cudaEventDisableTiming));
     }
     float* const saved_streams = d_streams;
+    const bool z_once = [&] {
+        const char* v = std::getenv("NCX_PP_ZONCE");
+        if (!v || std::strcmp(v, "1") != 0) return false;
+        // can_free_rows pins serving, Ada, BF16 and single-plane grouped INT8.
+        if (!row_free || !pp_on || !pp_lm_on || !kv_host_only() || !empty_stage.capacity_per_plane ||
+            !st || !d_lm_latent || (reinterpret_cast<uintptr_t>(d_lm_latent) & 15u) ||
+            peer || cpool || df_loaded() || nocopy || prof || ncx::g_probe || tap_cb || sub_cb || !taps_dir.empty())
+            return false;
+        for (const char* key : {"NCX_X_SKIP", "NCX_DBG_SKIP", "NCX_ARCH_CLASS", "NCX_BW", "NCX_I8_NT",
+                                "NCX_EXP_I8", "NCX_EXPERT_INT8", "NCX_NO_GROUPED", "NCX_GROUPED",
+                                "NCX_GROUPED_I8", "NCX_GROUPED_DP4A", "NCX_GROUPED_F16"})
+            if (std::getenv(key)) return false;
+        static_assert(R == 3 && H == 3072 && LAT == 768);
+        return ncx::z_once_fits(chunks, M_tot, pp_super_T, pp_T, saved_streams, d_lm_streams,
+                                (size_t)pp_T * R * H * sizeof(*saved_streams));
+    }();
+    int z_fills = 0, z_hits = 0;
     const int nl = (int)L.size();
     int gdp_idx = 0;
     auto capture_gdp_ckpt = [&](const Layer& l, int c) {
@@ -4265,38 +4283,52 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
             issue_stg();
             issue_stg();
         }
-        const ncx::ExpDesc* d_tab_res = d_pp_res_tab + (size_t)l.moe_slot * NEXP;
-        for (int c = 0; c < S; ++c) {
-            const int off = chunks[(size_t)c].off;
-            const int Tc = chunks[(size_t)c].len;
-            ncx::launch_expert_prep(d_lm_latent + (size_t)off * LAT, Tc, xs, st);
-            ncx::set_expert_rows(Tc);
-            ncx::launch_expert_pairs(d_tab_res, d_lm_ids + (size_t)off * TOPK, nullptr, Tc * TOPK, TOPK, CLAMP, d_e8p, xs, st);
-            ncx::launch_expert_combine_accum_f64(d_tab_res, d_lm_ids + (size_t)off * TOPK, xs.y, d_lm_wts + (size_t)off * TOPK,
-                                                 Tc, TOPK, d_lm_zacc + (size_t)off * LAT, true, st);
-        }
-        pmark("super_res");
-#if defined(STRATA_USE_HIP)
-        if (next_stg == 0) { issue_stg(); issue_stg(); }
-#endif
         size_t off_cnt = 0;
-        for (int gi = g0; gi < g0 + gn; ++gi) {
-            off_cnt += pp_stg_groups[(size_t)gi].gs.size();
-            while (next_stg <= gi) issue_stg();
-            const int h = pp_stg_groups[(size_t)gi].half;
-            CK(cudaStreamWaitEvent(st, ev_cp[h], 0));
-            const ncx::ExpDesc* d_tab_g = d_pp_stg_tabs + (size_t)gi * NEXP;
-            for (int c = 0; c < S; ++c) {
-                const int off = chunks[(size_t)c].off;
-                const int Tc = chunks[(size_t)c].len;
-                ncx::launch_expert_prep(d_lm_latent + (size_t)off * LAT, Tc, xs, st);
-                ncx::set_expert_rows(Tc);
-                ncx::launch_expert_pairs(d_tab_g, d_lm_ids + (size_t)off * TOPK, nullptr, Tc * TOPK, TOPK, CLAMP, d_e8p, xs, st);
-                ncx::launch_expert_combine_accum_f64(d_tab_g, d_lm_ids + (size_t)off * TOPK, xs.y, d_lm_wts + (size_t)off * TOPK,
-                                                     Tc, TOPK, d_lm_zacc + (size_t)off * LAT, false, st);
+        {   // B2 only. B1 overwrites the same latent addresses every layer.
+            ncx::ZOnceSlice slices[ncx::z_once_chunks]{};
+            if (z_once) {
+                auto* q = reinterpret_cast<int8_t*>(saved_streams);
+                auto* scales = reinterpret_cast<float*>(q + (size_t)M_tot * ncx::z_once_q_stride);
+                for (int c = 0; c < S; ++c) {
+                    const auto& ch = chunks[(size_t)c];
+                    const size_t off = (size_t)ch.off;
+                    slices[c] = {d_lm_latent + off * LAT, q + off * ncx::z_once_q_stride,
+                                 scales + off * ncx::z_once_scale_stride, st, ch.len};
+                }
             }
-            CK(cudaEventRecord(ev_comp[h], st));
-            issue_stg();  // queue gi+2 only when its transfers are known
+            ncx::ExpertScratch local = xs;
+            auto& sc = z_once ? local : xs;
+            auto b2_table = [&](const ncx::ExpDesc* tab, bool first) {
+                for (int c = 0; c < S; ++c) {
+                    const size_t off = (size_t)chunks[(size_t)c].off;
+                    const int Tc = chunks[(size_t)c].len;
+                    const auto* ids_c = d_lm_ids + off * TOPK;
+                    ncx::launch_expert_prep(d_lm_latent + off * LAT, Tc, sc, st);
+                    ncx::set_expert_rows(Tc);
+                    if (z_once) sc.z_once = &slices[c];  // only the grouped launcher can consume it
+                    ncx::launch_expert_pairs(tab, ids_c, nullptr, Tc * TOPK, TOPK, CLAMP, d_e8p, sc, st);
+                    ncx::launch_expert_combine_accum_f64(tab, ids_c, sc.y, d_lm_wts + off * TOPK,
+                                                         Tc, TOPK, d_lm_zacc + off * LAT, first, st);
+                }
+            };
+            b2_table(d_pp_res_tab + (size_t)l.moe_slot * NEXP, true);
+            pmark("super_res");
+#if defined(STRATA_USE_HIP)
+            if (next_stg == 0) { issue_stg(); issue_stg(); }
+#endif
+            for (int gi = g0; gi < g0 + gn; ++gi) {
+                off_cnt += pp_stg_groups[(size_t)gi].gs.size();
+                while (next_stg <= gi) issue_stg();
+                const int h = pp_stg_groups[(size_t)gi].half;
+                CK(cudaStreamWaitEvent(st, ev_cp[h], 0));
+                b2_table(d_pp_stg_tabs + (size_t)gi * NEXP, false);
+                CK(cudaEventRecord(ev_comp[h], st));
+                issue_stg();  // queue gi+2 only when its transfers are known
+            }
+            if (z_once) for (const auto& slice : slices) {
+                z_fills += slice.fills;
+                z_hits += slice.hits;
+            }
         }
         if (routed) tier.hits += routes.active - (copied - copied_before);
         else if ((size_t)NEXP > off_cnt) tier.hits += (size_t)NEXP - off_cnt;
@@ -4337,6 +4369,8 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
     pos += M_tot;
     if (n_stg > 0) pp_super_had_prev = true;
     CK(cudaGetLastError());
+    if (z_fills) std::fprintf(stderr, "[ncx] NCX_PP_ZONCE: end=%d rows=%d chunks=%d fills=%d hits=%d\n",
+                              pos, M_tot, S, z_fills, z_hits);
     if (staged_bytes) std::fprintf(stderr, "[ncx] KV stage: end=%d bytes=%llu\n", pos, staged_bytes);
     if (routed) std::fprintf(stderr, "[ncx] NCX_PP_ROUTED: rows=%d planned=%d active=%d skipped=%d copied=%d\n",
                              M_tot, planned, active, planned - copied, copied);

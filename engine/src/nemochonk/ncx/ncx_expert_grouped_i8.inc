@@ -378,13 +378,26 @@ static void launch_i8_chain(const ExpDesc* tab, const int* d_ids, const int* d_p
         cudaFuncSetAttribute(w1, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem1);
         cudaFuncSetAttribute(w2, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem2);
     }
-    if (g_cur_T > g_zq_cap[dev]) {
+    // Only a real single-plane grouped launch can fill the slice. Prep,
+    // short tails and alternate expert paths do not establish readiness.
+    ZOnceSlice* z = sc.z_once;
+    const bool borrow = !X16 && z && g_grouped_i8 == 1 && z->source == sc.z && z->rows == g_cur_T &&
+                        z->stream == st && z->q && z->scales &&
+                        !((reinterpret_cast<uintptr_t>(z->q) | reinterpret_cast<uintptr_t>(z->scales)) & 15);
+    if (!borrow && g_cur_T > g_zq_cap[dev]) {
         if (g_zq[dev]) { cudaFree(g_zq[dev]); cudaFree(g_zs[dev]); }
         g_zq_cap[dev] = std::max(g_cur_T, 1024);
         if (cudaMalloc(&g_zq[dev], (size_t)g_zq_cap[dev] * 3072) != cudaSuccess || cudaMalloc(&g_zs[dev], (size_t)g_zq_cap[dev] * 64) != cudaSuccess) { std::fprintf(stderr, "ncx: grouped i8 latent scratch alloc failed\n"); std::abort(); }
     }
-    k_zq<X16><<<g_cur_T, 192, 0, st>>>(sc.z, g_zq[dev], g_zs[dev]);
-    w1<<<32 * need2, 256, smem1, st>>>(tab, order, wl_e, wl_s, wl_c, ng, g_zq[dev], g_zs[dev], e8p, K10, clamp_scale, sc.aq, sc.as);
+    int8_t* const q = borrow ? z->q : g_zq[dev];
+    float* const scales = borrow ? z->scales : g_zs[dev];
+    if (!borrow || !z->fills) {
+        k_zq<X16><<<g_cur_T, 192, 0, st>>>(sc.z, q, scales);
+        if (borrow) ++z->fills;
+    } else {
+        ++z->hits;
+    }
+    w1<<<32 * need2, 256, smem1, st>>>(tab, order, wl_e, wl_s, wl_c, ng, q, scales, e8p, K10, clamp_scale, sc.aq, sc.as);
     if (g_probe) g_probe("x_w1");
     w2<<<6 * need2, 256, smem2, st>>>(tab, order, wl_e, wl_s, wl_c, ng, sc.aq, sc.as, e8p, sc.y);
     if (g_probe) g_probe("x_w2");
