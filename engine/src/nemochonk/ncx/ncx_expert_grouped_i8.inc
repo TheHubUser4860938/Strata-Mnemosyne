@@ -247,8 +247,41 @@ __global__ void __launch_bounds__(128) k_expert_act_q(const ExpDesc* __restrict_
     if (lane == 0) asc[(size_t)p * 32 + chunk] = sc;
 }
 
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 890
+// Eight lanes per packed row. Each half owns 512 bytes of data and four
+// of the eight scales in the padding, so the two transfers never overlap.
+__device__ __forceinline__ void i8_w2_half(int8_t* sm, const int8_t* aq, const float* asc,
+                                            const int* order, int s0, int cnt, int half) {
+    const int q = threadIdx.x >> 3, l = threadIdx.x & 7;
+    const int bank = half & 1;
+    int8_t* row = sm + q * NCX_I8_XS2;
+    int8_t* dst = row + bank * 512 + l * 16;
+    int8_t* scales = row + 1024 + bank * 16;
+    if (q < cnt) {
+        const size_t p = order[s0 + q];
+        const int8_t* src = aq + p * 4096 + half * 512 + l * 16;
+        #pragma unroll
+        for (int i = 0; i < 512; i += 128) {
+            asm volatile("cp.async.cg.shared.global [%0], [%1], 16;"
+                         :: "r"((uint32_t)__cvta_generic_to_shared(dst + i)), "l"(src + i) : "memory");
+        }
+        if (l == 0) {
+            asm volatile("cp.async.cg.shared.global [%0], [%1], 16;"
+                         :: "r"((uint32_t)__cvta_generic_to_shared(scales)), "l"(asc + p * 32 + half * 4) : "memory");
+        }
+    } else {
+        #pragma unroll
+        for (int i = 0; i < 512; i += 128)
+            *reinterpret_cast<uint4*>(dst + i) = make_uint4(0, 0, 0, 0);
+        if (l == 0) *reinterpret_cast<float4*>(scales) = make_float4(1.f, 1.f, 1.f, 1.f);
+    }
+    __syncwarp();
+    asm volatile("cp.async.commit_group;" ::: "memory");
+}
+#endif
+
 // W2: y[p][r] = dot(row r of w2 (768 x 4096), a_p); 1D expert-major grid (768 / 128) * need2, 256 threads; input staged in tiles of 1024
-template <bool X16, int NT, bool PACK = false>
+template <bool X16, int NT, bool PACK = false, bool PIPE = false>
 __global__ void __launch_bounds__(256) k_i8_w2(const ExpDesc* __restrict__ tab, const int* __restrict__ order, const int* __restrict__ wl_e, const int* __restrict__ wl_s,
                                                 const int* __restrict__ wl_c, const int* __restrict__ ng, const int8_t* __restrict__ aq, const float* __restrict__ asc,
                                                 const uint8_t* __restrict__ e8p, float* __restrict__ y) {
@@ -269,6 +302,13 @@ __global__ void __launch_bounds__(256) k_i8_w2(const ExpDesc* __restrict__ tab, 
     if (d.base == nullptr) return;
     const uint8_t* base = d.base + d.w2off;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3;
+    static_assert(!PIPE || (PACK && NT == 4));
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 890
+    constexpr int STEP = PIPE ? 2 : 4;  // 256-column superblocks per stage
+    if constexpr (PIPE) i8_w2_half(xh, aq, asc, order, s0, cnt, 0);
+#else
+    constexpr int STEP = 4;
+#endif
     if (d.c2 == DC_S3) sm86q::init_s3_lut(lut);
     const int row0 = rtile * 128 + warp * 16 + g;
     const int ntl = (cnt + 7) >> 3;
@@ -278,27 +318,39 @@ __global__ void __launch_bounds__(256) k_i8_w2(const ExpDesc* __restrict__ tab, 
         #pragma unroll
         for (int j = 0; j < 4; ++j) acc[n][j] = 0.f;
     #pragma unroll 1
-    for (int kt = 0; kt < COLS / 1024; ++kt) {
-        __syncthreads();
-        for (int i = threadIdx.x; i < (8 * NT) * 64; i += 256) {  // 16 rows x 64 uint4 per plane
-            const int q = i >> 6, c16 = i & 63;
-            uint4 vh = make_uint4(0, 0, 0, 0), vl = vh;
-            if (q < cnt) {
-                const int8_t* ap = aq + (size_t)order[s0 + q] * (X16 ? 8192 : 4096) + kt * 1024 + c16 * 16;
-                vh = *reinterpret_cast<const uint4*>(ap);
-                if constexpr (X16) vl = *reinterpret_cast<const uint4*>(ap + 4096);
+    for (int kt = 0; kt < COLS / (256 * STEP); ++kt) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 890
+        if constexpr (PIPE) {
+            // Publish this bank and retire all readers of the other bank
+            // before reusing it. No new copies in the final round.
+            asm volatile("cp.async.wait_group 0;" ::: "memory");
+            __syncthreads();
+            if (kt + 1 < COLS / 512) i8_w2_half(xh, aq, asc, order, s0, cnt, kt + 1);
+        } else
+#endif
+        {
+            __syncthreads();
+            for (int i = threadIdx.x; i < (8 * NT) * 64; i += 256) {
+                const int q = i >> 6, c16 = i & 63;
+                uint4 vh = make_uint4(0, 0, 0, 0), vl = vh;
+                if (q < cnt) {
+                    const int8_t* ap = aq + (size_t)order[s0 + q] * (X16 ? 8192 : 4096) + kt * 1024 + c16 * 16;
+                    vh = *reinterpret_cast<const uint4*>(ap);
+                    if constexpr (X16) vl = *reinterpret_cast<const uint4*>(ap + 4096);
+                }
+                *reinterpret_cast<uint4*>(xh + q * NCX_I8_XS2 + c16 * 16) = vh;
+                if constexpr (X16) *reinterpret_cast<uint4*>(xl + q * NCX_I8_XS2 + c16 * 16) = vl;
             }
-            *reinterpret_cast<uint4*>(xh + q * NCX_I8_XS2 + c16 * 16) = vh;
-            if constexpr (X16) *reinterpret_cast<uint4*>(xl + q * NCX_I8_XS2 + c16 * 16) = vl;
+            for (int i = threadIdx.x; i < (8 * NT) * 8; i += 256) {
+                const int q = i >> 3, j = i & 7;
+                xsc[q * SC_PITCH + j] = q < cnt ? asc[(size_t)order[s0 + q] * 32 + kt * 8 + j] : 1.0f;
+            }
+            __syncthreads();
         }
-        for (int i = threadIdx.x; i < (8 * NT) * 8; i += 256) {
-            const int q = i >> 3, j = i & 7;
-            xsc[q * SC_PITCH + j] = q < cnt ? asc[(size_t)order[s0 + q] * 32 + kt * 8 + j] : 1.0f;
-        }
-        __syncthreads();
         #pragma unroll 1
-        for (int s = 0; s < 4; ++s) {
-            const int sbi = kt * 4 + s;
+        for (int u = 0; u < STEP; ++u) {
+            const int sbi = kt * STEP + u;
+            const int s = STEP == 2 ? (sbi & 3) : u;
             if (d.c2 == DC_MX) i8_sb<DC_MX, X16, NT, SC_PITCH>(base, ROWS, COLS, row0, sbi, g, t, lut, e8p, xh, xl, NCX_I8_XS2, s * 256, xsc, s * 2, ntl, acc);
             else if (d.c2 == DC_E8P) i8_sb<DC_E8P, X16, NT, SC_PITCH>(base, ROWS, COLS, row0, sbi, g, t, lut, e8p, xh, xl, NCX_I8_XS2, s * 256, xsc, s * 2, ntl, acc);
             else i8_sb<DC_S3, X16, NT, SC_PITCH>(base, ROWS, COLS, row0, sbi, g, t, lut, e8p, xh, xl, NCX_I8_XS2, s * 256, xsc, s * 2, ntl, acc);
@@ -377,6 +429,29 @@ static void launch_i8_chain(const ExpDesc* tab, const int* d_ids, const int* d_p
         attr_set[dev] = true;
         cudaFuncSetAttribute(w1, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem1);
         cudaFuncSetAttribute(w2, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem2);
+    }
+    if constexpr (!X16 && NT == 4) {
+        static const bool pipe = [] {
+            const char* v = std::getenv("NCX_I8_W2PIPE");
+            return v && std::strcmp(v, "1") == 0;
+        }();
+        // The packed launch already checked SM89. Keep its attribute set
+        // independently: a later call can have a different scale alignment.
+        if (pipe && w2 == k_i8_w2<false, 4, true> &&
+            ((reinterpret_cast<uintptr_t>(sc.aq) | reinterpret_cast<uintptr_t>(sc.as)) & 15) == 0) {
+            static int available[16] = {};
+            auto next = k_i8_w2<false, 4, true, true>;
+            if (!available[dev]) {
+                cudaFuncAttributes a{};
+                available[dev] = cudaFuncGetAttributes(&a, next) == cudaSuccess && a.binaryVersion == 89 && a.ptxVersion == 89 &&
+                                 cudaFuncSetAttribute(next, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem2) == cudaSuccess ? 1 : -1;
+            }
+            if (available[dev] > 0) {
+                w2 = next;
+                static const int logged = std::fprintf(stderr, "[ncx] NCX_I8_W2PIPE: np=%d NT=4 smem2=%zu\n", np, smem2);
+                (void)logged;
+            }
+        }
     }
     if (g_cur_T > g_zq_cap[dev]) {
         if (g_zq[dev]) { cudaFree(g_zq[dev]); cudaFree(g_zs[dev]); }
