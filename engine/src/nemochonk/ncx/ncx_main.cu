@@ -5586,9 +5586,9 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
     pmark("dsa_idx");
     if (sub_cb) { sub_cb("dsa_q", d_dsa_q, (size_t)T * ATT_HEADS * ATT_HD * 2); sub_cb("idx_scoresW", d_idx_w, (size_t)T * IDX_HEADS * 2); if (sparse) { sub_cb("idx_topk", d_idx_topk, (size_t)T * DSA_TOPK * 4); } }
     const void *attn_k = d.kc, *attn_v = d.vc;
+    static const bool mqa_wr = !std::getenv("NCX_MQA_WR") || std::atoi(std::getenv("NCX_MQA_WR")) != 0;
 #if !defined(STRATA_USE_HIP)
-    // Append and selection still use the canonical caches. Only redirect the
-    // attention reads after both incremental copies have been queued on st.
+    // A super-batch needs its mirror for later chunks, including when p0 == 0.
     const size_t bytes = (size_t)(p0 + T) * ATT_HD * sizeof(bf16);
     if (stage && stage->capacity_per_plane && bytes > kv_resident_bytes) {
         bool staged = false;
@@ -5597,12 +5597,27 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             attn_k = stage->keys;
             attn_v = stage->values;
         }
+    } else if (!stage && p0 == 0 && T > HIST_SLOTS && T <= 4096 && !record_hist &&
+               kv_host_only() && kv_stage && kv_type == NcKvType::BF16 && mqa_wr &&
+               arch.sm == 89 && !pack.is_gguf && !prof && !sub_cb &&
+               ((uintptr_t(d_dsa_k) | uintptr_t(d_dsa_v)) & 15u) == 0) {
+        // At position zero the BF16 projections are the entire causal cache.
+        // They stay live on st through MQA. Keep the append above for later
+        // tokens and snapshots, but don't read those rows back over PCIe.
+        const char* first = std::getenv("NCX_KV_FIRST");
+        if (first && std::strcmp(first, "1") == 0) {
+            attn_k = d_dsa_k;
+            attn_v = d_dsa_v;
+            static std::once_flag logged[2];
+            std::call_once(logged[sparse != nullptr], [=] {
+                std::fprintf(stderr, "[ncx] NCX_KV_FIRST: rows=%d sparse=%d\n", T, int(sparse != nullptr));
+            });
+        }
     }
 #else
     (void)stage;
 #endif
     if (prof && stage) pmark("dsa_stage");
-    static const bool mqa_wr = !std::getenv("NCX_MQA_WR") || std::atoi(std::getenv("NCX_MQA_WR")) != 0;
     if (!(mqa_wr && kv_type == NcKvType::BF16 && T > 8 && ncx::launch_mqa_prefill_whole_row(d_dsa_q, (const bf16*)attn_k, (const bf16*)attn_v, sparse, DSA_TOPK, d_dsa_o, p0, T, ATT_HEADS, nc_device_sm_version(0), st))) {
         const size_t need_split_slots = (T <= 8) ? (size_t)T * 32 : ((T <= 16 && p0 + T >= 512) ? (size_t)T * 4 : (size_t)T);
         if (!d_split_o || !d_split_ml || need_split_slots > split_slots_cap) {

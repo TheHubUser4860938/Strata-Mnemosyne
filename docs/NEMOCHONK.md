@@ -158,6 +158,15 @@ Keep your model paths, context, reserve and other options. Values inside
 * The first 16,384 K/V rows stay on the card, rounded to pages. Later rows
   use pinned RAM. The index stays on the GPU. Staging reuses GPU scratch
   for long prompts. Turn staging off too if you turn the split off.
+* To keep **all persistent BF16 K/V in RAM**, change `STRATA_NCX_KV_RESIDENT`
+  to `"host"`, not `"0"` (which keeps K/V on the GPU). The index and
+  temporary buffers still use the GPU. Keep `STRATA_NCX_KV_STAGE` at `"1"`.
+  In this mode, `"NCX_KV_FIRST": "1"` lets the RTX 4090 read the first
+  9–4096 rows directly from the GPU projections during ordinary whole-row
+  prefill. It still writes the cache. Look for `NCX_KV_FIRST:` in the log.
+  Longer staged batches, cached continuations and decode don't use this
+  shortcut. Remove `NCX_KV_FIRST` to test host-only without it, or return
+  `STRATA_NCX_KV_RESIDENT` to `"16384"` to restore the example above.
 * `NCX_IDX_*` selects scoring and lookup paths by request size. `FAN`
   needs `PAIR`; `EARLY` changes when `SIEVE` starts. `NCX_I8_*` changes
   grouped expert layouts, not K/V precision.
