@@ -262,6 +262,8 @@ bool nc_dsa_indexer_scores_pair(const __nv_bfloat16* q, const __nv_bfloat16* w, 
                                 float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t stream);
 bool nc_dsa_indexer_scores_fan(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* k,
                                float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t stream);
+bool nc_dsa_indexer_scores_tail(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* k,
+                                float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t stream);
 #endif
 
 void nc_mqa_attention(const __nv_bfloat16* q,

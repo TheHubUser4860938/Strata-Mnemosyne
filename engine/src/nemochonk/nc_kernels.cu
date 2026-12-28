@@ -2820,6 +2820,35 @@ bool nc_dsa_indexer_scores_pair(const __nv_bfloat16* q, const __nv_bfloat16* w, 
     return false;
 #endif
 }
+
+// Deep prefill leftovers still use vector arithmetic. Share key reads across
+// queries, keeping the full tile's stride for the single selection that follows.
+bool nc_dsa_indexer_scores_tail(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* k,
+                                float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t stream) {
+#if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
+    constexpr int targets[] = {__CUDA_ARCH_LIST__};
+    if (sizeof(targets) != sizeof(int) || targets[0] != 890 || sm != 89 || heads != 4 || dim != 128 ||
+        T < 2 || T > 15 || pos < 524288 || pos > 1048576 - T || ((uintptr_t(q) | uintptr_t(k)) & 15)) return false;
+    const int stride = pos + T;
+    const float scale = 1.0f / sqrtf(float(heads * dim));
+    int t = 0;
+    for (; t + 6 <= T; t += 6) {
+        k_dsa_indexer_scores_pair<true><<<(stride + 15) / 16, 256, 0, stream>>>(
+            q + t * 512, w + t * 4, k, scores + (size_t)t * stride, pos + t, stride, scale);
+    }
+    // The last subgroup ends at pos + T, so PAIR derives the same stride.
+    if (T - t >= 2)
+        return nc_dsa_indexer_scores_pair(q + t * 512, w + t * 4, k, scores + (size_t)t * stride,
+                                           pos + t, T - t, heads, dim, sm, stream);
+    if (t < T) {
+        k_dsa_indexer_scores_vec<<<(stride + 7) / 8, 128, 0, stream>>>(
+            q + t * 512, w + t * 4, k, scores + (size_t)t * stride, pos + t, stride, heads, scale);
+    }
+    return true;
+#else
+    return false;
+#endif
+}
 #endif
 
 // Tensor Core (sm_80+/sm_89/sm_120a) DSA Lightning Indexer prefill scorer:

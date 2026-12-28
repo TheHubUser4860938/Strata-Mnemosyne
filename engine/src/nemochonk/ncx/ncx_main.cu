@@ -5391,6 +5391,10 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_FAN");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_tailfan = [] {
+            const char* v = std::getenv("NCX_IDX_TAILFAN");
+            return v && std::strcmp(v, "1") == 0;
+        }();
         const bool hold_prefill = idx_hold && smv == 89 && stage && p0 >= 131072;
         const bool par_prefill = idx_par && smv == 89 && stage && p0 >= 131072;
         const bool sieve_prefill = idx_sieve && smv == 89 && stage && p0 >= (idx_early ? 65536 : 131072);
@@ -5476,6 +5480,15 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                 std::call_once(log_wide[int(dyn_tile == 64)], [=] {
                     std::fprintf(stderr, "[ncx] NCX_IDX_WIDE: p0=%d rows=%d->%d\n", p0, dyn_tile, tc);
                 });
+            }
+            if (!did_fast_idx && idx_tailfan && long_sieve && idx_tc64 && idx_tc64_long &&
+                batch_scores && !merged && t0 >= batch && dyn_tile < 16 && tc >= 2) {
+                did_fast_idx = nc_dsa_indexer_scores_tail(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD,
+                    d_idx_w + (size_t)t0 * IDX_HEADS, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD, smv, st);
+                if (did_fast_idx) {
+                    static std::once_flag tailfan;
+                    std::call_once(tailfan, [=] { std::fprintf(stderr, "[ncx] NCX_IDX_TAILFAN: p0=%d rows=%d\n", p0 + t0, tc); });
+                }
             }
             if (!did_fast_idx && idx_pair && record_hist && mtp.loaded && !stage && !merged && tc == T &&
                 topk_fast && idx_fast && p0 >= 131072 && T >= 2 && T <= 8) {
