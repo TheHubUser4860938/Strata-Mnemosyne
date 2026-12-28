@@ -523,7 +523,12 @@ ncx::MtpProxyResult Engine::mtp_draft_step(const int* tok_or_null, int cell_pos,
             cudaGraph_t g = nullptr;
             CK(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
             if (graph_io) upload();
+            // Expert probes run during capture, not replay. Their internal
+            // events cannot be timed by the next target forward's pflush().
+            const bool was_prof = prof;
+            prof = false;
             mtp_step_graph_body(h_in, h_out, reuse_row);
+            prof = was_prof;
             if (graph_io) download();
             CK(cudaStreamEndCapture(st, &g));
             CK(cudaGraphInstantiate(ge, g, 0));
