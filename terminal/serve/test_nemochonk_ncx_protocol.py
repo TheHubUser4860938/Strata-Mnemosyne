@@ -110,6 +110,29 @@ class NcxStart(unittest.TestCase):
             self.start(NCX_INFO + " kv_stage=1", STRATA_NCX_KV_STAGE="1")
         self.assertEqual(str(self.start(info + " kv_stage=1", **opts)["kv_stage"]), "1")
 
+    def test_small_split_requires_explicit_prefix_and_stage(self):
+        info = NCX_INFO + " kv_resident=4096"
+        for stage in ("0", "1"):
+            opts = {"STRATA_NCX_KV_RESIDENT": "4096", "STRATA_NCX_KV_STAGE": stage}
+            with self.subTest(stage=stage):
+                got = self.start(info + f" kv_stage={stage}", **opts)
+                self.assertEqual(str(got["kv_resident"]), "4096")
+                self.assertEqual(str(got["kv_stage"]), stage)
+            for reported in ("", " kv_stage=" + ("0" if stage == "1" else "1")):
+                with self.subTest(stage=stage, reported=reported), self.assertRaisesRegex(server.EngineDied, "STRATA_NCX_KV_STAGE"):
+                    self.start(info + reported, **opts)
+        for suffix in ("", " kv_resident=0 kv_stage=0", " kv_resident=16384 kv_stage=0"):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(server.EngineDied, "STRATA_NCX_KV_RESIDENT"):
+                self.start(NCX_INFO + suffix, STRATA_NCX_KV_RESIDENT="4096")
+
+    def test_split_allowlist_preserves_legacy_confirmation(self):
+        for prefix in ("16384", "32768"):
+            self.start(NCX_INFO + f" kv_resident={prefix}", STRATA_NCX_KV_RESIDENT=prefix)
+        with self.assertRaisesRegex(server.EngineDied, "STRATA_NCX_KV_RESIDENT"):
+            self.start(NCX_INFO + " kv_resident=8192 kv_stage=0", STRATA_NCX_KV_RESIDENT="8192")
+        with self.assertRaisesRegex(server.EngineDied, "STRATA_NCX_KV_STAGE"):
+            self.start(NCX_INFO + " kv_resident=4096 kv_stage=2", STRATA_NCX_KV_RESIDENT="4096", STRATA_NCX_KV_STAGE="2")
+
 
 class ContextMemoryError(unittest.TestCase):
     """P08: ERR context_memory returns a clear ValueError without marking the engine dead."""

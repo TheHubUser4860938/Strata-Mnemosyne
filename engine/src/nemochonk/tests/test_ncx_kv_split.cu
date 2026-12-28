@@ -22,10 +22,10 @@ static CUresult CUDAAPI fail_host(CUmemGenericAllocationHandle* h, size_t size,
     return real_create(h, size, prop, flags);
 }
 
-void test_growth_failure() {
+void test_growth_failure(size_t prefix) {
     ncx::KvArena arena;
     assert(arena.init(0, capacity));
-    assert(arena.add(512, 16384) && arena.add(index_row));
+    assert(arena.add(512, prefix) && arena.add(index_row));
     const size_t expected = arena.device_bytes_needed(capacity);
     auto& api = const_cast<NcVmmApi&>(NcVmmApi::get());
     real_create = api.create;
@@ -33,7 +33,7 @@ void test_growth_failure() {
     bool ok = arena.ensure(capacity);
     api.create = real_create;
     assert(!ok && arena.host_failure() && arena.host_bytes() == 0);
-    assert(arena.mapped_bytes() == 16384 * 512);
+    assert(arena.mapped_bytes() == prefix * 512);
     assert(arena.device_bytes_needed(capacity) == expected - arena.mapped_bytes());
     assert(arena.ensure(capacity) && !arena.host_failure());
     assert(arena.mapped_bytes() - arena.host_bytes() == expected);
@@ -60,10 +60,10 @@ void test_growth_failure() {
 
 // Use the same VAs for two different layers. An old extent must never
 // suppress a copy for the next layer or a subsequent, shorter request.
-void test_stage() {
+void test_stage(size_t prefix) {
     ncx::KvArena a;
     assert(a.init(0, capacity));
-    constexpr size_t row = 512, prefix = 16384, bytes = capacity * row;
+    constexpr size_t row = 512, bytes = capacity * row;
     auto* k = static_cast<uint8_t*>(a.add(row, prefix));
     auto* v = static_cast<uint8_t*>(a.add(row, prefix));
     assert(k && v && a.ensure(capacity) && a.host_bytes() > 0);
@@ -75,6 +75,7 @@ void test_stage() {
     assert(cudaMalloc(&scratch, total) == cudaSuccess);
     const size_t first = (prefix + 1) * row;
     std::vector<uint8_t> result(bytes);
+    assert(cudaMemsetAsync(scratch, 0xcc, total, st) == cudaSuccess);
     for (int layer : {1, 2}) {
         ncx::KvStage stage{scratch, scratch + bytes, bytes};
         bool staged = true;
@@ -82,6 +83,14 @@ void test_stage() {
         assert(cudaMemsetAsync(k, layer, bytes, st) == cudaSuccess);
         assert(cudaMemsetAsync(v, layer + 10, bytes, st) == cudaSuccess);
         assert(stage.extend(k, v, first, st, staged) == cudaSuccess && staged);
+        auto verify = [&](size_t n) {
+            for (int plane : {0, 1}) {
+                assert(cudaMemcpyAsync(result.data(), scratch + plane * bytes, n, cudaMemcpyDeviceToHost, st) == cudaSuccess);
+                assert(cudaStreamSynchronize(st) == cudaSuccess);
+                for (size_t i = 0; i < n; ++i) assert(result[i] == layer + 10 * plane + (i >= first));
+            }
+        };
+        verify(first); // The first crossing must include the whole device prefix.
         // Reserve both complete planes, not just the rows copied so far.
         float* scores = stage.score_space(total, capacity, 64);
         assert(reinterpret_cast<uint8_t*>(scores) == scratch + 2 * bytes);
@@ -98,11 +107,7 @@ void test_stage() {
         assert(cudaMemcpyAsync(result.data(), scores, score_bytes, cudaMemcpyDeviceToHost, st) == cudaSuccess);
         assert(cudaStreamSynchronize(st) == cudaSuccess);
         for (size_t i = 0; i < score_bytes; ++i) assert(result[i] == 0xa5);
-        for (int plane : {0, 1}) {
-            assert(cudaMemcpyAsync(result.data(), scratch + plane * bytes, bytes, cudaMemcpyDeviceToHost, st) == cudaSuccess);
-            assert(cudaStreamSynchronize(st) == cudaSuccess);
-            for (size_t i = 0; i < bytes; ++i) assert(result[i] == layer + 10 * plane + (i >= first));
-        }
+        verify(bytes);
     }
     assert(cudaFree(scratch) == cudaSuccess);
     assert(cudaStreamDestroy(st) == cudaSuccess);
@@ -223,7 +228,7 @@ void test_split(size_t row, size_t prefix) {
 
     grow(0);
     grow(1);
-    grow((edge - g) / row);
+    if (edge > g) grow((edge - g) / row);
     grow(marker - 1);
     grow(marker);
     if (split_row > marker) {
@@ -265,8 +270,17 @@ void test_split(size_t row, size_t prefix) {
 
 int main() {
     assert(cudaSetDevice(0) == cudaSuccess && cudaFree(nullptr) == cudaSuccess);
-    test_growth_failure();
-    test_stage();
+    ncx::KvArena arena;
+    assert(arena.init(0, capacity) && arena.granule());
+    if ((4096 * 512) % arena.granule() == 0) {
+        test_growth_failure(4096);
+        test_stage(4096);
+        test_split(512, 4096);
+    } else {
+        std::puts("4096-row BF16 split unsupported at this granularity");
+    }
+    test_growth_failure(16384);
+    test_stage(16384);
     for (size_t row : {512u, 272u})
         for (size_t prefix : {0u, 16384u, 32768u}) test_split(row, prefix);
 }

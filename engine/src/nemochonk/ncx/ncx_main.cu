@@ -1827,10 +1827,11 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
     }
     const char* split = std::getenv("STRATA_NCX_KV_RESIDENT");
     if (split && std::strcmp(split, "0") != 0) {
-        const int resident = std::strcmp(split, "16384") == 0 ? 16384 :
+        const int resident = std::strcmp(split, "4096") == 0 ? 4096 :
+                             std::strcmp(split, "16384") == 0 ? 16384 :
                              std::strcmp(split, "32768") == 0 ? 32768 : 0;
         if (!resident) {
-            std::fprintf(stderr, "[ncx] STRATA_NCX_KV_RESIDENT must be 0, 16384 or 32768\n");
+            std::fprintf(stderr, "[ncx] STRATA_NCX_KV_RESIDENT must be 0, 4096, 16384 or 32768\n");
             return false;
         }
         if (ctx <= resident || !kv_elastic || peer_dev >= 0 ||
@@ -1843,6 +1844,11 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
         const size_t g = kv_arena.granule();
         const size_t row = nc_kv_row_bytes(ATT_HD, kv_type);
         const size_t edge = ((size_t)resident * row + g - 1) / g * g;
+        // The small split must end at the first 4096-row chunk, not a later page.
+        if (resident == 4096 && (kv_type != NcKvType::BF16 || edge != (size_t)resident * row)) {
+            std::fprintf(stderr, "[ncx] STRATA_NCX_KV_RESIDENT=4096 requires page-aligned BF16 K/V\n");
+            return false;
+        }
         if ((size_t)ctx <= edge / row) {
             std::fprintf(stderr, "[ncx] context does not extend beyond the page-rounded K/V prefix\n");
             return false;
