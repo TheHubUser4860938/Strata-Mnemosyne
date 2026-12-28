@@ -82,9 +82,25 @@ __device__ __forceinline__ void sb_decode8(int code, const SbRaw& r, float (&w)[
     }
 }
 
-template <int GPCV>
+#if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__) && !defined(STRATA_USE_HIP)
+// A distinct tag keeps the existing integer specializations, including
+// those shared with IQ and DP4A, on the original path.
+enum class GroupTile { Scan32 = 32 };
+
+static __device__ __forceinline__ unsigned group_scan_inclusive(unsigned x) {
+    #pragma unroll
+    for (int d = 1; d < 32; d *= 2) {
+        const unsigned prev = __shfl_up_sync(0xffffffffu, x, d);
+        if ((threadIdx.x & 31) >= d) x += prev;
+    }
+    return x;
+}
+#endif
+
+template <auto Tile>
 __global__ void k_group_pairs_t(const ExpDesc* __restrict__ tab, const int* __restrict__ ids, const int* __restrict__ pl, int np, int* __restrict__ order, int* __restrict__ wl_e, int* __restrict__ wl_s,
                               int* __restrict__ wl_c, int* __restrict__ ng_out) {
+    constexpr int GPCV = int(Tile);
     __shared__ int cnt[512], start[512], fill[512], gstart[512];
     const int tid = threadIdx.x;
     for (int e = tid; e < 512; e += blockDim.x) { cnt[e] = 0; fill[e] = 0; }
@@ -94,6 +110,35 @@ __global__ void k_group_pairs_t(const ExpDesc* __restrict__ tab, const int* __re
         if (tab[e].base != nullptr) atomicAdd(&cnt[e], 1);
     }
     __syncthreads();
+#if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__) && !defined(STRATA_USE_HIP)
+    if constexpr (std::is_same_v<decltype(Tile), GroupTile>) {
+        // Low half: pairs. High half: tiles rounded up per expert.
+        // Both totals are bounded by np <= 40960, so the two exclusive
+        // prefix sums cannot carry or borrow across the 16-bit boundary.
+        __shared__ unsigned offsets[16];
+        unsigned local = 0;
+        if (tid < 512) {
+            const unsigned n = cnt[tid];
+            const unsigned x = n | (((n + GPCV - 1) / GPCV) << 16);
+            const unsigned sum = group_scan_inclusive(x);
+            local = sum - x;
+            if ((tid & 31) == 31) offsets[tid / 32] = sum;
+        }
+        __syncthreads();
+        if (tid < 32) {
+            const unsigned x = tid < 16 ? offsets[tid] : 0;
+            const unsigned sum = group_scan_inclusive(x);
+            if (tid < 16) offsets[tid] = sum - x;
+            if (tid == 15) *ng_out = sum >> 16;
+        }
+        __syncthreads();
+        if (tid < 512) {
+            const unsigned prefix = offsets[tid / 32] + local;
+            start[tid] = prefix & 0xffffu;
+            gstart[tid] = prefix >> 16;
+        }
+    } else
+#endif
     if (tid == 0) {
         int s = 0, g = 0;
         for (int e = 0; e < 512; ++e) {
@@ -262,9 +307,19 @@ static GroupedScratch g_gs[16];
 static bool g_grouped_attr[16] = {};
 #include "ncx_expert_grouped_dp4a.inc"
 
+#if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__) && !defined(STRATA_USE_HIP)
+static bool use_group_scan(bool requested, int sm, int dev, int nt, int k, int np) {
+    constexpr int targets[] = {__CUDA_ARCH_LIST__};
+    return requested && sizeof(targets) == sizeof(int) && targets[0] == 890 &&
+           dev == 0 && sm == 89 && g_grouped_i8 == 1 && nt == 4 && k == 10 &&
+           g_cur_T >= 768 && g_cur_T <= 4096 && np > 0 && np <= g_cur_T * 10 &&
+           !std::getenv("NCX_I8_NT");
+}
+#endif
+
 // true when the grouped path ran
 static bool launch_expert_pairs_grouped(const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale, const uint8_t* e8p,
-                                        ExpertScratch& sc, cudaStream_t st) {
+                                        ExpertScratch& sc, cudaStream_t st, bool scan_groups) {
     // The choice must not depend on how many pairs one launch holds (pool prefill splits a chunk into resident / scratch groups whose sizes change with the pool state):
     // that made the same pair TF32 in one run and dp4a in another (plain vs drafted prefill, golden md5). Rows of the call decide: chunks of >= 32 rows only, never decode windows.
     const bool dp4a = g_grouped_dp4a && sc.aq && sc.as;
@@ -340,8 +395,17 @@ static bool launch_expert_pairs_grouped(const ExpDesc* tab, const int* d_ids, co
         static const int nt_env = std::getenv("NCX_I8_NT") ? std::atoi(std::getenv("NCX_I8_NT")) : 0;
         int nt = nt_env > 0 ? nt_env : (g_cur_T < 768 ? 2 : 4);  // 4 n-tiles (32 pairs per item): kbench 5090 T=1024 1212 us vs 1684 (2) vs 1752 (8)
         if (g_grouped_i8 >= 2 && nt > 4) nt = 4;  // two planes of 64 pairs would not fit in shared memory
+        bool scanned = false;
+#if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
+        if (use_group_scan(scan_groups, dev_sm, gdev, nt, K10, np)) {
+            k_group_pairs_t<GroupTile::Scan32><<<1, 1024, 0, st>>>(tab, d_ids, d_pairs, np, gs.order, gs.wl, gs.wl + gs.cap2, gs.wl + 2 * gs.cap2, gs.ng);
+            scanned = true;
+            static const int logged = std::fprintf(stderr, "[ncx] NCX_I8_GROUPSCAN: rows=%d pairs=%d tile=32\n", g_cur_T, np);
+            (void)logged;
+        }
+#endif
 #define NCX_I8_GO(NTV)                                                                                                                                       \
-    k_group_pairs_t<8 * NTV><<<1, 1024, 0, st>>>(tab, d_ids, d_pairs, np, gs.order, gs.wl, gs.wl + gs.cap2, gs.wl + 2 * gs.cap2, gs.ng);                     \
+    if (!scanned) k_group_pairs_t<8 * NTV><<<1, 1024, 0, st>>>(tab, d_ids, d_pairs, np, gs.order, gs.wl, gs.wl + gs.cap2, gs.wl + 2 * gs.cap2, gs.ng);      \
     if (g_grouped_i8 >= 2) launch_i8_chain<true, NTV>(tab, d_ids, d_pairs, np, K10, clamp_scale, e8p, sc, gs.order, wl_e, wl_s, wl_c, gs.ng, need2, st);     \
     else launch_i8_chain<false, NTV>(tab, d_ids, d_pairs, np, K10, clamp_scale, e8p, sc, gs.order, wl_e, wl_s, wl_c, gs.ng, need2, st);
         if (nt >= 8) { NCX_I8_GO(8) }

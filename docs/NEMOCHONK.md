@@ -196,6 +196,10 @@ Keep your model paths, context, reserve and other options. Values inside
 * `HEAT_DENSE` needs `POOL_HEAT`. `MISS_TAIL` also needs `ROUTE_FIRST`
   and eligible misses. `ROW_FREE` requires staging and the grouped INT8
   path. Leave `NCX_BW` and `NCX_I8_NT` unset for it.
+* `NCX_I8_GROUPSCAN=1` tests a parallel count of expert work on the
+  single RTX 4090 build. It needs `ROW_FREE` and an Ultra pool prefill
+  chunk of 768–4096 rows. It doesn't change which experts run. Look
+  for `NCX_I8_GROUPSCAN:` in the log. Remove the switch to disable it.
 * To compare draft transfers, change only `NCX_MTP_IO` to `"0"` and
   restart. With `"1"`, look for `NCX_MTP_IO: replayed captured transfers`
   in the new log. A switch by itself doesn't prove it ran. The Monitor's

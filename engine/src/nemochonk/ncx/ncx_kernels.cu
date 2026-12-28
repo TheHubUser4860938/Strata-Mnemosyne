@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 #include "ncx_hip_dpp.cuh"  // RDNA2: register-file lane exchanges (bit-identical)
 
@@ -828,6 +829,10 @@ __global__ void k_expert_iq_w2(const ExpDesc* __restrict__ tab, const int* __res
 // run the pairs in d_pairs[0..np) (or all T*K10 pairs when d_pairs == nullptr); tab is indexed by expert id
 void launch_expert_pairs(const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale,
                          const uint8_t* e8p, ExpertScratch& sc, cudaStream_t st) {
+    launch_expert_pool_pairs(tab, d_ids, d_pairs, np, K10, clamp_scale, e8p, sc, st, false);
+}
+void launch_expert_pool_pairs(const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale,
+                              const uint8_t* e8p, ExpertScratch& sc, cudaStream_t st, bool scan_groups) {
     if (np <= 0) return;
     static const int x_skip = std::getenv("NCX_X_SKIP") ? std::atoi(std::getenv("NCX_X_SKIP")) : 0;  // sp-moe experiment: 1 = skip the expert kernels (garbage output, upper bound of what a faster kernel can give)
     if (x_skip == 1) return;
@@ -854,7 +859,7 @@ void launch_expert_pairs(const ExpDesc* tab, const int* d_ids, const int* d_pair
         return;
     }
     if (!g_grouped_dp4a && launch_expert_pairs_grouped_h(tab, d_ids, d_pairs, np, K10, clamp_scale, e8p, sc, st)) return;
-    if (launch_expert_pairs_grouped(tab, d_ids, d_pairs, np, K10, clamp_scale, e8p, sc, st)) return;
+    if (launch_expert_pairs_grouped(tab, d_ids, d_pairs, np, K10, clamp_scale, e8p, sc, st, scan_groups)) return;
     if (g_probe) g_probe("x_prep");
     if (g_expert_i8 && sc.aq && sc.as) {
 #if defined(STRATA_USE_HIP)

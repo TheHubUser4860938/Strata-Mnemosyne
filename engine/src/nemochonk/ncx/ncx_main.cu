@@ -1770,6 +1770,18 @@ struct Engine {
                !std::getenv("NCX_BW") && !std::getenv("NCX_I8_NT");
 #endif
     }
+    bool scan_groups = false;
+    bool can_scan_groups() const {
+        // row_free already requires single-device Ada, serving, default NT
+        // and single-plane grouped INT8. Further restrict this to Nano Ultra.
+        const char* v = std::getenv("NCX_I8_GROUPSCAN");
+        if (!row_free || !v || std::strcmp(v, "1") != 0 || pack.is_gguf) return false;
+        const auto* model = pack.manifest.get("architecture");
+        const auto* tier = pack.manifest.get("tier");
+        return model && model->str == "nemochonk_mistral5_nano_95b_a7b" && tier && tier->str == "ultra" &&
+               pack.layer_ids.size() == 44 && pack.n_experts == 512 && pack.moe_ids.size() == 28 &&
+               pack.experts.size() == 28 * 512;
+    }
     bool load(const std::string& path, int ctx, int tmax, bool serving);
     void setup_experts();
     void run_moe_pool(Layer& l, int T, int phase = 0, bool ids_posted = false);  // phase 0: all at once; 1: request the router ids, 3: classify + start the copies, 2: finish (decode copy overlap)
@@ -2008,6 +2020,7 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
             }
         }
         row_free = can_free_rows(serving);
+        scan_groups = can_scan_groups();
         plan_total_gib = p.total;
         std::fprintf(stderr, "[ncx] PLAN: context %.2f + trunk %.2f + state %.2f (kv_max %.2f%s) + scratch %.2f + experts %.2f (%s%s) = %.2f GiB of budget %.2f GiB\n", p.ctx_gib, p.trunk,
                      p.state, p.kv_max, p.elastic_kv ? " elastic" : "", p.scratch, p.experts, p.full ? "full" : "pool ", p.full ? "" : std::to_string(p.nslots).c_str(), p.total, p.budget);
@@ -4272,7 +4285,7 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
             const int Tc = chunks[(size_t)c].len;
             ncx::launch_expert_prep(d_lm_latent + (size_t)off * LAT, Tc, xs, st);
             ncx::set_expert_rows(Tc);
-            ncx::launch_expert_pairs(d_tab_res, d_lm_ids + (size_t)off * TOPK, nullptr, Tc * TOPK, TOPK, CLAMP, d_e8p, xs, st);
+            ncx::launch_expert_pool_pairs(d_tab_res, d_lm_ids + (size_t)off * TOPK, nullptr, Tc * TOPK, TOPK, CLAMP, d_e8p, xs, st, scan_groups);
             ncx::launch_expert_combine_accum_f64(d_tab_res, d_lm_ids + (size_t)off * TOPK, xs.y, d_lm_wts + (size_t)off * TOPK,
                                                  Tc, TOPK, d_lm_zacc + (size_t)off * LAT, true, st);
         }
@@ -4292,7 +4305,7 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
                 const int Tc = chunks[(size_t)c].len;
                 ncx::launch_expert_prep(d_lm_latent + (size_t)off * LAT, Tc, xs, st);
                 ncx::set_expert_rows(Tc);
-                ncx::launch_expert_pairs(d_tab_g, d_lm_ids + (size_t)off * TOPK, nullptr, Tc * TOPK, TOPK, CLAMP, d_e8p, xs, st);
+                ncx::launch_expert_pool_pairs(d_tab_g, d_lm_ids + (size_t)off * TOPK, nullptr, Tc * TOPK, TOPK, CLAMP, d_e8p, xs, st, scan_groups);
                 ncx::launch_expert_combine_accum_f64(d_tab_g, d_lm_ids + (size_t)off * TOPK, xs.y, d_lm_wts + (size_t)off * TOPK,
                                                      Tc, TOPK, d_lm_zacc + (size_t)off * LAT, false, st);
             }
@@ -4728,10 +4741,10 @@ void Engine::pool_group(const std::vector<int>& experts, const std::vector<std::
     }
     const int prefix = npairs - tail_pairs;
     ncx::set_expert_rows(T);
-    ncx::launch_expert_pairs(d_tab, d_topk_ids, d_pairs, prefix, TOPK, CLAMP, d_e8p, xs, st);
+    ncx::launch_expert_pool_pairs(d_tab, d_topk_ids, d_pairs, prefix, TOPK, CLAMP, d_e8p, xs, st, scan_groups);
     if (split_tail) {
         CK(cudaStreamWaitEvent(st, ev_copy, 0));
-        ncx::launch_expert_pairs(d_tab, d_topk_ids, d_pairs + prefix, tail_pairs, TOPK, CLAMP, d_e8p, xs, st);
+        ncx::launch_expert_pool_pairs(d_tab, d_topk_ids, d_pairs + prefix, tail_pairs, TOPK, CLAMP, d_e8p, xs, st, scan_groups);
         static std::once_flag log_tail;
         std::call_once(log_tail, [prefix, tail_pairs, T] {
             std::fprintf(stderr, "[ncx] NCX_MISS_TAIL: prefix=%d tail=%d rows=%d\n", prefix, tail_pairs, T);
