@@ -85,10 +85,11 @@ void test_growth_failure(size_t prefix) {
 
 // Use the same VAs for two different layers. An old extent must never
 // suppress a copy for the next layer or a subsequent, shorter request.
+template<size_t row = 512>
 void test_stage(size_t prefix) {
     ncx::KvArena a;
     assert(a.init(0, capacity));
-    constexpr size_t row = 512, bytes = capacity * row;
+    constexpr size_t bytes = capacity * row;
     auto* k = static_cast<uint8_t*>(prefix ? a.add(row, prefix) : a.add_host(row));
     auto* v = static_cast<uint8_t*>(prefix ? a.add(row, prefix) : a.add_host(row));
     assert(k && v && a.ensure(capacity) && a.host_bytes() > 0);
@@ -99,11 +100,14 @@ void test_stage(size_t prefix) {
     constexpr size_t score_bytes = 64 * capacity * sizeof(float);
     constexpr size_t total = 2 * bytes + score_bytes;
     assert(cudaMalloc(&scratch, total) == cudaSuccess);
-    const size_t first = (prefix + 1) * row;
+    // Include the row crossing the rounded device boundary for packed Q8.
+    const size_t edge = (prefix * row + a.granule() - 1) / a.granule() * a.granule();
+    const size_t first = (edge / row + 1) * row;
+    assert(first < bytes);
     std::vector<uint8_t> result(bytes);
     assert(cudaMemsetAsync(scratch, 0xcc, total, st) == cudaSuccess);
     for (int layer : {1, 2}) {
-        ncx::KvStage stage{scratch, scratch + bytes, bytes};
+        ncx::KvStage stage{scratch, scratch + bytes, bytes, 0, row};
         bool staged = true;
         assert(stage.extend(k, v, bytes + row, st, staged) == cudaSuccess && !staged);
         assert(cudaMemsetAsync(k, layer, bytes, st) == cudaSuccess);
@@ -383,6 +387,7 @@ int main() {
     }
     test_growth_failure(16384);
     test_stage(16384);
+    test_stage<272>(16384);
     for (size_t row : {512u, 272u})
         for (size_t prefix : {0u, 16384u, 32768u}) test_split(row, prefix);
 }

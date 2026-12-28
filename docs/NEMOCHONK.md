@@ -158,6 +158,12 @@ Keep your model paths, context, reserve and other options. Values inside
 * The first 16,384 K/V rows stay on the card, rounded to pages. Later rows
   use pinned RAM. The index stays on the GPU. Staging reuses GPU scratch
   for long prompts. Turn staging off too if you turn the split off.
+* For an experimental **Q8_0 cache** on the RTX 4090, add
+  `"NCX_KV_TYPE": "q8_0"` with the 16,384-row prefix, staging and
+  `NCX_ROW_FREE` enabled. This stages packed rows without converting
+  them back to BF16. The smaller temporary buffer can leave more room
+  for experts at 1M capacity, but the GPU prefix also takes space.
+  Q8 can change answers. Remove `NCX_KV_TYPE` to return to BF16.
 * To keep **all persistent BF16 K/V in RAM**, change `STRATA_NCX_KV_RESIDENT`
   to `"host"`, not `"0"` (which keeps K/V on the GPU). The index and
   temporary buffers still use the GPU. Keep `STRATA_NCX_KV_STAGE` at `"1"`.

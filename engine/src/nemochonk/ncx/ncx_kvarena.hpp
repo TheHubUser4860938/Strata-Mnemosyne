@@ -322,13 +322,14 @@ struct KvStage {
     uint8_t* values = nullptr;
     size_t capacity_per_plane = 0;
     size_t filled = 0;
+    size_t row_bytes = 512; // 256 BF16 values, or 272 bytes for packed Q8_0
 
 #if !defined(STRATA_USE_HIP)
     // Only the unused tail of the fixed arena is available. An incremental
-    // append may still write right up to the end of the second BF16 plane.
+    // append may still write right up to the end of the second plane.
     float* score_space(size_t arena_bytes, size_t end, int rows) const {
         if (!keys || !end || rows <= 0 || capacity_per_plane > arena_bytes / 2 ||
-            end > capacity_per_plane / 512 || values != keys + capacity_per_plane) return nullptr;
+            !row_bytes || end > capacity_per_plane / row_bytes || values != keys + capacity_per_plane) return nullptr;
         const size_t available = arena_bytes - 2 * capacity_per_plane;
         if (end > available / sizeof(float) / size_t(rows)) return nullptr;
         return reinterpret_cast<float*>(values + capacity_per_plane);

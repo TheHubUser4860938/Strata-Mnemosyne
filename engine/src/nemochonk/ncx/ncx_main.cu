@@ -1764,7 +1764,7 @@ struct Engine {
         const char* v = std::getenv("NCX_ROW_FREE");
         return v && std::strcmp(v, "1") == 0 && serving && arch.sm == 89 && arch.cls == ncx::ArchClass::ADA &&
                !pack.is_gguf && peer_dev < 0 && Tmax == 4096 && max_ctx > 0 && max_ctx <= 1048576 &&
-               kv_stage && kv_type == NcKvType::BF16 && acfg.shortcut_overlap &&
+               kv_stage && (kv_type == NcKvType::BF16 || kv_type == NcKvType::Q8_0) && acfg.shortcut_overlap &&
                acfg.expert_i8 == 1 && ncx::g_expert_i8 == 1 && acfg.grouped_prefill && acfg.grouped_i8 == 1 &&
                !acfg.grouped_dp4a && !acfg.grouped_f16 && !acfg.bw_experts &&
                !std::getenv("NCX_BW") && !std::getenv("NCX_I8_NT");
@@ -1917,8 +1917,8 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
         return false;
 #endif
     }
-    if (kv_stage && (!kv_split || kv_type != NcKvType::BF16)) {
-        std::fprintf(stderr, "[ncx] STRATA_NCX_KV_STAGE requires single-GPU CUDA BF16 split K/V\n");
+    if (kv_stage && (!kv_split || (kv_type != NcKvType::BF16 && kv_type != NcKvType::Q8_0))) {
+        std::fprintf(stderr, "[ncx] STRATA_NCX_KV_STAGE requires single-GPU CUDA BF16 or Q8_0 split K/V\n");
         return false;
     }
     if (!pack.open(path, err)) {
@@ -1974,6 +1974,11 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
             ncpdl::g_on = (arch.sm >= 90 && !(std::getenv("NCX_PDL") && std::atoi(std::getenv("NCX_PDL")) == 0)) ? 1 : 0; }
         if (kv_stage && arch.sm < 80) {
             std::fprintf(stderr, "[ncx] STRATA_NCX_KV_STAGE requires CUDA sm_80 or newer\n");
+            return false;
+        }
+        if (kv_stage && kv_type == NcKvType::Q8_0 &&
+            (!serving || arch.sm != 89 || !nano_ultra() || kv_resident != 16384 || max_ctx > 1048576)) {
+            std::fprintf(stderr, "[ncx] staged Q8_0 requires Nano Ultra serve on sm_89 with a 16K prefix and at most 1M context\n");
             return false;
         }
 #if defined(STRATA_USE_HIP)
@@ -2238,8 +2243,8 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
         alloc_row_scratch((size_t)Tmax);
         dmode = 0;
         d_row_buf_bytes = arena_used + 256;
-        // Borrowed prefill reuses the idle fixed arena for both BF16 K/V planes and up to 128 FP32 index score rows.
-        if (row_free) d_row_buf_bytes = std::max(d_row_buf_bytes, (size_t)max_ctx * (2 * ATT_HD * sizeof(bf16) + 128 * sizeof(float)));
+        // Borrowed prefill reuses the idle fixed arena for both packed K/V planes and up to 128 FP32 index score rows.
+        if (row_free) d_row_buf_bytes = std::max(d_row_buf_bytes, (size_t)max_ctx * (2 * nc_kv_row_bytes(ATT_HD, kv_type) + 128 * sizeof(float)));
         d_row_buf = dalloc<uint8_t>(d_row_buf_bytes);
         d_arena = d_row_buf;
         arena_cap = d_row_buf_bytes;
@@ -4131,10 +4136,11 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
 
     // pp_begin moved the live row pointers to the borrowed pool. Use only the
     // idle fixed allocation, and only if both planes fit through the final cut.
-    const size_t stage_plane = (size_t)(pos + M_tot) * ATT_HD * sizeof(bf16);
+    const size_t stage_row = nc_kv_row_bytes(ATT_HD, kv_type);
+    const size_t stage_plane = (size_t)(pos + M_tot) * stage_row;
     ncx::KvStage empty_stage{};
     if (stage_ok && stage_plane > kv_resident_bytes && stage_plane <= d_row_buf_bytes / 2)
-        empty_stage = {d_row_buf, d_row_buf + stage_plane, stage_plane};
+        empty_stage = {d_row_buf, d_row_buf + stage_plane, stage_plane, 0, stage_row};
     unsigned long long staged_bytes = 0;
 
     // Map chunk index -> ckpt_blobs index for borders that request GDP checkpoint capture inside the layer loop.
@@ -5717,7 +5723,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
     static const bool mqa_wr = !std::getenv("NCX_MQA_WR") || std::atoi(std::getenv("NCX_MQA_WR")) != 0;
 #if !defined(STRATA_USE_HIP)
     // A super-batch needs its mirror for later chunks, including when p0 == 0.
-    const size_t bytes = (size_t)(p0 + T) * ATT_HD * sizeof(bf16);
+    const size_t bytes = (size_t)(p0 + T) * nc_kv_row_bytes(ATT_HD, kv_type);
     ncx::KvStage verify;
     if (!stage && T == 6 && record_hist && mtp.loaded && sparse && p0 >= DSA_TOPK && p0 + T <= 4096 &&
         kv_stage && kv_elastic && kv_host_only() && kv_type == NcKvType::BF16 && arch.sm == 89 &&
