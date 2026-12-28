@@ -35,7 +35,7 @@ __device__ __forceinline__ uint32_t sieve_exclusive(uint32_t n, uint32_t* sums) 
 
 // Each warp owns R consecutive stripes of 32 keys. Select by the same
 // unsigned FP32 ordering as the original selector. Rank is one-based.
-template<int R, int Step = 64>
+template<int R, int Step = 64, bool RadixCut = false>
 __device__ __forceinline__ uint32_t sieve_kth(const uint32_t (&keys)[R], int first, int n, uint32_t& rank,
                                              uint32_t& last) {
     const int tid = threadIdx.x;
@@ -56,6 +56,12 @@ __device__ __forceinline__ uint32_t sieve_kth(const uint32_t (&keys)[R], int fir
         else find_bin_desc<2048>(hist, groups, tid, rank, bin, rem, cnt);
         prefix |= bin << shift;
         rank = rem;
+        if constexpr (RadixCut) {
+            // The entire second-digit bin wins. Its zero-extended prefix
+            // admits all higher suffixes and rank covers every exact tie.
+            // find_bin_desc has published the same rem and cnt to the CTA.
+            if (pass == 1 && rank == cnt) return prefix;
+        }
         mask |= uint32_t(m) << shift;
     }
     if constexpr (R == 32 || R == 64) {
@@ -160,8 +166,8 @@ __global__ void __launch_bounds__(256) k_sieve_collect(
         row[Layout::ids + j++] = start + 16*lane + __ffs(bits) - 1;
 }
 
-template<bool Long>
-__global__ void __launch_bounds__(256) k_sieve_finish(
+template<bool Long, bool RadixCut>
+__device__ __forceinline__ void sieve_finish_row(
     const float* scores, int stride, int32_t* out, int pos, const uint32_t* scratch) {
     using Layout = SieveLayout<Long>;
     const int t = blockIdx.x, tid = threadIdx.x, warp = tid/32, lane = tid%32;
@@ -196,7 +202,7 @@ __global__ void __launch_bounds__(256) k_sieve_finish(
         keys[i] = j < n ? ord_u32(__ldg(s + ids[j])) : 0;
     }
     uint32_t need = SIEVE_K, unused = 0;
-    const uint32_t cut = sieve_kth(keys, first, n, need, unused);
+    const uint32_t cut = sieve_kth<R, Layout::step, RadixCut>(keys, first, n, need, unused);
     // One lane per 32-ID stripe. A single packed scan gives both the
     // exact number of preceding winners and the tie budget already used.
     uint32_t gt = 0, eq = 0;
@@ -214,6 +220,19 @@ __global__ void __launch_bounds__(256) k_sieve_finish(
     for (; gt; gt &= gt - 1)
         out[(size_t)t*SIEVE_K + dst++] = ids[(warp*R + lane)*32 + __ffs(gt) - 1];
 }
+
+template<bool Long>
+__global__ void __launch_bounds__(256) k_sieve_finish(
+    const float* scores, int stride, int32_t* out, int pos, const uint32_t* scratch) {
+    sieve_finish_row<Long, false>(scores, stride, out, pos, scratch);
+}
+
+#if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
+__global__ void __launch_bounds__(256) k_sieve_finish_cut(
+    const float* scores, int stride, int32_t* out, int pos, const uint32_t* scratch) {
+    sieve_finish_row<false, true>(scores, stride, out, pos, scratch);
+}
+#endif
 
 } // namespace ncx::dsapp
 

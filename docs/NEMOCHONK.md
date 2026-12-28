@@ -188,6 +188,11 @@ Keep your model paths, context, reserve and other options. Values inside
   bitmap path between 262,144 and 524,288 positions. It groups two sets
   of queries that read the same keys. Look for `NCX_IDX_STRIPE:` in the
   log. Remove the switch to return to the usual order.
+* `NCX_IDX_RADIXCUT=1` tests a shortcut in the same bitmap range.
+  The selector skips the last selection pass only when every score in
+  the cutoff group belongs in the result. `NCX_IDX_STRIPE` takes
+  precedence. `NCX_IDX_RADIXCUT:` in the log confirms the selector ran,
+  not how often it could skip that step. Remove the switch to disable it.
 * `HEAT_DENSE` needs `POOL_HEAT`. `MISS_TAIL` also needs `ROUTE_FIRST`
   and eligible misses. `ROW_FREE` requires staging and the grouped INT8
   path. Leave `NCX_BW` and `NCX_I8_NT` unset for it.

@@ -170,7 +170,7 @@ bool launch_dsa_indexer_scores_hold(const __nv_bfloat16* q, const __nv_bfloat16*
 }
 
 // The pilot, sparse pass and any dense replay must all use the original tile's arithmetic.
-template<bool LegacyFtz, bool Long = false, bool Pilot64 = false, bool Stripe = false>
+template<bool LegacyFtz, bool Long = false, bool Pilot64 = false, bool Stripe = false, bool RadixCut = false>
 static bool indexer_mask(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
                          float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
                          size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
@@ -178,8 +178,9 @@ static bool indexer_mask(const __nv_bfloat16* q, const __nv_bfloat16* w, const _
     using namespace dsapp;
     static_assert(!Long || LegacyFtz);
     static_assert(!Pilot64 || Long);
-    static_assert(!Stripe || (LegacyFtz && !Long));
-    if constexpr (Stripe) if (pos < 262144) return false;
+    static_assert(!(Stripe && RadixCut));
+    static_assert(!(Stripe || RadixCut) || (LegacyFtz && !Long));
+    if constexpr (Stripe || RadixCut) if (pos < 262144) return false;
     // Only the pilot uses the shorter stratum. Keep the full Long layout
     // for the masks, survivor count, replay and exact final selection.
     constexpr bool pilot_long = Long && !Pilot64;
@@ -213,7 +214,10 @@ static bool indexer_mask(const __nv_bfloat16* q, const __nv_bfloat16* w, const _
     if (probe) probe("bm_collect");
     k_dsa_indexer_scores_hold<LegacyFtz, Replay, Long><<<grid, 128, 0, st>>>(q, w, keys, scores, pos, T, scale, scratch, nullptr);
     if (probe) probe("bm_replay");
-    k_sieve_finish<Long><<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
+    if constexpr (RadixCut)
+        k_sieve_finish_cut<<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
+    else
+        k_sieve_finish<Long><<<T, 256, 0, st>>>(scores, stride, out, pos, scratch);
     if (probe) probe("bm_finish");
     return true;
 #else
@@ -232,6 +236,13 @@ bool launch_dsa_indexer_bitmap_stripe(const __nv_bfloat16* q, const __nv_bfloat1
                                       size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
     return indexer_mask<true, false, false, /*Stripe=*/true>(q, w, keys, scores, out, work, work_elems, scratch, words,
                                                            pos, T, heads, dim, k, sm, st);
+}
+
+bool launch_dsa_indexer_bitmap_radixcut(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
+                                        float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
+                                        size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st) {
+    return indexer_mask<true, false, false, false, /*RadixCut=*/true>(q, w, keys, scores, out, work, work_elems, scratch, words,
+                                                                   pos, T, heads, dim, k, sm, st);
 }
 
 bool launch_dsa_indexer_bitmap_long(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,

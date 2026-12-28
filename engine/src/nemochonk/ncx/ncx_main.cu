@@ -5423,6 +5423,10 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_STRIPE");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_radixcut = [] {
+            const char* v = std::getenv("NCX_IDX_RADIXCUT");
+            return v && std::strcmp(v, "1") == 0;
+        }();
         static const bool idx_widemask = [] {
             const char* v = std::getenv("NCX_IDX_WIDEMASK");
             return v && std::strcmp(v, "1") == 0;
@@ -5498,7 +5502,9 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             // Keep crossing tiles on their existing fallback. The deep layout
             // changes selection only; it never opts a vector tile into TC64.
             const bool long_sieve = idx_sieve_long && sieve_prefill && p0 + t0 >= 524288 && p0 + t0 <= 1048576 - tc;
-            const bool stripe = idx_stripe && merged && p0 + t0 >= 262144 && p0 + t0 <= 524288 - tc;
+            const bool short_bitmap = merged && p0 + t0 >= 262144 && p0 + t0 <= 524288 - tc;
+            const bool stripe = idx_stripe && short_bitmap;
+            const bool radixcut = idx_radixcut && !stripe && short_bitmap;
 #endif
             if ((!merged || (idx_tc64 && (dyn_tile >= 16 || long_tc))) && det_topk && idx_fast) {
                 const bf16* tile_q = d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD;
@@ -5509,6 +5515,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                     const auto deep_mask = idx_pilot64 ? ncx::launch_dsa_indexer_bitmap_pilot64 : ncx::launch_dsa_indexer_bitmap_long;
                     const auto mask = wide ? ncx::launch_dsa_indexer_widemask :
                                       long_sieve ? deep_mask : stripe ? ncx::launch_dsa_indexer_bitmap_stripe :
+                                      radixcut ? ncx::launch_dsa_indexer_bitmap_radixcut :
                                       ncx::launch_dsa_indexer_bitmap;
                     did_bitmap = mask(tile_q, tile_w, d.ikc, scores, d_idx_topk + (size_t)t0 * DSA_TOPK,
                                       d_idx_scores, idx_scores_elems, d_idx_topk_scratch, idx_topk_scratch_words,
@@ -5518,10 +5525,11 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                     ncx::launch_dsa_indexer_scores_hold(tile_q, tile_w, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD,
                                                         smv, st, /*legacy_ftz=*/merged));
                 if (did_bitmap && t0 == 0) {
-                    static std::once_flag log_bitmap[4];
-                    std::call_once(log_bitmap[stripe ? 3 : long_sieve ? 2 : int(wide)], [=] {
+                    static std::once_flag log_bitmap[5];
+                    std::call_once(log_bitmap[radixcut ? 4 : stripe ? 3 : long_sieve ? 2 : int(wide)], [=] {
                         const char* deep = idx_pilot64 ? "PILOT64" : "BITMAP_LONG";
-                        const char* label = wide ? "WIDEMASK" : long_sieve ? deep : stripe ? "STRIPE" : "BITMAP";
+                        const char* label = wide ? "WIDEMASK" : long_sieve ? deep : stripe ? "STRIPE" :
+                                            radixcut ? "RADIXCUT" : "BITMAP";
                         std::fprintf(stderr, "[ncx] NCX_IDX_%s: p0=%d rows=%d\n", label, p0, tc);
                     });
                 } else if (did_fast_idx && t0 == 0) {

@@ -154,6 +154,9 @@ bool launch_dsa_indexer_bitmap(const __nv_bfloat16* q, const __nv_bfloat16* w, c
 bool launch_dsa_indexer_bitmap_stripe(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
                                       float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
                                       size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st);
+bool launch_dsa_indexer_bitmap_radixcut(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
+                                        float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
+                                        size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st);
 bool launch_dsa_indexer_bitmap_long(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* keys,
                                     float* scores, int32_t* out, float* work, size_t work_elems, uint32_t* scratch,
                                     size_t words, int pos, int T, int heads, int dim, int k, int sm, cudaStream_t st);
