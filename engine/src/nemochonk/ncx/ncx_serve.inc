@@ -820,6 +820,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             e.img_active = has_new_img_tokens;
         }
         const double t0 = now_s();
+        const size_t verify_before = e.kv_verify_layers;
         bool mtp_live = e.mtp.loaded && g_serve_spec && !has_new_img_tokens;  // the MTP cells are kept in step through this request
         bool have_prev = false;
         if (use_parked) {
@@ -1284,6 +1285,8 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
         if (mtp_drafted || mtp_used)
             std::fprintf(stderr, "[ncx] MTP_STATS used=%llu accepted=%llu drafted=%llu cycles=%llu emitted=%llu\n",
                          mtp_used, mtp_accepted, mtp_drafted, mtp_cycles, mtp_emitted);
+        if (e.kv_verify_layers != verify_before)
+            std::fprintf(stderr, "[ncx] NCX_KV_VERIFY_LAYERS: %zu\n", e.kv_verify_layers - verify_before);
         if (look_drafted || pred_drafted)
             std::fprintf(stderr, "[ncx] spec: pred %llu/%llu accepted, lookup %llu/%llu accepted, %d tokens in %.0f ms\n", pred_accepted, pred_drafted, look_accepted, look_drafted,
                          gen_cnt, tg_ms);

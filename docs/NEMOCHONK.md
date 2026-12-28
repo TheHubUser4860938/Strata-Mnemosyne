@@ -167,6 +167,12 @@ Keep your model paths, context, reserve and other options. Values inside
   Longer staged batches, cached continuations and decode don't use this
   shortcut. Remove `NCX_KV_FIRST` to test host-only without it, or return
   `STRATA_NCX_KV_RESIDENT` to `"16384"` to restore the example above.
+* With host-only BF16 K/V and staging, `"NCX_KV_VERIFY": "1"` lets the
+  RTX 4090 copy K/V into temporary score space for six-row draft checks
+  starting at position 2048 or later and ending within 4096 tokens.
+  Each layer gets a fresh copy. The cache in RAM stays authoritative.
+  `NCX_KV_VERIFY_LAYERS:` counts layers staged per request, not accepted
+  tokens. Remove the switch to return to direct reads during verification.
 * With host-only BF16 K/V, staging and `NCX_ROW_FREE=1`, the experimental
   `NCX_PP_ROUTED=1` waits for both chunks' routing decisions before
   uploading expert weights. It covers fresh text prefills whose main

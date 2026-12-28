@@ -508,6 +508,7 @@ struct Engine {
     bool kv_host_only() const { return kv_split && kv_resident == 0; }
     bool kv_stage = false;
     bool kv_host_logged = false;
+    size_t kv_verify_layers = 0;  // two mirror copies submitted per verification layer
     bool pool_elastic = false;
     NcKvType kv_type = parse_kv_type();
     bool kv_pinned = (std::getenv("NCX_KV_TYPE") != nullptr && std::getenv("NCX_KV_TYPE")[0] != '\0');
@@ -5640,12 +5641,36 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
 #if !defined(STRATA_USE_HIP)
     // A super-batch needs its mirror for later chunks, including when p0 == 0.
     const size_t bytes = (size_t)(p0 + T) * ATT_HD * sizeof(bf16);
+    ncx::KvStage verify;
+    if (!stage && T == 6 && record_hist && mtp.loaded && sparse && p0 >= DSA_TOPK && p0 + T <= 4096 &&
+        kv_stage && kv_elastic && kv_host_only() && kv_type == NcKvType::BF16 && arch.sm == 89 &&
+        !pp_on && peer_dev < 0 && !pack.is_gguf && !df_loaded() && !prof && !sub_cb && !tap_cb &&
+        taps_dir.empty() && d_idx_scores && !(uintptr_t(d_idx_scores) & 15u) &&
+        bytes / sizeof(float) <= idx_scores_elems / 2) {
+        static const bool enabled = [] {
+            const char* v = std::getenv("NCX_KV_VERIFY");
+            return v && std::strcmp(v, "1") == 0;
+        }();
+        if (enabled) {
+            // Selection has consumed the scores on st. Only the separate IDs
+            // survive into MQA. Refill both planes even on a repeated p0:
+            // the append above may have replaced a rejected draft suffix.
+            auto* base = reinterpret_cast<uint8_t*>(d_idx_scores);
+            verify = {base, base + bytes, bytes};
+            stage = &verify;
+        }
+    }
     if (stage && stage->capacity_per_plane && bytes > kv_resident_bytes) {
         bool staged = false;
         CK(stage->extend(d.kc, d.vc, bytes, st, staged));
         if (staged) {
             attn_k = stage->keys;
             attn_v = stage->values;
+            if (stage == &verify) {
+                ++kv_verify_layers;
+                if (kv_verify_layers == 1)
+                    std::fprintf(stderr, "[ncx] NCX_KV_VERIFY: p0=%d rows=%d\n", p0, T);
+            }
         }
     } else if (!stage && p0 == 0 && T > HIST_SLOTS && T <= 4096 && !record_hist &&
                kv_host_only() && kv_stage && kv_type == NcKvType::BF16 && mqa_wr &&
