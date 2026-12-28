@@ -762,11 +762,10 @@ struct Engine {
         if (max_ctx >= 262144) return 16;
         return IDX_TILE;
     }
-    // WIDE and SIEVE can use 128 rows of selector scratch even in a smaller
-    // window. Don't resize the score buffer: its tile width selects the math.
-    size_t idx_selector_words() const {
-        const size_t base = (size_t)max_ctx + 2052;
-        if (!kv_stage || arch.sm != 89 || max_ctx < 131072 || max_ctx > 524288 || Tmax <= 8 || pp_max <= 0)
+    struct IdxWorkspace { size_t scores, selector; };
+    IdxWorkspace idx_workspace() const {
+        const IdxWorkspace base{(size_t)std::min(Tmax, idx_tile()) * (size_t)max_ctx, (size_t)max_ctx + 2052};
+        if (!kv_stage || arch.sm != 89 || max_ctx <= 65536 || max_ctx >= 1048576 || Tmax <= 8 || pp_max <= 0)
             return base;
         const auto on = [](const char* name) {
             const char* v = std::getenv(name);
@@ -776,10 +775,20 @@ struct Engine {
             const char* v = std::getenv(name);
             return !v || std::atoi(v) != 0;
         };
-        if (!on("NCX_IDX_SEL128") || !default_on("NCX_PP_LM") || !default_on("NCX_TOPK_FAST")) return base;
+        if (!default_on("NCX_PP_LM") || !default_on("NCX_TOPK_FAST")) return base;
+        constexpr size_t selector = 128 * 6400;
+#if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
+        // Match the 1M score budget, not a rounded number of full-window rows.
+        // run_dsa divides by the live end position. Width selects the reduction.
+        constexpr int targets[] = {__CUDA_ARCH_LIST__};
+        if (sizeof(targets) == sizeof(int) && targets[0] == 890 && on("NCX_IDX_FIT") && default_on("NCX_IDX_FAST"))
+            return {8 * 1048576, std::max(base.selector, selector)};
+#endif
+        // SEL128 alone never changes the score tile or its arithmetic.
+        if (max_ctx < 131072 || max_ctx > 524288 || !on("NCX_IDX_SEL128")) return base;
         const bool wide = on("NCX_IDX_WIDE") && default_on("NCX_IDX_FAST");
         const bool sieve = on("NCX_IDX_SIEVE") && (max_ctx > 131072 + 8 || on("NCX_IDX_EARLY"));
-        return wide || sieve ? size_t{128 * 6400} : base;
+        return {base.scores, wide || sieve ? selector : base.selector};
     }
     void alloc_row_scratch(size_t T);
     int pp_begin(int n_tokens, int tmax, bool allow_super = false);  // returns the chunk size the caller should use for a prefill of n_tokens rows (Tmax when the borrow is not possible / not useful)
@@ -1618,7 +1627,8 @@ struct Engine {
                               split * ATT_HEADS * ATT_HD * 4 + split * ATT_HEADS * 2 * 4;
         sc += std::max(gdp_sc, dsa_sc);              // GDP and DSA scratch aliased
         if (acfg.gdp_wy) sc += (double)nc_gdp_wy_workspace_bytes(wy_sub(), GDP_HEADS);
-        sc += (double)std::min(Tmax, idx_tile()) * max_ctx * 4 + (double)idx_selector_words() * 4;
+        const auto idx = idx_workspace();
+        sc += (double)idx.scores * sizeof(float) + (double)idx.selector * sizeof(uint32_t);
         sc += T * NEXP * 4 + T * TOPK * 8 + T * LAT * 2 * 3 + T * LAT * 4 * 2 + T * TOPK * IDIM * 4 + T * TOPK * LAT * 4 + T * TOPK * (8192 + 32 * 4);
         sc += T * H * 2;                              // final_h
         sc += (double)(want_golden ? std::min(Tmax, 128) : 8) * VOCAB * 4;
@@ -2195,9 +2205,10 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
         std::fprintf(stderr, "ncx: gdp halo alloc failed\n");
         std::abort();
     }
-    idx_scores_elems = (size_t)std::min(Tmax, idx_tile()) * (size_t)max_ctx;
+    const auto idx = idx_workspace();
+    idx_scores_elems = idx.scores;
     d_idx_scores = dalloc<float>(idx_scores_elems);
-    const size_t selector_words = idx_selector_words();
+    const size_t selector_words = idx.selector;
     idx_topk_scratch_words = std::max<size_t>(selector_words, (size_t)8 * (2048 + 8 + 2 * 256));
     d_idx_topk_scratch = dalloc<uint32_t>(idx_topk_scratch_words);
     if (selector_words > (size_t)max_ctx + 2052)
