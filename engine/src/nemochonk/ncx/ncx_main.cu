@@ -5395,6 +5395,10 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_TAILFAN");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_tailfan_decode = [] {
+            const char* v = std::getenv("NCX_IDX_TAILFAN_DECODE");
+            return v && std::strcmp(v, "1") == 0;
+        }();
         const bool hold_prefill = idx_hold && smv == 89 && stage && p0 >= 131072;
         const bool par_prefill = idx_par && smv == 89 && stage && p0 >= 131072;
         const bool sieve_prefill = idx_sieve && smv == 89 && stage && p0 >= (idx_early ? 65536 : 131072);
@@ -5481,13 +5485,21 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                     std::fprintf(stderr, "[ncx] NCX_IDX_WIDE: p0=%d rows=%d->%d\n", p0, dyn_tile, tc);
                 });
             }
-            if (!did_fast_idx && idx_tailfan && long_sieve && idx_tc64 && idx_tc64_long &&
-                batch_scores && !merged && t0 >= batch && dyn_tile < 16 && tc >= 2) {
+            // Keep tensor tiles and their reduction order. Prompt tails include
+            // unstaged suffixes; recorded MTP verification is a separate opt-in.
+            if (!did_fast_idx && !merged && tc >= 2 && tc < 16 && topk_fast && idx_fast &&
+                (record_hist ? (idx_tailfan_decode && mtp.loaded && !stage && tc == T && T <= 8) : idx_tailfan)) {
                 did_fast_idx = nc_dsa_indexer_scores_tail(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD,
                     d_idx_w + (size_t)t0 * IDX_HEADS, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD, smv, st);
                 if (did_fast_idx) {
-                    static std::once_flag tailfan;
-                    std::call_once(tailfan, [=] { std::fprintf(stderr, "[ncx] NCX_IDX_TAILFAN: p0=%d rows=%d\n", p0 + t0, tc); });
+                    static std::once_flag seen[3][4][16];
+                    const int role = record_hist ? 2 : int(stage != nullptr);
+                    const int pos0 = p0 + t0;
+                    const int band = (pos0 >= 32768) + (pos0 >= 131072) + (pos0 >= 524288);
+                    std::call_once(seen[role][band][tc], [=] {
+                        std::fprintf(stderr, "[ncx] NCX_IDX_TAILFAN%s: p0=%d rows=%d staged=%d\n",
+                                     role == 2 ? "_DECODE" : "", pos0, tc, int(role == 1));
+                    });
                 }
             }
             if (!did_fast_idx && idx_pair && record_hist && mtp.loaded && !stage && !merged && tc == T &&

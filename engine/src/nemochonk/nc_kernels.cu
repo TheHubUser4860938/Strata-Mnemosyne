@@ -2821,14 +2821,14 @@ bool nc_dsa_indexer_scores_pair(const __nv_bfloat16* q, const __nv_bfloat16* w, 
 #endif
 }
 
-// Deep prefill leftovers still use vector arithmetic. Share key reads across
+// Short indexer tiles use vector arithmetic. Share key reads across
 // queries, keeping the full tile's stride for the single selection that follows.
 bool nc_dsa_indexer_scores_tail(const __nv_bfloat16* q, const __nv_bfloat16* w, const __nv_bfloat16* k,
                                 float* scores, int pos, int T, int heads, int dim, int sm, cudaStream_t stream) {
 #if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
     constexpr int targets[] = {__CUDA_ARCH_LIST__};
     if (sizeof(targets) != sizeof(int) || targets[0] != 890 || sm != 89 || heads != 4 || dim != 128 ||
-        T < 2 || T > 15 || pos < 524288 || pos > 1048576 - T || ((uintptr_t(q) | uintptr_t(k)) & 15)) return false;
+        T < 2 || T > 15 || pos < 2048 || pos > 1048576 - T || ((uintptr_t(q) | uintptr_t(k)) & 15)) return false;
     const int stride = pos + T;
     const float scale = 1.0f / sqrtf(float(heads * dim));
     int t = 0;
