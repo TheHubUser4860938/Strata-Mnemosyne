@@ -15,6 +15,7 @@
 #include "strata/core/serve_stop_bound.hpp"
 #include "ncx_arch.hpp"
 #include "ncx_prefill_clamp.hpp"
+#include "ncx_pp_routes.hpp"
 #include "ncx_cpu_expert.hpp"
 #include "ncx_kernels.hpp"
 #include "ncx_kvarena.hpp"
@@ -799,7 +800,7 @@ struct Engine {
     void fetch_prefill_readahead_gs(const int* gs, const int* slots, int count, cudaStream_t cs);
     bool prefill_super_chunks(const int* ids, const std::vector<SuperChunk>& chunks, bool want_last_logits,
                               std::vector<std::vector<uint8_t>>* ckpt_blobs = nullptr,
-                              const std::function<bool(int, int)>& layer_cb = nullptr);
+                              const std::function<bool(int, int)>& layer_cb = nullptr, bool single_round = false);
     void prefill_super(const int* ids, int M_tot, bool want_last_logits);
     void prefill_prompt(const int* ids, int n_tokens, int tmax, bool want_last_logits);
     int* h_cpidx_pin = nullptr;     // pinned CPU-expert pair indices (a pageable cudaMemcpyAsync is synchronous on HIP)
@@ -4061,7 +4062,7 @@ void Engine::fetch_experts_batch(const int* gs, const int* slots, int count, cud
 
 bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>& chunks, bool want_last_logits,
                                   std::vector<std::vector<uint8_t>>* ckpt_blobs,
-                                  const std::function<bool(int, int)>& layer_cb) {
+                                  const std::function<bool(int, int)>& layer_cb, bool single_round) {
     if (chunks.empty()) return true;
     const int S = (int)chunks.size();
     int M_tot = 0;
@@ -4109,20 +4110,42 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
         embed_rows(ids + off, Tc);
         nc_embed_to_wide_streams(d_emb, d_lm_streams + (size_t)off * R * H, Tc, H, R, st);
     }
-    // Step 1: inter-layer double-buffered staging runner across ALL MoE layers
+    // Step 1: normally overlap staging across layers. For short two-chunk
+    // requests we can instead wait for each layer's routes and skip unused slabs.
     static const bool nocopy = std::getenv("NCX_PP_NOCOPY") != nullptr;
+    static_assert(NEXP == ncx::PPRoutes::experts && TOPK == ncx::PPRoutes::topk);
+    const char* route_env = std::getenv("NCX_PP_ROUTED");
+    const bool routed = route_env && std::strcmp(route_env, "1") == 0 && single_round && !nocopy &&
+                        !std::getenv("NCX_X_SKIP") && !std::getenv("NCX_DBG_SKIP") &&
+                        row_free && kv_host_only() && empty_stage.capacity_per_plane && !pp_super_had_prev &&
+                        !peer && !cpool && !df_loaded() && !prof && !tap_cb && !sub_cb && taps_dir.empty() &&
+                        h_ids && h_cpidx_pin && pos == 0 && pp_T == 4096 && S == 2 &&
+                        chunks[0].len == 4096 && chunks[1].len >= 1 && chunks[1].len <= 4096;
+    ncx::PPRoutes routes;
+    int planned = 0, active = 0, copied = 0;
     const int n_stg = (int)pp_stg_groups.size();
-    int next_stg = 0;
+    int next_stg = 0, issue_end = routed ? 0 : n_stg;
     auto issue_stg = [&]() {
-        if (next_stg >= n_stg) return;
+        if (next_stg >= issue_end) return;
         const int gi = next_stg++;
         const PPStgGroup& grp = pp_stg_groups[(size_t)gi];
         const int h = grp.half;
         if (gi >= 2 || pp_super_had_prev) CK(cudaStreamWaitEvent(stc, ev_comp[h], 0));
-        if (!nocopy) fetch_experts_batch(grp.gs.data(), grp.slots.data(), (int)grp.gs.size(), stc);
-        for (int s : grp.slots) if (s + 1 > pp_stg_used_hi) pp_stg_used_hi = s + 1;
-        tier.misses += grp.gs.size();
-        tier.scratch_fetch += grp.gs.size();
+        int count = (int)grp.gs.size();
+        if (routed) {
+            planned += count;
+            count = routes.select(grp.moe_slot, grp.gs, grp.slots);
+            if (count < 0) { std::fprintf(stderr, "[ncx] invalid prefill staging group %d\n", gi); std::exit(2); }
+            // fetch_experts_batch marks only the slots actually written for pp_end.
+            fetch_experts_batch(routes.gs, routes.slots, count, stc);
+            copied += count;
+        } else {
+            if (!nocopy) fetch_experts_batch(grp.gs.data(), grp.slots.data(), count, stc);
+            for (int s : grp.slots) if (s + 1 > pp_stg_used_hi) pp_stg_used_hi = s + 1;
+        }
+        tier.misses += count;
+        tier.scratch_fetch += count;
+        // Empty groups still participate in the global half-buffer event chain.
         CK(cudaEventRecord(ev_cp[h], stc));
     };
 #if !defined(STRATA_USE_HIP)
@@ -4197,6 +4220,12 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
             nc_wide_read_rmsnorm(d_streams, l.sc_read, l.sc_norm, d_shortcut, Tc, H, R, EPS, st, pack.is_gguf, nullptr);
             nc_bf16_linear_f32(cb, d_shortcut, l.gate, d_router, Tc, NEXP, H, st);
             nc_moe_router_topk(d_router, l.router_bias, d_lm_ids + (size_t)off * TOPK, d_lm_wts + (size_t)off * TOPK, Tc, NEXP, TOPK, ROUTED_SCALE, true, st);
+            if (routed) {
+                // The two pinned Tmax x TOPK buffers are idle during super prefill.
+                CK(cudaMemcpyAsync(c == 0 ? h_ids : h_cpidx_pin, d_lm_ids + (size_t)off * TOPK,
+                                   (size_t)Tc * TOPK * sizeof(int32_t), cudaMemcpyDeviceToHost, st));
+                if (c == 1) CK(cudaEventRecord(ev_ids, st));
+            }
             nc_bf16_linear(cb, d_shortcut, l.down, d_lm_latent + (size_t)off * LAT, Tc, LAT, H, st);
             if (l.mixer) {
                 nc_wide_read_rmsnorm(d_streams, l.a_read, l.attn_norm, d_normed, Tc, H, R, EPS, st, pack.is_gguf, nullptr);
@@ -4222,6 +4251,20 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
             ncx::set_gguf_iq_layer_codes(dm.c1, dm.c2);
         }
 #endif
+        const int g0 = pp_layer_g0[(size_t)l.moe_slot];
+        const int gn = pp_layer_gn[(size_t)l.moe_slot];
+        const int copied_before = copied;
+        if (routed) {
+            CK(cudaEventSynchronize(ev_ids));
+            if (next_stg != g0 || !routes.gather(h_ids, chunks[0].len, h_cpidx_pin, chunks[1].len)) {
+                std::fprintf(stderr, "[ncx] invalid prefill routes at MoE layer %d\n", l.moe_slot);
+                std::exit(2);
+            }
+            active += routes.active;
+            issue_end = g0 + gn;  // Never apply this union to the next layer.
+            issue_stg();
+            issue_stg();
+        }
         const ncx::ExpDesc* d_tab_res = d_pp_res_tab + (size_t)l.moe_slot * NEXP;
         for (int c = 0; c < S; ++c) {
             const int off = chunks[(size_t)c].off;
@@ -4236,8 +4279,6 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
 #if defined(STRATA_USE_HIP)
         if (next_stg == 0) { issue_stg(); issue_stg(); }
 #endif
-        const int g0 = pp_layer_g0[(size_t)l.moe_slot];
-        const int gn = pp_layer_gn[(size_t)l.moe_slot];
         size_t off_cnt = 0;
         for (int gi = g0; gi < g0 + gn; ++gi) {
             off_cnt += pp_stg_groups[(size_t)gi].gs.size();
@@ -4255,9 +4296,10 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
                                                      Tc, TOPK, d_lm_zacc + (size_t)off * LAT, false, st);
             }
             CK(cudaEventRecord(ev_comp[h], st));
-            issue_stg();  // inter-layer prefetch: immediately queues gi+2 (next group of this layer or layer l+1)
+            issue_stg();  // queue gi+2 only when its transfers are known
         }
-        if ((size_t)NEXP > off_cnt) tier.hits += (size_t)NEXP - off_cnt;
+        if (routed) tier.hits += routes.active - (copied - copied_before);
+        else if ((size_t)NEXP > off_cnt) tier.hits += (size_t)NEXP - off_cnt;
         pmark("super_stg");
         // B3 = up projection + shared expert + wide write for all S chunks
         for (int c = 0; c < S; ++c) {
@@ -4296,6 +4338,8 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
     if (n_stg > 0) pp_super_had_prev = true;
     CK(cudaGetLastError());
     if (staged_bytes) std::fprintf(stderr, "[ncx] KV stage: end=%d bytes=%llu\n", pos, staged_bytes);
+    if (routed) std::fprintf(stderr, "[ncx] NCX_PP_ROUTED: rows=%d planned=%d active=%d skipped=%d copied=%d\n",
+                             M_tot, planned, active, planned - copied, copied);
     return true;
 }
 

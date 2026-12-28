@@ -1010,7 +1010,9 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                         return true;
                     };
                     if (e.prof) { e.pflush(); e.pacc.clear(); e.pmark("super_begin"); }
-                    const bool ok = e.prefill_super_chunks(ids.data() + o, rchunks, /*want_last_logits=*/false, &ckpt_blobs, layer_cb);
+                    const bool single_round = o == 0 && round_tot == pp_main_end && !has_img &&
+                                              e.pack.moe_ids.size() == ncx::PPRoutes::layers;
+                    const bool ok = e.prefill_super_chunks(ids.data() + o, rchunks, /*want_last_logits=*/false, &ckpt_blobs, layer_cb, single_round);
                     if (e.prof) {
                         e.pmark("super_end");
                         e.pflush();

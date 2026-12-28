@@ -167,6 +167,14 @@ Keep your model paths, context, reserve and other options. Values inside
   Longer staged batches, cached continuations and decode don't use this
   shortcut. Remove `NCX_KV_FIRST` to test host-only without it, or return
   `STRATA_NCX_KV_RESIDENT` to `"16384"` to restore the example above.
+* With host-only BF16 K/V, staging and `NCX_ROW_FREE=1`, the experimental
+  `NCX_PP_ROUTED=1` waits for both chunks' routing decisions before
+  uploading expert weights. It covers fresh text prefills whose main
+  round is exactly 4096 rows plus 1–4096 more on a single RTX 4090.
+  It skips unused uploads, not expert calculations. Waiting can cost
+  more than it saves. Look for `NCX_PP_ROUTED:` in the log. In these
+  rounds expert lookups count distinct routed experts per layer rather
+  than the whole staging plan. Remove the switch to disable it.
 * `NCX_IDX_*` selects scoring and lookup paths by request size. `FAN`
   needs `PAIR`; `EARLY` changes when `SIEVE` starts. `NCX_I8_*` changes
   grouped expert layouts, not K/V precision.
