@@ -5511,6 +5511,10 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const char* v = std::getenv("NCX_IDX_TAILFAN_DECODE");
             return v && std::strcmp(v, "1") == 0;
         }();
+        static const bool idx_deepfan = [] {
+            const char* v = std::getenv("NCX_IDX_DEEPFAN");
+            return v && std::strcmp(v, "1") == 0;
+        }();
         const bool hold_prefill = idx_hold && smv == 89 && stage && p0 >= 131072;
         const bool par_prefill = idx_par && smv == 89 && stage && p0 >= 131072;
         const bool sieve_prefill = idx_sieve && smv == 89 && stage && p0 >= (idx_early ? 65536 : 131072);
@@ -5537,7 +5541,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const bool wide = wide_scores && T - t0 >= wide_rows;
             const int tc = wide ? wide_rows : (merged ? batch : std::min(dyn_tile, T - t0));
             float* const scores = wide ? wide_scores : (merged ? batch_scores : d_idx_scores);
-            bool did_fast_idx = false, did_bitmap = false;
+            bool did_fast_idx = false, did_bitmap = false, did_deepfan = false;
             // Beyond 512K the regular buffer fits <16 rows. Opt in separately:
             // scoring the merged batch on tensor cores changes the vector reduction order.
             const bool long_tc = idx_tc64_long && merged && dyn_tile < 16 &&
@@ -5635,8 +5639,21 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                     did_fast_idx = true;
                 }
             }
+            // The merged fallback below uses vector arithmetic at these widths.
+            // Keep the same tile, causal boundary and selector, and don't report TC64.
+            if (!did_fast_idx && idx_deepfan && !idx_tc64_long && !record_hist && merged &&
+                dyn_tile >= 8 && dyn_tile < 16 && p0 + t0 >= 524288 && p0 + t0 <= 1048576 - tc) {
+                did_deepfan = nc_dsa_indexer_scores_deepfan(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD,
+                    d_idx_w + (size_t)t0 * IDX_HEADS, d.ikc, scores, p0 + t0, tc, IDX_HEADS, IDX_HD, smv, st);
+                if (did_deepfan) {
+                    static std::once_flag seen[8];
+                    std::call_once(seen[dyn_tile - 8], [=] {
+                        std::fprintf(stderr, "[ncx] NCX_IDX_DEEPFAN: p0=%d rows=%d->%d\n", p0 + t0, dyn_tile, tc);
+                    });
+                }
+            }
 #endif
-            if (!did_fast_idx) {
+            if (!did_fast_idx && !did_deepfan) {
                 nc_dsa_indexer_topk(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD, d_idx_w + (size_t)t0 * IDX_HEADS, d.ikc, scores,
                                     d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, IDX_HEADS, IDX_HD, DSA_TOPK, st, d_idx_topk_scratch,
                                     merged ? dyn_tile >= 16 : smv >= 80, det_topk);

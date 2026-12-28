@@ -184,6 +184,13 @@ Keep your model paths, context, reserve and other options. Values inside
 * `NCX_IDX_*` selects scoring and lookup paths by request size. `FAN`
   needs `PAIR`; `EARLY` changes when `SIEVE` starts. `NCX_I8_*` changes
   grouped expert layouts, not K/V precision.
+* `NCX_IDX_DEEPFAN=1` tests sharing key reads across six queries at
+  a time on the single-target Linux `sm_89` build. It keeps the vector
+  scorer's arithmetic. It needs staging and `NCX_IDX_BATCH=1`, a full
+  merged tile starting at position 524288 or later, and an original
+  tile width of 8–15. Leave `NCX_IDX_TC64_LONG` off. Look for
+  `NCX_IDX_DEEPFAN:` once per active width. It doesn't change decode.
+  Remove the switch and restart to use the original scorer.
 * `NCX_IDX_STRIPE=1` changes the order of score tiles for the RTX 4090
   bitmap path between 262,144 and 524,288 positions. It groups two sets
   of queries that read the same keys. Look for `NCX_IDX_STRIPE:` in the
