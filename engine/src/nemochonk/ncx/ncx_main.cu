@@ -796,7 +796,7 @@ struct Engine {
     }
     void alloc_row_scratch(size_t T);
     int pp_begin(int n_tokens, int tmax, bool allow_super = false);  // returns the chunk size the caller should use for a prefill of n_tokens rows (Tmax when the borrow is not possible / not useful)
-    void pp_end();
+    void pp_end(cudaEvent_t* pending_restore = nullptr);
     void fetch_experts_batch(const int* gs, const int* slots, int count, cudaStream_t cs);
     void fetch_prefill_readahead_gs(const int* gs, const int* slots, int count, cudaStream_t cs);
     bool prefill_super_chunks(const int* ids, const std::vector<SuperChunk>& chunks, bool want_last_logits,
@@ -3894,7 +3894,7 @@ int Engine::pp_begin(int n_tokens, int tmax, bool allow_super) {
 }
 
 // give the slots back: untouched lent slots are reused directly (zero PCIe copy!); clobbered ones are batch-restored
-void Engine::pp_end() {
+void Engine::pp_end(cudaEvent_t* pending_restore) {
     if (!pp_on) return;
     const double t0 = now_s();
     CK(cudaStreamSynchronize(st));
@@ -3953,7 +3953,9 @@ void Engine::pp_end() {
     if (!r_gs.empty()) fetch_experts_batch(r_gs.data(), r_slots.data(), (int)r_gs.size(), stc);
     tier.fetch_bytes = fb;
     CK(cudaEventRecord(ev_copy, stc));
-    CK(cudaStreamWaitEvent(st, ev_copy, 0));  // everything queued on the compute stream from here on sees the restored slots
+    // Only the serving first-token path can take ownership of this wait.
+    if (pending_restore && !r_gs.empty()) *pending_restore = ev_copy;
+    else CK(cudaStreamWaitEvent(st, ev_copy, 0));
     pp_t_end = now_s();
     std::fprintf(stderr, "[pp-pool] restored %zu experts (%zu reused untouched, zero copy), %.0f ms issue (prefill %.2fs since begin)\n",
                  r_gs.size(), reused_untouched, 1e3 * (now_s() - t0), pp_t_end - pp_t_begin);

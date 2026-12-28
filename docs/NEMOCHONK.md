@@ -184,6 +184,12 @@ Keep your model paths, context, reserve and other options. Values inside
   filter but queues work for experts already in VRAM before the CPU
   waits for routing decisions. Look for `NCX_PP_ROUTED: overlap` in
   the log. Remove the switch to disable either mode.
+* `NCX_PP_FIRST=1` lets the server send the first token while it reloads
+  expert weights after a borrowed prefill. This experiment targets text
+  on a single RTX 4090 with host-only BF16 K/V. It waits for the reload
+  before continuing generation. Look for `NCX_PP_FIRST:` in the log.
+  Some wait time can move into the reported decode time. Compare time
+  to first token and total request time, not just decode tokens/s.
 * `NCX_IDX_*` selects scoring and lookup paths by request size. `FAN`
   needs `PAIR`; `EARLY` changes when `SIEVE` starts. `NCX_I8_*` changes
   grouped expert layouts, not K/V precision.

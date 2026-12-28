@@ -1118,7 +1118,14 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
         }
         // Raw prompts can end inside a borrowed batch. Return its slots
         // before decode checks available space for the next device index page.
-        if (e.kv_split && e.pp_on) e.pp_end();
+        cudaEvent_t pending_restore = nullptr;
+        if (e.kv_split && e.pp_on) {
+            const char* first = std::getenv("NCX_PP_FIRST");
+            const bool defer = first && std::strcmp(first, "1") == 0 && !stopped && max_new > 0 &&
+                               e.arch.sm == 89 && e.kv_host_only() && e.kv_type == NcKvType::BF16 &&
+                               !has_img && !e.peer && !e.cpool && !e.df_loaded() && !e.prof;
+            e.pp_end(defer ? &pending_restore : nullptr);
+        }
         const double pp_ms = (now_s() - t0) * 1000.0;
         if (stopped) {
             if (e.pp_on) e.pp_end();
@@ -1146,6 +1153,14 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             return ncx_sample_gpu(e, row, temp, top_p, min_p, top_k, rng);
         };
         int next = pick();
+        // Checkpoints and the first pick use state outside the expert pool.
+        // Join before KV growth can unmap slots or a decode cycle can reuse ev_copy.
+        auto finish_restore = [&]() {
+            if (!pending_restore) return;
+            CK(cudaEventSynchronize(pending_restore));
+            pending_restore = nullptr;
+            std::fprintf(stderr, "[ncx] NCX_PP_FIRST: rows=%d\n", n);
+        };
         int gen_cnt = 0;
         const char* finish = "length";
         auto hold = strata::core::slot_hold_from(hold_n, hold_id, hold_n > 0 && hold_id >= 0);
@@ -1196,6 +1211,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             int y = next;
             std::printf("T %d\n", y);
             std::fflush(stdout);
+            finish_restore();
             ++gen_cnt;
             strata::core::slot_hold_emitted(hold, y);
             if (y == 2) finish = "stop";
@@ -1257,6 +1273,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             if (stop_req()) { finish = "stopped"; break; }
             std::printf("T %d\n", next);
             std::fflush(stdout);
+            finish_restore();
             ++gen_cnt;
             strata::core::slot_hold_emitted(hold, next);
             if (next == 2) { finish = "stop"; break; }
@@ -1269,6 +1286,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             e.logits(0, 1);
             next = pick();
         }
+        finish_restore();  // STOP before the plain loop emitted its first token
         const double tg_ms = (now_s() - tg0) * 1000.0;
         add_ckpt();  // end of generation (covers the prompt and every token fed back)
         // DONE fields 6 and 7 are the active neural source only (MTP or DF15).
