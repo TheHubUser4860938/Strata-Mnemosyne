@@ -16,6 +16,7 @@ public:
     bool init(int, size_t) { return false; }
     size_t granule() const { return 0; }
     void* add(size_t, size_t = 0) { return nullptr; }
+    void* add_host(size_t) { return nullptr; }
     bool ensure(size_t) { return true; }
     void shrink(size_t) {}
     size_t mapped_bytes() const { return 0; }
@@ -83,8 +84,17 @@ public:
     }
     size_t granule() const { return gran_; }
 
-    // reserve VA for one tensor of max_tokens x bytes_per_token; returns the device pointer (nothing mapped yet) or null
+    // Keep zero as the legacy all-device choice, including the index.
     void* add(size_t bytes_per_token, size_t resident = 0) {
+        return reserve_region(bytes_per_token, resident ? resident : max_tokens_);
+    }
+    void* add_host(size_t bytes_per_token) {
+        return reserve_region(bytes_per_token, 0);
+    }
+
+private:
+    // Reserve the VA only. Here resident is the actual device row count.
+    void* reserve_region(size_t bytes_per_token, size_t resident) {
         if (!gran_ || !max_tokens_ || !bytes_per_token || resident > max_tokens_ ||
             bytes_per_token > (SIZE_MAX - gran_ + 1) / max_tokens_) return nullptr;
         const auto& a = strata::nemochonk::NcVmmApi::get();
@@ -92,12 +102,13 @@ public:
         r.bytes_per_token = bytes_per_token;
         r.reserved = round_up(max_tokens_ * bytes_per_token);
         if (r.reserved > SIZE_MAX - reserved_bytes()) return nullptr;
-        r.device_limit = resident ? round_up(resident * bytes_per_token) : r.reserved;
+        r.device_limit = round_up(resident * bytes_per_token);
         if (a.reserve(&r.va, r.reserved, gran_, 0, 0) != CUDA_SUCCESS) return nullptr;
         regions_.push_back(r);
         return (void*)r.va;
     }
 
+public:
     // Never grow past the split just for slack. A single prefill may
     // require both physical memory types, with distinct allocation handles.
     size_t growth_target(const Region& r, size_t tokens) const {

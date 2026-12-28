@@ -572,10 +572,15 @@ def _experts(info: dict) -> tuple[int | None, int | None]:
 def ncx_start_error(info: dict, env: dict) -> str:
     """An older installed engine accepts the environment but silently ignores these requests."""
     prefix = str(env.get("STRATA_NCX_KV_RESIDENT", "0"))
-    if prefix != "0" and (prefix not in ("4096", "16384", "32768") or str(info.get("kv_resident")) != prefix):
+    if prefix == "host":
+        if str(info.get("kv_host_only")) != "1" or str(info.get("kv_resident")) != "0":
+            return "STRATA_NCX_KV_RESIDENT: the engine did not confirm host-only K/V"
+    elif str(info.get("kv_host_only", "0")) != "0":
+        return "STRATA_NCX_KV_RESIDENT: unexpected or invalid kv_host_only"
+    elif prefix != "0" and (prefix not in ("4096", "16384", "32768") or str(info.get("kv_resident")) != prefix):
         return "STRATA_NCX_KV_RESIDENT: the engine did not confirm the requested K/V split"
     stage = str(env.get("STRATA_NCX_KV_STAGE", "0"))
-    if (prefix == "4096" or stage != "0") and (stage not in ("0", "1") or prefix == "0" or str(info.get("kv_stage")) != stage):
+    if (prefix in ("4096", "host") or stage != "0") and (stage not in ("0", "1") or prefix == "0" or str(info.get("kv_stage")) != stage):
         return "STRATA_NCX_KV_STAGE: requires a confirmed K/V split and staging support"
     if str(env.get("STRATA_NCX_DFLASH2", "0")) != "0" and (str(info.get("dflash2")) != "1" or str(info.get("mtp")) != "0"):
         return "STRATA_NCX_DFLASH2: the engine did not confirm DFlash2 in place of DMTP-5"

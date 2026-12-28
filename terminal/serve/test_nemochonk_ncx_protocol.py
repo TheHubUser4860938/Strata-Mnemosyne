@@ -76,13 +76,14 @@ class Info(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "the test engine is a POSIX script")
 class NcxStart(unittest.TestCase):
-    def start(self, info, **settings):
+    def start(self, info, name="strata-nemochonk-fixture", **settings):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        exe = Path(tmp.name) / "strata-nemochonk-fixture"
+        exe = Path(tmp.name) / name
         exe.write_text(f"#!/bin/sh\necho '{info}'\necho 'READY 1048576 stop hold'\nread cmd\n", encoding="utf-8")
         exe.chmod(0o700)
         env = {"STRATA_NCX_KV_RESIDENT": "0", "STRATA_NCX_KV_STAGE": "0", "STRATA_NCX_DFLASH2": "0", **settings}
+        env = {k: v for k, v in env.items() if v is not None}
         eng = server.StrataEngine(str(exe), ["--model", "test.strata"], env=env)
         self.addCleanup(eng.close)
         return eng.info
@@ -132,6 +133,44 @@ class NcxStart(unittest.TestCase):
             self.start(NCX_INFO + " kv_resident=8192 kv_stage=0", STRATA_NCX_KV_RESIDENT="8192")
         with self.assertRaisesRegex(server.EngineDied, "STRATA_NCX_KV_STAGE"):
             self.start(NCX_INFO + " kv_resident=4096 kv_stage=2", STRATA_NCX_KV_RESIDENT="4096", STRATA_NCX_KV_STAGE="2")
+
+    def test_host_only_requires_confirmed_mode_and_stage(self):
+        info = NCX_INFO + " kv_host_only=1 kv_resident=0"
+        for stage, opposite in (("0", "1"), ("1", "0")):
+            opts = {"STRATA_NCX_KV_RESIDENT": "host", "STRATA_NCX_KV_STAGE": stage}
+            with self.subTest(stage=stage):
+                got = self.start(info + f" kv_stage={stage}", **opts)
+                self.assertEqual((got["kv_host_only"], got["kv_resident"], got["kv_stage"]), (1, 0, int(stage)))
+            for suffix in ("", f" kv_stage={opposite}"):
+                with self.subTest(stage=stage, suffix=suffix), self.assertRaisesRegex(server.EngineDied, "STRATA_NCX_KV_STAGE"):
+                    self.start(info + suffix, **opts)
+
+    def test_unpacked_ncx_must_also_confirm_host_only(self):
+        opts = {"name": "ncx", "STRATA_NCX_KV_RESIDENT": "host", "STRATA_NCX_KV_STAGE": None}
+        info = NCX_INFO + " kv_resident=0 kv_stage=0"
+        with self.assertRaisesRegex(server.EngineDied, "STRATA_NCX_KV_RESIDENT"):
+            self.start(info, **opts)
+        self.start(info + " kv_host_only=1", **opts)
+        for prefix in ("0", "4096", "16384", "32768"):
+            self.start(NCX_INFO + f" kv_host_only=0 kv_resident={prefix} kv_stage=0", STRATA_NCX_KV_RESIDENT=prefix)
+
+    def test_host_only_rejects_legacy_zero_or_unrequested_mode(self):
+        host = " kv_host_only=1 kv_resident=0 kv_stage=0"
+        for request, suffix in (
+            ("host", ""),
+            ("host", " kv_resident=0 kv_stage=0"),
+            ("host", " kv_host_only=1 kv_stage=0"),
+            ("host", " kv_host_only=0 kv_resident=0 kv_stage=0"),
+            ("host", " kv_host_only=1 kv_resident=4096 kv_stage=0"),
+            ("host", " kv_host_only=2 kv_resident=0 kv_stage=0"),
+            ("0", " kv_host_only=bad kv_resident=0 kv_stage=0"),
+            ("0", host),
+            (None, host),
+            ("16384", " kv_host_only=1 kv_resident=16384 kv_stage=0"),
+            ("hostx", host),
+        ):
+            with self.subTest(request=request, suffix=suffix), self.assertRaisesRegex(server.EngineDied, "STRATA_NCX_KV_RESIDENT"):
+                self.start(NCX_INFO + suffix, STRATA_NCX_KV_RESIDENT=request)
 
 
 class ContextMemoryError(unittest.TestCase):

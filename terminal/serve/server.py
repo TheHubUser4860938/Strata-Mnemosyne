@@ -1230,7 +1230,8 @@ class StrataEngine:
                 tail += "\n  (those are the launcher's own lines: the engine itself wrote nothing)"
             raise EngineDied(why + (f" (see {log})" if log else "") + note +
                              start_failure_hint(log, log_start) + tail)
-        if self.nemochonk_engine:
+        # An unpackaged NCX build can be named `ncx`, not `strata-nemochonk`.
+        if self.nemochonk_engine or self.info.get("engine") == "ncx-serve-0":
             mismatch = nemochonk_kind.ncx_start_error(self.info, os.environ if env is None else env)
             if mismatch:
                 self.close()
