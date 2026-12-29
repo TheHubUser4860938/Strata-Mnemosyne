@@ -1027,6 +1027,10 @@ settings and the API key stay in the browser.
 **Chat settings** (the button next to the message box) holds the sampling and thinking settings and the switches below. Every
 switch below is **off by default**; with all of them off the page behaves as it did before.
 
+The **Thinking** buttons depend on the loaded model. For example, NemoChonk Nano offers Off, Low, High and Max.
+Qwen4 has X-High instead of Max. DeepSeek V4.1 also offers Medium. With Hy4.1 Flash the choices depend on the
+pack's chat template. If a template has only an on/off switch, the page shows Off and On instead of named levels.
+
 - **Render math.** Equations written as `\( ... \)`, `\[ ... \]`, `$x$` or `$$ ... $$` are drawn as formulas by KaTeX 0.19.0, which
   ships in `terminal/serve/web/vendor/katex` (MIT; `PROVENANCE.json` there lists the package and a hash of every file). The text of a
   message is never changed: copying, the Markdown export and the next request all carry what the model wrote. Code, prices

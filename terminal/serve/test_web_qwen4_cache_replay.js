@@ -77,7 +77,9 @@ function harness(){
  await check("qwen4 medium normalizes to high for cache replay",{before:({ctxt})=>{ctxt.settings.thinking="medium";}},"Synthetic reasoning");
  await check("qwen4 max normalizes to xhigh for cache replay",{before:({ctxt})=>{ctxt.settings.thinking="max";}},"Synthetic reasoning");
  await check("qwen4 xhigh keeps cache replay",{before:({ctxt})=>{ctxt.settings.thinking="xhigh";}},"Synthetic reasoning");
- // 5-family thinkingForFamily / thinkingRadioValue / syncThinkingUI / sharedDefaults contract
+ // Use the actual drawer buttons: an effort listed in JS but absent from the HTML is not selectable.
+ const html=readFileSync(require("node:path").join(__dirname,"web","index.html"),"utf8");
+ const radios=html.split('id="s-thinking"')[1].split("</div>")[0];
  const famStart=src.indexOf("const FAMILY_THINKING =");
  const famEnd=src.indexOf("// the texts that depend",famStart);
  const shStart=src.indexOf("function sharedDefaults");
@@ -87,7 +89,7 @@ function harness(){
   "thinking-field":{hidden:false},
   "show-thinking-row":{hidden:false},
   "s-thinking":{classes:new Set(),classList:{toggle(c,on){on?this._s.add(c):this._s.delete(c);},_s:null},
-   children:["none","low","medium","high","max"].map(v=>({dataset:{v},hidden:v==="max"}))}
+   children:[...radios.matchAll(/data-v="([^"]+)"/g)].map(([,v])=>({dataset:{v}}))}
  };
  els["s-thinking"].classList._s=els["s-thinking"].classes;
  const famCtxt={health:null,$:id=>els[id],samplingUntouched:()=>true,projectionLoaded:()=>false};
@@ -98,14 +100,18 @@ function harness(){
   ["hy4",["none","high","max"],true,{none:"none",low:"high",medium:"high",high:"high",max:"max",xhigh:"max"},{max:"max"}],
   ["hy4-flash",["none","low","high","max"],false,{none:"none",low:"low",medium:"high",high:"high",max:"max",xhigh:"max"},{max:"max"}],
   ["deepseek41",["none","low","medium","high","max"],false,{none:"none",low:"low",medium:"medium",high:"high",max:"max",xhigh:"max"},{max:"max"}],
-  ["qwen4",["none","low","high","max"],false,{none:"none",low:"low",medium:"high",high:"high",max:"xhigh",xhigh:"xhigh"},{max:"max",xhigh:"max"}],
+  ["qwen4",["none","low","high","xhigh"],false,{none:"none",low:"low",medium:"high",high:"high",max:"xhigh",xhigh:"xhigh"},{max:"xhigh",xhigh:"xhigh"}],
   ["nemochonk",["none","low","high","max"],false,{none:"none",low:"low",medium:"high",high:"high",max:"max",xhigh:"max"},{max:"max"}],
-  ["muse",["low","medium","high","max"],false,{none:"low",off:"low",low:"low",medium:"medium",high:"high",max:"xhigh",xhigh:"xhigh"},{none:"low",max:"max",xhigh:"max"}],
+  ["muse",["low","medium","high","xhigh"],false,{none:"low",off:"low",low:"low",medium:"medium",high:"high",max:"xhigh",xhigh:"xhigh"},{none:"low",max:"xhigh",xhigh:"xhigh"}],
+  ["ling32",["none","on"],false,{none:"none",low:"high",on:"high",max:"high"},{low:"on",high:"on"}],
+  ["inkling2",["none","minimal","low","medium","high","max"],false,{minimal:"minimal",max:"max",xhigh:"max"},{xhigh:"max"}],
+  [null,["none","low","medium","high"],false,{minimal:"none",max:"high"},{max:"high"}],
  ];
  for(const [family,wantVis,wantSeg3,wantMap,wantRadio] of famCases){
   famCtxt.health={model:"m",family};
   famCtxt.syncThinkingUI();
   assert.deepEqual(visible(),wantVis,`visible buttons for ${family}`);
+  for(const v of visible()) assert.equal(famCtxt.thinkingRadioValue(v),v,`${family}: ${v} round trip`);
   assert.equal(els["s-thinking"].classes.has("seg--3"),wantSeg3,`seg--3 for ${family}`);
   for(const [k,v] of Object.entries(wantMap)){
    assert.equal(famCtxt.thinkingForFamily(k),v,`thinkingForFamily(${k}, ${family})`);
@@ -116,5 +122,21 @@ function harness(){
   }
   passed++;
  }
- console.log((passed+1)+" Qwen4 stream-to-next-request + scope + 5-family effort cases passed");
+ for(const [family,reasoning_efforts,buttons] of [
+  ["hy4-flash",["no_think","high"],["none","high"]],
+  ["hy4-flash",["no_think","low","high","max"],["none","low","high","max"]],
+  [null,["none","high"],["none","on"]],
+  [null,[],[]],
+ ]){
+  famCtxt.health={model:"m",family,reasoning_efforts};
+  famCtxt.syncThinkingUI();
+  assert.deepEqual(visible(),buttons);
+  assert.equal(els["thinking-field"].hidden,!buttons.length);
+  for(const old of ["none","minimal","low","medium","high","xhigh","max"]){
+   const v=famCtxt.thinkingRadioValue(old);
+   if(buttons.length) assert.ok(buttons.includes(v),`${old} -> ${v} not visible`);
+   else assert.equal(famCtxt.thinkingForFamily(old),undefined);
+  }
+ }
+ console.log((passed+1)+" Qwen4 replay and model effort cases passed");
 })().catch(e=>{console.error(e);process.exitCode=1;});

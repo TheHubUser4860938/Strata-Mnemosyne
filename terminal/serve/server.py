@@ -7674,6 +7674,7 @@ class Service:
             defaults,
             hy4=(self.hy4 or getattr(self, "model_arch", None) == "hy4-flash" or getattr(self, "family", None) == "hy4-flash"),
             qwen4=(getattr(self, "family", None) == "qwen4"),
+            inkling=getattr(self, "inkling", False),
             ling32=getattr(self, "ling32", False),
             nemochonk=getattr(self, "nemochonk", False),
             muse=getattr(self, "muse", False),
@@ -11060,6 +11061,8 @@ def make_handler(svc: Service):
                         "loaded": svc.loaded(), "service": "strata"}
                 if getattr(svc.template, "hy4_efforts", ()):
                     body["reasoning_efforts"] = list(svc.template.hy4_efforts)
+                elif svc.family is None and hasattr(svc.template, "qwen_efforts"):
+                    body["reasoning_efforts"] = svc.template.qwen_efforts
                 self._json(200, body)
             elif path.startswith("/v1/images/files/"):
                 # response_format url: the name (32 random hex digits) is the access, as an OpenAI image URL is
@@ -14084,6 +14087,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             svc.shared_path,
             hy4=(svc.hy4 or svc.model_arch == "hy4-flash" or getattr(svc, "family", None) == "hy4-flash"),
             qwen4=(getattr(svc, "family", None) == "qwen4"),
+            inkling=svc.inkling,
             ling32=getattr(svc, "ling32", False),
             nemochonk=getattr(svc, "nemochonk", False),
             muse=svc.muse,

@@ -55,6 +55,18 @@ class TestModelsOpenAISchema6686(unittest.TestCase):
         with urllib.request.urlopen(self.base + path, timeout=15) as r:
             return json.loads(r.read().decode("utf-8"))
 
+    def test_qwen_health_only_offers_distinct_template_modes(self):
+        self.assertEqual(self._get("/health").get("reasoning_efforts"), ["none", "low", "medium", "high"])
+        original = self.svc.template
+        self.addCleanup(setattr, self.svc, "template", original)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "chat_template.jinja"
+            for source, expected in [("{% if enable_thinking|default(true) %}think{% else %}answer{% endif %}", ["none", "high"]),
+                                     ("answer only", [])]:
+                path.write_text(source, encoding="utf-8")
+                self.svc.template = ChatTemplate(path)
+                self.assertEqual(self._get("/health").get("reasoning_efforts"), expected)
+
     def test_models_list_and_retrieve_include_created_and_owned_by(self):
         for path in ("/v1/models", "/models"):
             body = self._get(path)
@@ -106,6 +118,20 @@ class TestCheckModelFamilyAlias(unittest.TestCase):
 
 
 class TestHy4AndInklingEffortAndWebUI6680(unittest.TestCase):
+    def test_inkling_extra_levels_can_be_shared_and_reloaded(self):
+        tok = ByteTokenizer()
+        eng = MockEngine(tok, "ok")
+        eng.inkling_engine = True
+        svc = Service(eng, tok, ChatTemplate(TERMINAL / "serve" / "chat_template.jinja"))
+        with tempfile.TemporaryDirectory() as td:
+            svc.shared_path = str(Path(td) / "shared.json")
+            for level in ("minimal", "max"):
+                settings = {"reasoning_effort": level}
+                self.assertEqual(svc.set_shared(settings), settings)
+                self.assertEqual(load_shared_settings(svc.shared_path, inkling=True), settings)
+                with self.assertRaises(ValueError):
+                    clean_shared_defaults(settings)
+
     def test_clean_and_load_shared_settings_hy4_xhigh_and_max(self):
         self.assertEqual(clean_shared_defaults({"reasoning_effort": "xhigh"}, hy4=True), {"reasoning_effort": "max"})
         self.assertEqual(clean_shared_defaults({"reasoning_effort": "max"}, hy4=True), {"reasoning_effort": "max"})

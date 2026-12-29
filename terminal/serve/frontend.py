@@ -228,9 +228,9 @@ class ChatTemplate:
     def _detect_caps(self) -> dict[str, bool]:
         """llama.cpp's capability names, checked at load time against this template and Strata's tool-call format.
         These are rendering hints, not a guarantee that the model will follow a request."""
-        def render(messages, tools=None):
+        def render(messages, tools=None, **kwargs):
             try:
-                return self.render(messages, tools=tools)
+                return self.render(messages, tools=tools, **kwargs)
             except Exception as exc:                # noqa: BLE001 - a hint only: never stop the server for a probe
                 # A template may reject a role or feature (a custom one may fail in any way): the feature is off,
                 # discovery still answers for the others, and the start-up goes on.
@@ -357,6 +357,17 @@ class ChatTemplate:
                     "supports_system_role": "strata_caps_system" in render([{"role": "system", "content": "strata_caps_system"}, user]),
                     "supports_parallel_tool_calls": hy4_calls(2),
                     "supports_preserve_reasoning": "strata_caps_reasoning" in render(history, tools)}
+        # Qwen packs share a family but not a thinking control. Keep only modes that
+        # produce different prompts, preferring the usual High when levels coincide.
+        if not self._is_qwen4:
+            modes = {}
+            for word in ("high", "medium", "low", "none"):
+                level = _EFFORT_QWEN[word]
+                kwargs = {"reasoning_effort": level} if level else {"enable_thinking": False}
+                prompt = render([user], **kwargs)
+                if prompt:
+                    modes.setdefault(prompt, word)
+            self.qwen_efforts = list(reversed(modes.values())) if len(modes) > 1 else []
         return {"supports_tools": all(s in tool_prompt for s in
                                       ("strata_caps_call_0", "strata_caps_description", "<tool_call>", "<function=")),
                 "supports_tool_calls": calls_supported(1),

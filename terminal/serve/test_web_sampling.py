@@ -30,7 +30,7 @@ class WebSampling(unittest.TestCase):
     def setUpClass(cls):
         src = APP.read_text(encoding="utf-8")
         cls.defaults = slice_between(src, "const DEFAULTS", "let settings")
-        cls.defaults += slice_between(src, "function thinkingForFamily", "function syncThinkingUI")
+        cls.defaults += slice_between(src, "const FAMILY_THINKING", "function syncThinkingUI")
         cls.shared = slice_between(src, "function sharedDefaults", "async function saveShared")
         cls.body = slice_between(src, "  if (!(settings.temperature > 0)) {", "  if (settings.seed)")
 

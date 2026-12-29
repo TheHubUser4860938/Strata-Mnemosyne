@@ -227,6 +227,7 @@ function resetModelInfo() {
   clearTimeout(healthRetry);
   clearTimeout(mcpRetry);
   health = unknownModel;
+  syncThinkingUI();
   mcpInfo = {};
   renderMcp();
   renderEmptyChat();
@@ -241,50 +242,40 @@ const FAMILY_THINKING = {
   hy4: ["none", "high", "max"],
   "hy4-flash": ["none", "low", "high", "max"],
   deepseek41: ["none", "low", "medium", "high", "max"],
-  qwen4: ["none", "low", "high", "max"],
+  qwen4: ["none", "low", "high", "xhigh"],
   nemochonk: ["none", "low", "high", "max"],
-  muse: ["low", "medium", "high", "max"],
+  muse: ["low", "medium", "high", "xhigh"],
+  ling32: ["none", "on"],
+  inkling2: ["none", "minimal", "low", "medium", "high", "max"],
 };
-function hy4EffortsFromHealth(family = typeof health !== "undefined" && health ? health.family : null) {
-  if (family !== "hy4-flash" && family !== "hy4") return null;
-  const raw = typeof health !== "undefined" && health && Array.isArray(health.reasoning_efforts) ? health.reasoning_efforts : null;
-  if (!raw || !raw.length) return null;
-  return raw.map(e => e === "no_think" ? "none" : e);
+function thinkingLevels(family) {
+  if (typeof unknownModel !== "undefined" && health === unknownModel) return [];
+  const levels = FAMILY_THINKING[family] || ["none", "low", "medium", "high"];
+  const raw = health?.family === family && health.reasoning_efforts;
+  if (!Array.isArray(raw)) return levels;
+  // Hy4.1 and Qwen packs can have different templates under the same family.
+  const allowed = raw.map(e => e === "no_think" ? "none" : e);
+  if (family == null && allowed.length === 2 && allowed.includes("none") && allowed.includes("high")) return ["none", "on"];
+  return levels.filter(e => allowed.includes(e));
 }
-function thinkingForFamily(v, family = typeof health !== "undefined" && health ? health.family : null) {
-  const off = v === "none" || v === "no_think" || v === "off";
-  const max = v === "max" || v === "xhigh";
-  if (family === "hy4") {
-    const allowed = hy4EffortsFromHealth(family);
-    if (off) return "none";
-    if (allowed) return max && allowed.includes("max") ? "max" : "high";
-    return max ? "max" : "high";
-  }
-  if (family === "hy4-flash") {
-    const allowed = hy4EffortsFromHealth(family);
-    if (off) return "none";
-    if (allowed) {
-      if (v === "low" && allowed.includes("low")) return "low";
-      if (max && allowed.includes("max")) return "max";
-      return "high";
-    }
-    return v === "low" ? "low" : max ? "max" : "high";
-  }
-  if (family === "nemochonk") return off ? "none" : v === "low" ? "low" : v === "medium" || v === "high" ? "high" : "max"; // includes xhigh and the web chat default
-  if (family === "deepseek41") return off ? "none" : max ? "max" : (v === "low" || v === "medium" ? v : "high");
-  if (family === "qwen4") return off ? "none" : v === "low" ? "low" : max ? "xhigh" : "high";
-  if (family === "muse") return off || v === "low" ? "low" : v === "medium" ? "medium" : max ? "xhigh" : "high";
-  if (family === "inkling2") return max ? "high" : (v || "low");     // the model's own levels: none (0), low (0.2), medium (0.7), high (0.9)
-  return max ? "high" : (v || "high");
+function thinkingRadioValue(v, family = health.family) {
+  const levels = thinkingLevels(family);
+  if (levels.includes(v)) return v;
+  // A saved value may belong to another model. Never check a hidden button.
+  if (v === "none" || v === "no_think" || v === "off" || (v === "minimal" && family == null)) return levels[0];
+  if (levels.includes("on")) return "on";
+  if (v === "max" || v === "xhigh") return levels.at(-1);
+  if (!v && family === "inkling2") return "low";
+  if (!v && family === "nemochonk") return "max";
+  return levels.includes("high") ? "high" : levels.at(-1);
 }
-function thinkingRadioValue(v, family = typeof health !== "undefined" && health ? health.family : null) {
-  const eff = thinkingForFamily(v, family);
-  return eff === "xhigh" ? "max" : eff;
+function thinkingForFamily(v, family = health.family) {
+  const selected = thinkingRadioValue(v, family);
+  return selected === "on" ? "high" : selected;
 }
 function syncThinkingUI() {
-  const fam = typeof health !== "undefined" && health ? health.family : null;
-  const levels = hy4EffortsFromHealth(fam) || FAMILY_THINKING[fam] || ["none", "low", "medium", "high"];
-  if ($("thinking-field")) $("thinking-field").hidden = false;
+  const levels = thinkingLevels(health.family);
+  if ($("thinking-field")) $("thinking-field").hidden = !levels.length;
   if ($("show-thinking-row")) $("show-thinking-row").hidden = false;
   const seg = $("s-thinking");
   if (seg) {
@@ -313,7 +304,7 @@ async function loadHealth() {
     const result = await r.json();
     if (request !== healthEpoch || authBlocked) return;
     if (!result || typeof result !== "object" || result.error) throw new Error("No model information");
-    const familyChanged = health.family !== result.family;
+    const familyChanged = health === unknownModel || health.family !== result.family;
     health = {...result, model:result.model || "strata"};
     if (typeof settings !== "undefined" && modelSamplingUntouched(settings)) {
       const defaults = samplingDefaultsForFamily(health.family);
@@ -494,7 +485,8 @@ async function poll() {
         return;
       }
       if (metricsHold && (metricsAgree(m.live, metricsHold.state) || epoch > metricsHold.after)) metricsHold = null;
-      const changedModel = !!(engineName && m.engine.model && engineName !== m.engine.model);
+      const changedModel = !!((engineName && m.engine.model && engineName !== m.engine.model) ||
+                              (lastMetrics?.instance_id && m.instance_id && lastMetrics.instance_id !== m.instance_id));
       if (m.engine.model) engineName = m.engine.model;
       if (authBlocked || changedModel) {
         const reconnecting = authBlocked;
@@ -3029,16 +3021,7 @@ async function loadShared() {
 }
 function sharedDefaults(s) {
   const fam = typeof health !== "undefined" && health ? health.family : null;
-  const v = s.thinking, off = v === "none" || v === "no_think" || v === "off", max = v === "max" || v === "xhigh";
-  const eff = typeof thinkingForFamily === "function" ? thinkingForFamily(v, fam)
-    : fam === "hy4" ? (off ? "none" : max ? "max" : "high")
-    : fam === "nemochonk" ? (off ? "none" : v === "low" ? "low" : v === "medium" || v === "high" ? "high" : "max")
-    : fam === "hy4-flash" ? (off ? "none" : v === "low" ? "low" : max ? "max" : "high")
-    : fam === "deepseek41" ? (off ? "none" : max ? "max" : (v === "low" || v === "medium" ? v : "high"))
-    : fam === "qwen4" ? (off ? "none" : v === "low" ? "low" : max ? "xhigh" : "high")
-    : fam === "muse" ? (off || v === "low" ? "low" : v === "medium" ? "medium" : max ? "xhigh" : "high")
-    : (max ? "high" : (v || "high"));
-  const d = {reasoning_effort: eff};
+  const d = {reasoning_effort: thinkingForFamily(s.thinking, fam)};
   if (!(+s.temperature > 0)) d.temperature = 0;
   else if (!samplingUntouched(s)) {
     Object.assign(d, {temperature: +s.temperature, top_p: +s.top_p, top_k: +s.top_k});
@@ -3075,7 +3058,8 @@ function outputs() {
   $("o-minp").textContent = (+$("s-minp").value).toFixed(3);
   const sel = segValue("s-thinking");
   $("o-thinking").textContent = sel ? {none: tr("drawer.thinkNone", "answers right away"), low: tr("drawer.thinkLow", "short"),
-    medium: tr("drawer.thinkMedium", "medium"), high: health.family === "nemochonk" ? tr("drawer.high", "High") : tr("drawer.thinkHigh", "thorough (default)"),
+    medium: tr("drawer.thinkMedium", "medium"), high: tr("drawer.thinkHigh", "thorough"),
+    on: tr("drawer.on", "On"), minimal: tr("drawer.minimal", "Minimal"), xhigh: tr("drawer.xhigh", "X-High"),
     max: tr("drawer.thinkMax", "maximum")}[sel] : "";
   const busyMode = segValue("s-busy");
   $("o-busy").textContent = {wait: tr("drawer.busyWaitNote", "Send is off until the answer is done, as before."),
@@ -3117,7 +3101,7 @@ $("s-apply").onclick = async () => {
   const prev = settings;
   // the list and the edit controls change the messages on the screen: not while an answer is written or something is open
   const locked = !!busy || !!panel;
-  settings = {thinking: segValue("s-thinking") || "high", temperature: +$("s-temp").value, top_p: +$("s-topp").value,
+  settings = {thinking: thinkingForFamily(segValue("s-thinking")) ?? prev.thinking, temperature: +$("s-temp").value, top_p: +$("s-topp").value,
               top_k: +$("s-topk").value, min_p: +$("s-minp").value, max: $("s-max").value.trim(), seed: $("s-seed").value.trim(),
               math: checked("s-math"), show: checked("s-show"), esp: checked("s-esp"), mcp: checked("s-mcp"),
               chatList: locked ? !!prev.chatList : checked("s-list"), chatEdit: locked ? !!prev.chatEdit : checked("s-edit"),
