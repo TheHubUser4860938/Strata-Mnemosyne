@@ -9,6 +9,15 @@
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
 
 int main() {
+    // The persistent staging tables must not occupy even the last score byte.
+    alignas(256) uint8_t arena[4096]{};
+    CHECK(ncx::pp_r4_space(arena, 4096, 4, 1792, 256) == arena + 2048);
+    CHECK(!ncx::pp_r4_space(arena, 4095, 4, 1792, 256));
+    CHECK(!ncx::pp_r4_space(arena, 4096, 5, 1792, 256));
+    CHECK(!ncx::pp_r4_space(arena, 4096, 4, SIZE_MAX, 256));
+    CHECK(!ncx::pp_r4_space(arena, 4096, SIZE_MAX, 1792, 256));
+    CHECK(!ncx::pp_r4_space(arena + 1, 4095, 4, 1536, 256));
+    CHECK(!ncx::pp_r4_space(nullptr, 4096, 4, 1792, 256));
     ncx::PPRoutes r;
     std::vector<int32_t> first(4096 * 10, 0);
     const int base = 27 * 512;

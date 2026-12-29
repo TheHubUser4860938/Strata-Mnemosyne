@@ -122,6 +122,14 @@ void test_stage(size_t prefix) {
     constexpr size_t score_bytes = 64 * capacity * sizeof(float);
     constexpr size_t total = 2 * bytes + score_bytes;
     assert(cudaMalloc(&scratch, total) == cudaSuccess);
+    // Streamed prefill keeps both planes elsewhere. Only an empty stage
+    // may give its entire fixed row arena to the indexer.
+    ncx::KvStage empty{};
+    assert(empty.score_space(score_bytes, capacity, 64, scratch) == reinterpret_cast<float*>(scratch));
+    assert(!empty.score_space(score_bytes - 1, capacity, 64, scratch));
+    assert(!empty.score_space(score_bytes, capacity, 0, scratch));
+    assert(!empty.score_space(score_bytes, 0, 64, scratch));
+    assert(!empty.score_space(score_bytes, capacity, 64, scratch + 1));
     // Include the row crossing the rounded device boundary for packed Q8.
     const size_t edge = (prefix * row + a.granule() - 1) / a.granule() * a.granule();
     const size_t first = (edge / row + 1) * row;
@@ -145,6 +153,7 @@ void test_stage(size_t prefix) {
         verify(first); // The whole prefix plus one host row (row zero for all-host).
         // Reserve both complete planes, not just the rows copied so far.
         float* scores = stage.score_space(total, capacity, 64);
+        assert(!stage.score_space(total, capacity, 64, scratch));
         assert(reinterpret_cast<uint8_t*>(scores) == scratch + 2 * bytes);
         assert(!stage.score_space(total - 1, capacity, 64));
         assert(!stage.score_space(total, capacity + 1, 32));

@@ -1,10 +1,25 @@
 #pragma once
 
 #include <bitset>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
 namespace ncx {
+
+// A streamed GGUF prefill runs its row kernels in the borrowed expert
+// pool. The fixed arena's front is still live for DSA scores. Keep the
+// R4 descriptors and one reused group beyond the largest possible tile.
+constexpr int pp_score_rows = 128;
+inline uint8_t* pp_r4_space(uint8_t* idle, std::size_t bytes, std::size_t ctx,
+                           std::size_t slabs, std::size_t tables) {
+    constexpr std::size_t score_stride = pp_score_rows * sizeof(float);
+    if (!idle || (uintptr_t(idle) & 255u) || !ctx || ctx > bytes / score_stride ||
+        !slabs || (slabs & 255u) || !tables) return nullptr;
+    const std::size_t offset = ctx * score_stride;
+    if (slabs > bytes - offset || tables > bytes - offset - slabs) return nullptr;
+    return idle + offset;
+}
 
 // One MoE layer, two served chunks. Only the transfers are filtered:
 // the device descriptor tables still point to the original staging slots.

@@ -1062,9 +1062,13 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
 #endif
         // Super prefill calls embed_rows in prompt order before reordering layer
         // work. It consumes the same image rows as forward(), even across cuts.
-        const char* img_super = std::getenv("NCX_IMG_SUPER");
+        const char* img_super_key = e.pack.is_gguf ? "NCX_IMG_SUPER_GGUF" : "NCX_IMG_SUPER";
+        const char* img_super = std::getenv(img_super_key);
         const bool image_batch = has_new_img_tokens && img_super && std::strcmp(img_super, "1") == 0 &&
-                                 e.row_free && e.nano_ultra() && !e.df_loaded() && !e.peer && !e.cpool;
+                                 !e.df_loaded() && !e.peer && !e.cpool &&
+                                 (e.pack.is_gguf ? e.idx_mirror && e.kv_stream_on && e.kv_type == NcKvType::BF16 &&
+                                                   e.arch.cls == ncx::ArchClass::ADA && e.Tmax == 4096
+                                                 : e.row_free && e.nano_ultra());
         const bool allow_super_serve = serve_super_env && (!has_new_img_tokens || image_batch) && (pp_main_end - o) > tmax;
         // P07/P15: pass allow_super=true ONLY when server super-batching can actually run (never waste ~1.96 GiB of hot experts on unused buffers).
         const int ppc = has_new_img_tokens && !allow_super_serve ? tmax : e.pp_begin(pp_main_end - o, tmax, allow_super_serve);
@@ -1172,8 +1176,8 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                         stopped = true;
                         break;
                     }
-                    if (image_batch && e.img_next != image_start)
-                        std::fprintf(stderr, "[ncx] NCX_IMG_SUPER: pos=%d rows=%d image_rows=%zu\n", o, round_tot, e.img_next - image_start);
+                    if (image_batch && e.img_next > image_start)
+                        std::fprintf(stderr, "[ncx] %s: pos=%d rows=%d image_rows=%zu\n", img_super_key, o, round_tot, e.img_next - image_start);
                     // Round succeeded: feed drafter from d_lm_streams, capture hprev for saved borders, and compute final logits if at end.
                     struct PendCk { int pos_len; size_t blob_idx; bool mtp_ok; std::vector<uint16_t> hprev; };
                     std::vector<PendCk> pend_cks;

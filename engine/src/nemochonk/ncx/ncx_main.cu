@@ -547,6 +547,7 @@ struct Engine {
     size_t kv_resident_bytes = 0;  // page-rounded device prefix per K/V plane
     bool kv_host_only() const { return kv_split && kv_resident == 0; }
     bool kv_stage = false;
+    bool idx_mirror = false;  // opt-in score borrowing for GGUF streamed prefill
     bool kv_host_logged = false;
     size_t kv_verify_layers = 0;  // two mirror copies submitted per verification layer
     bool pool_elastic = false;
@@ -816,6 +817,16 @@ struct Engine {
     uint8_t* d_pp_r4_stg = nullptr;         // P19: reusable R4 staging buffer inside borrowed arena (unpack once per super-batch round)
     ncx::ExpDesc* d_pp_r4_tabs = nullptr;   // P19: prebuilt R4 ExpDesc tables for staged groups [n_stg * NEXP]
     size_t pp_r4_cap_slots = 0;
+    bool pp_r4_rows = false;
+    size_t pp_r4_repacked = 0;
+#if !defined(STRATA_USE_HIP)
+    // IQ3_XXS R4 halves the integer dot and doubles its scale. Do not
+    // change the pre-FMA scale product at the FP32 underflow boundary.
+    uint8_t pp_repack_code(int code) const {
+        if (pp_r4_rows && code == ncx::C_IQ3_XXS) return 0;
+        return ncx::r4_code_for(code);
+    }
+#endif
     // Single-layer VRAM mirror for --kv-resident streamed-KV prefill (borrowed inside pp_begin arena, 0 permanent VRAM).
     // Eliminates ~80 GB/layer of uncached zero-copy PCIe reads during long-context prefill when kv_stream_on is active.
     void* d_pp_kv_k = nullptr;
@@ -992,7 +1003,7 @@ struct Engine {
     struct IdxWorkspace { size_t scores, selector; };
     IdxWorkspace idx_workspace() const {
         const IdxWorkspace base{(size_t)std::min(Tmax, idx_tile()) * (size_t)max_ctx, (size_t)max_ctx + 2052};
-        if (!kv_stage || arch.sm != 89 || max_ctx <= 65536 || max_ctx >= 1048576 || Tmax <= 8 || pp_max <= 0)
+        if ((!kv_stage && !idx_mirror) || arch.sm != 89 || max_ctx <= 65536 || max_ctx >= 1048576 || Tmax <= 8 || pp_max <= 0)
             return base;
         const auto on = [](const char* name) {
             const char* v = std::getenv(name);
@@ -2093,11 +2104,15 @@ struct Engine {
         (void)serving;
         return false;
 #else
-        // Both grouped prefill and its per-pair fallback must use aq/as, never the FP32 h/a workspace.
-        const char* v = std::getenv("NCX_ROW_FREE");
+        // GGUF uses the two-plane AQ buffer for IQ prefill and decode. DMTP
+        // switches back to the pack dispatcher, so keep its INT8 gates too.
+        const char* v = std::getenv(pack.is_gguf ? "NCX_ROW_FREE_GGUF" : "NCX_ROW_FREE");
+        const bool mode_ok = pack.is_gguf
+            ? idx_mirror && kv_stream_on && !kv_stage && !kv_split && kv_type == NcKvType::BF16 &&
+              !std::getenv("NCX_IQ_FP32") && !std::getenv("NCX_IQ_GROUPED") && !std::getenv("NCX_PP_NOCOPY")
+            : kv_stage && (kv_type == NcKvType::BF16 || kv_type == NcKvType::Q8_0);
         return v && std::strcmp(v, "1") == 0 && serving && arch.sm == 89 && arch.cls == ncx::ArchClass::ADA &&
-               !pack.is_gguf && peer_dev < 0 && Tmax == 4096 && max_ctx > 0 && max_ctx <= 1048576 &&
-               kv_stage && (kv_type == NcKvType::BF16 || kv_type == NcKvType::Q8_0) && acfg.shortcut_overlap &&
+               mode_ok && peer_dev < 0 && Tmax == 4096 && max_ctx > 0 && max_ctx <= 1048576 && acfg.shortcut_overlap &&
                acfg.expert_i8 == 1 && ncx::g_expert_i8 == 1 && acfg.grouped_prefill && acfg.grouped_i8 == 1 &&
                !acfg.grouped_dp4a && !acfg.grouped_f16 && !acfg.bw_experts &&
                !std::getenv("NCX_BW") && !std::getenv("NCX_I8_NT");
@@ -2360,6 +2375,12 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
             std::fprintf(stderr, "[ncx] STRATA_NCX_KV_STAGE requires CUDA sm_80 or newer\n");
             return false;
         }
+#if !defined(STRATA_USE_HIP)
+        const char* mirror = std::getenv("NCX_IDX_MIRROR");
+        idx_mirror = mirror && std::strcmp(mirror, "1") == 0 && serving && pack.is_gguf &&
+                     kv_stream_on && kv_type == NcKvType::BF16 && peer_dev < 0 &&
+                     arch.sm == 89 && max_ctx <= 1048576;
+#endif
         if (kv_stage && kv_type == NcKvType::Q8_0 &&
             (!serving || arch.sm != 89 || !nano_ultra() || kv_resident != 16384 || max_ctx > 1048576)) {
             std::fprintf(stderr, "[ncx] staged Q8_0 requires Nano Ultra serve on sm_89 with a 16K prefix and at most 1M context\n");
@@ -2686,8 +2707,10 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
         alloc_row_scratch((size_t)Tmax);
         dmode = 0;
         d_row_buf_bytes = arena_used + 256;
-        // Borrowed prefill reuses the idle fixed arena for both packed K/V planes and up to 128 FP32 index score rows.
-        if (row_free) d_row_buf_bytes = std::max(d_row_buf_bytes, (size_t)max_ctx * (2 * nc_kv_row_bytes(ATT_HD, kv_type) + 128 * sizeof(float)));
+        // Only split KV stages both planes here. Streamed GGUF has a separate
+        // mirror and pp_r4_space checks the remaining room after the scores.
+        if (row_free && kv_stage)
+            d_row_buf_bytes = std::max(d_row_buf_bytes, (size_t)max_ctx * (2 * nc_kv_row_bytes(ATT_HD, kv_type) + ncx::pp_score_rows * sizeof(float)));
         d_row_buf = dalloc<uint8_t>(d_row_buf_bytes);
         d_arena = d_row_buf;
         arena_cap = d_row_buf_bytes;
@@ -2696,7 +2719,8 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
         alloc_row_scratch((size_t)Tmax);
         dmode = 0;
         d_arena = nullptr;
-        if (row_free) std::fprintf(stderr, "[ncx] NCX_ROW_FREE: steady %zu bytes, fixed %zu bytes\n", arena_used, d_row_buf_bytes);
+        if (row_free) std::fprintf(stderr, "[ncx] %s: steady %zu bytes, fixed %zu bytes\n",
+                                   pack.is_gguf ? "NCX_ROW_FREE_GGUF" : "NCX_ROW_FREE", arena_used, d_row_buf_bytes);
     }
     Tcap = Tmax;
     if (acfg.gdp_wy) {
@@ -4810,6 +4834,8 @@ int Engine::pp_begin(int n_tokens, int tmax, bool allow_super) {
     d_pp_r4_stg = nullptr;
     d_pp_r4_tabs = nullptr;
     pp_r4_cap_slots = 0;
+    pp_r4_rows = false;
+    pp_r4_repacked = 0;
     d_pp_kv_k = nullptr;
     d_pp_kv_v = nullptr;
     d_pp_kv_ik = nullptr;
@@ -4923,9 +4949,36 @@ int Engine::pp_begin(int n_tokens, int tmax, bool allow_super) {
                 const size_t r4_stg_bytes = max_grp * R4_SLAB_B;
                 const size_t r4_tab_bytes = n_stg * NEXP * sizeof(ncx::ExpDesc);
                 const size_t spare = (arena_cap > arena_used + 512u) ? (arena_cap - arena_used - 512u) : 0u;
+                // P19 normally needs ~325 MiB, not just the spare fraction
+                // of one expert slot. Only borrow after pp_begin has moved
+                // every row pointer and the streamed K/V mirror is separate.
+                const char* rows = std::getenv("NCX_PP_R4_ROWS");
+                if (rows && std::strcmp(rows, "1") == 0 && idx_mirror && !kv_stage && kv_stream_on &&
+                    pp_kv_mirror_cells > 0 && T == 4096 && Tmax == 4096 && !std::getenv("NCX_IQ_FP32") &&
+                    !std::getenv("NCX_PP_NOCOPY") && !std::getenv("NCX_IQ_GROUPED") &&
+                    r4_stg_bytes + r4_tab_bytes > spare) {
+                    auto supported = [](int c) {
+                        return c == ncx::C_IQ3_S || c == ncx::C_IQ3_XXS ||
+                               c == ncx::C_IQ2_S || c == ncx::C_IQ2_XXS;
+                    };
+                    bool ok = true;
+                    for (const auto& grp : pp_stg_groups) for (int g : grp.gs) {
+                        const auto& dm = h_tab_meta[(size_t)g];
+                        if (!supported(dm.c1) || !supported(dm.c2)) ok = false;
+                    }
+                    if (ok) {
+                        d_pp_r4_stg = ncx::pp_r4_space(d_row_buf, d_row_buf_bytes, max_ctx, r4_stg_bytes, r4_tab_bytes);
+                        if (d_pp_r4_stg) {
+                            d_pp_r4_tabs = reinterpret_cast<ncx::ExpDesc*>(d_pp_r4_stg + r4_stg_bytes);
+                            pp_r4_rows = true;
+                        }
+                    }
+                }
                 if (any_raw_iq && max_grp > 0 && r4_stg_bytes + r4_tab_bytes <= spare) {
                     d_pp_r4_stg = dalloc<uint8_t>(r4_stg_bytes);
                     d_pp_r4_tabs = dalloc<ncx::ExpDesc>(n_stg * NEXP);
+                }
+                if (d_pp_r4_tabs) {
                     pp_r4_cap_slots = max_grp;
                     std::vector<ncx::ExpDesc> h_r4(n_stg * NEXP, ncx::ExpDesc{nullptr, 0, 0, 0, 0});
                     for (size_t gi = 0; gi < n_stg; ++gi) {
@@ -4934,8 +4987,8 @@ int Engine::pp_begin(int n_tokens, int tmax, bool allow_super) {
                             const int g = grp.gs[j];
                             const int e = g % NEXP;
                             ncx::ExpDesc d = h_tab_meta[(size_t)g];
-                            const uint8_t rc1 = ncx::r4_code_for(d.c1);
-                            const uint8_t rc2 = ncx::r4_code_for(d.c2);
+                            const uint8_t rc1 = pp_repack_code(d.c1);
+                            const uint8_t rc2 = pp_repack_code(d.c2);
                             if (rc1 || rc2) {
                                 d.base = d_pp_r4_stg + j * R4_SLAB_B;
                                 d.w2off = (uint32_t)R4_MAT_B;
@@ -4986,6 +5039,8 @@ void Engine::pp_end(cudaEvent_t* pending_restore) {
     const double t0 = now_s();
     CK(cudaStreamSynchronize(st));
     const double pf_s = now_s() - pp_t_begin;
+    if (pp_r4_rows) std::fprintf(stderr, "[pp-pool] NCX_PP_R4_ROWS: %zu expert repacks, %zu slots\n",
+                                 pp_r4_repacked, pp_r4_cap_slots);
     const double pf_gib = (double)(tier.fetch_bytes - pp_fb0) / 1073741824.0;
     size_t i = 0;
     row_ptrs([&](auto& q) { q = (std::remove_reference_t<decltype(q)>)pp_saved[i++]; });
@@ -5212,9 +5267,11 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
     if (chunks.empty()) return true;
     const int S = (int)chunks.size();
     int M_tot = 0;
+    bool r4_round = true;
     bool stage_ok = kv_stage && pp_on && pp_lm_on && d_row_buf;
     for (const auto& ch : chunks) {
         if (ch.off != M_tot || ch.len <= 0) stage_ok = false;
+        if (pp_r4_rows && ch.len < 512) r4_round = false; // only the grouped NT=4 path
         M_tot += ch.len;
     }
 #ifdef NCX_DFLASH2
@@ -5486,15 +5543,16 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
             CK(cudaStreamWaitEvent(st, ev_cp[h], 0));
             const ncx::ExpDesc* d_tab_g = d_pp_stg_tabs + (size_t)gi * NEXP;
 #if !defined(STRATA_USE_HIP)
-            if (d_pp_r4_stg && d_pp_r4_tabs && S >= 2 && grp.gs.size() <= pp_r4_cap_slots) {
+            if (d_pp_r4_stg && d_pp_r4_tabs && S >= 2 && r4_round && grp.gs.size() <= pp_r4_cap_slots) {
                 constexpr size_t R4_MAT_B = (size_t)(IDIM * LAT / 256) * 144u;
                 constexpr size_t R4_SLAB_B = 2u * R4_MAT_B;
                 for (size_t j = 0; j < grp.gs.size(); ++j) {
                     const int g = grp.gs[j];
                     const ncx::ExpDesc& dm = h_tab_meta[(size_t)g];
-                    const uint8_t rc1 = ncx::r4_code_for(dm.c1);
-                    const uint8_t rc2 = ncx::r4_code_for(dm.c2);
+                    const uint8_t rc1 = pp_repack_code(dm.c1);
+                    const uint8_t rc2 = pp_repack_code(dm.c2);
                     if (!rc1 && !rc2) continue;
+                    if (pp_r4_rows) ++pp_r4_repacked;
                     const uint8_t* src = tier.d_pool + tier.slot_off[(size_t)grp.slots[j]];
                     uint8_t* dst = d_pp_r4_stg + j * R4_SLAB_B;
                     if (rc1) ncx::launch_repack_iq_to_r4(dm.c1, src, dst, (int64_t)(IDIM * LAT / 256), st);
@@ -6843,7 +6901,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
         // for small windows. NCX_IDX_WIN=1 explicitly selects the upstream
         // window scorer there; other profiles keep upstream's default.
         static const bool win_requested = std::getenv("NCX_IDX_WIN") && std::atoi(std::getenv("NCX_IDX_WIN")) != 0;
-        constexpr int wide_rows = 128;
+        constexpr int wide_rows = ncx::pp_score_rows;
         float* wide_scores = nullptr;
 #if !defined(STRATA_USE_HIP)
         static const bool idx_batch = [] {
@@ -6925,15 +6983,22 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
         const bool hold_prefill = idx_hold && smv == 89 && stage && p0 >= 131072;
         const bool par_prefill = idx_par && smv == 89 && stage && p0 >= 131072;
         const bool sieve_prefill = idx_sieve && smv == 89 && stage && p0 >= (idx_early ? 65536 : 131072);
-        const bool eligible = idx_batch && smv == 89 && kv_stage && stage && T >= 128 && p0 + T > 262144 &&
+        // pp_begin moved the live row pointers into the expert pool. With
+        // a full streamed mirror there, no K/V copy occupies d_row_buf.
+        // Never borrow for a host index, a transient mirror or decode.
+        uint8_t* const idle = idx_mirror && kv_stream_on && pp_on && pp_lm_on && stage &&
+                              dsa_mir_kc && dsa_mir_vc && dsa_mir_ikc && !host_index &&
+                              eff_ikc == dsa_mir_ikc && eff_kc == dsa_mir_kc && eff_vc == dsa_mir_vc
+                                  ? d_row_buf : nullptr;
+        const bool eligible = idx_batch && smv == 89 && (kv_stage || idle) && stage && T >= 128 && p0 + T > 262144 &&
                               dyn_tile >= 8 && dyn_tile < 32 && topk_fast && idx_fast;
-        const int batch = eligible ? (128 / dyn_tile) * dyn_tile : 0;
-        float* const batch_scores = eligible ? stage->score_space(d_row_buf_bytes, p0 + T, batch) : nullptr;
+        const int batch = eligible ? (wide_rows / dyn_tile) * dyn_tile : 0;
+        float* const batch_scores = eligible ? stage->score_space(d_row_buf_bytes, p0 + T, batch, idle) : nullptr;
         // Require SIEVE's stricter 6400 words per row for both selectors.
-        if (idx_wide && smv == 89 && kv_stage && stage && topk_fast && idx_fast &&
+        if (idx_wide && smv == 89 && (kv_stage || idle) && stage && topk_fast && idx_fast &&
             (dyn_tile == 32 || dyn_tile == 64) && T >= wide_rows && p0 >= 65536 && p0 + T <= 262144 &&
             idx_topk_scratch_words >= wide_rows * 6400) {
-            wide_scores = stage->score_space(d_row_buf_bytes, p0 + T, wide_rows);
+            wide_scores = stage->score_space(d_row_buf_bytes, p0 + T, wide_rows, idle);
         }
 #else
         constexpr bool idx_tc64 = false, idx_tc64_long = false;
@@ -6976,7 +7041,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                 const bf16* tile_q = d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD;
                 const bf16* tile_w = d_idx_w + (size_t)t0 * IDX_HEADS;
 #if !defined(STRATA_USE_HIP)
-                // Only stage-tail tiles leave the regular score buffer free for the masks.
+                // Only borrowed score tiles leave the regular score buffer free for the masks.
                 if (idx_bitmap && (merged || (wide && idx_widemask)) && hold_prefill && sieve_prefill && topk_fast) {
                     const auto deep_mask = idx_pilot64 ? ncx::launch_dsa_indexer_bitmap_pilot64 : ncx::launch_dsa_indexer_bitmap_long;
                     const auto mask = wide ? ncx::launch_dsa_indexer_widemask :

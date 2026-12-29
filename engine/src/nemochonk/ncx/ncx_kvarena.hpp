@@ -736,10 +736,16 @@ struct KvStage {
     size_t row_bytes = 512; // 256 BF16 values, or 272 bytes for packed Q8_0
 
 #if !defined(STRATA_USE_HIP)
-    // Only the unused tail of the fixed arena is available. An incremental
-    // append may still write right up to the end of the second plane.
-    float* score_space(size_t arena_bytes, size_t end, int rows) const {
-        if (!keys || !end || rows <= 0 || capacity_per_plane > arena_bytes / 2 ||
+    // A streamed layer with a separate device mirror can lend the whole
+    // idle arena. A split cache must reserve both planes through the last cut.
+    float* score_space(size_t arena_bytes, size_t end, int rows, uint8_t* idle = nullptr) const {
+        if (!end || rows <= 0) return nullptr;
+        if (idle) {
+            if (keys || values || capacity_per_plane || filled || (uintptr_t(idle) & 15u) ||
+                end > arena_bytes / sizeof(float) / size_t(rows)) return nullptr;
+            return reinterpret_cast<float*>(idle);
+        }
+        if (!keys || capacity_per_plane > arena_bytes / 2 ||
             !row_bytes || end > capacity_per_plane / row_bytes || values != keys + capacity_per_plane) return nullptr;
         const size_t available = arena_bytes - 2 * capacity_per_plane;
         if (end > available / sizeof(float) / size_t(rows)) return nullptr;
