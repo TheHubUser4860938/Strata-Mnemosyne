@@ -137,6 +137,10 @@ merge these entries into the existing `env` object in the Terminal's
 Keep your model paths, context, reserve and other options. Values inside
 `env` are strings.
 
+For the two long-prompt slowdowns, see the [indexer walkthrough](NANO_INDEXER.md).
+It explains the optional switches **not** in this example, how to tell
+which path ran, and why tensor scoring is not a parity claim.
+
 ```json
 {
   "env": {
@@ -255,6 +259,29 @@ Keep your model paths, context, reserve and other options. Values inside
   Remove the numeric overrides rather than setting them to `"0"`.
   To undo the profile, restore your original `env` and restart. Recheck
   available memory before a long request.
+
+### Experimental GGUF expert eviction
+
+On a single RTX 4090 serving GGUF with a GPU expert pool and no CPU
+experts, set `NCX_POOL_HEAT=1` and `NCX_HEAT_DENSE_GGUF=1` to cache
+each expert's usage score per byte. These optional switches use that
+cache during decode:
+
+* `NCX_HEAT_BATCH_GGUF=1` finds up to four same-size slots per scan.
+  A miss sent to scratch leaves its candidate available for the next miss.
+* `NCX_HEAT_SIMD_GGUF=1` checks eight slots at once on supported x86
+  CPUs with AVX2, AVX-512F and VL and a GCC or Clang build.
+* `NCX_HEAT_ADMIT_GGUF=1` also uses cached scores when comparing an
+  incoming expert with a potential eviction.
+
+The first two keep the original search when it must prefer RAM-backed
+experts or no exact-size slot is available. In the `heat GGUF:` log,
+`reused` counts repeat searches avoided and `admissions` counts score
+comparisons, not the number of experts moved. For debugging only,
+`NCX_HEAT_CHECK_GGUF=1` checks the new choices against the original
+picker and the cached admission scores against fresh calculations.
+It stops the engine on a mismatch. Remove the switches and restart to
+return to the original path.
 
 ## Verification & Quality Gates
 
