@@ -254,6 +254,19 @@ class FitAndNcxFlags(unittest.TestCase):
 
 
 class ServeLayer(unittest.TestCase):
+    def test_local_gsqrco_suffix_keeps_the_expert_budget(self):
+        for build in F.GSQRCO_BUILDS:
+            name = f"NemoChonk-Nano-95B-A7B-Derisked-Q8-trunk-{build}.gguf"
+            with self.subTest(build=build), mock.patch.object(K, "_ram_now", return_value=(128.0, 98.0)):
+                args = K.memory_args(["--model", name, "--kv-resident", "16384"], {}, [], environ={})
+                self.assertEqual(float(args[args.index("--ram-gib") + 1]), N.experts_gib(build))
+                self.assertEqual(F.community_size(name), build)
+                self.assertEqual(F.build_of_file(name.upper()), build)
+                self.assertNotIn(name, F.GSQRCO_FILES)
+        for name in ("mmproj-NemoChonk-GSQ-RCO-IQ3_S.gguf", "NemoChonk-IQ3_S.gguf",
+                     "NemoChonk-GSQ-RCO-IQ3_S-other.gguf", "NemoChonk-GSQ-RCO-IQ9_S.gguf"):
+            self.assertIsNone(F.build_of_file(name))
+
     def test_model_ids_and_ncx_args_for_gsqrco(self):
         for mid in (
             "nemochonk-gsq-rco-iq3_s", "nemochonk-gsq-rco-iq3_xxs", "nemochonk-gsq-rco-iq2_s", "nemochonk-gsq-rco-iq2_xs", "nemochonk-gsq-rco-iq2_xxs",

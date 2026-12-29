@@ -763,6 +763,12 @@ def build_of_file(path) -> str | None:
     for b, f in ALL_MODEL_FILES.items():
         if name == f.lower():
             return b
+    # Local builds may change the trunk but keep the GSQ-RCO expert tier.
+    # Use that tier for planning, not as proof of a catalog file's identity.
+    if is_gsqrco_path(name):
+        for build in GSQRCO_BUILDS:
+            if name.endswith(f"-{build.lower()}.gguf"):
+                return build
     # Backward-compatible staging filename recognition
     for old_suffix, target_b in (("gsq-rco-3.25.gguf", "GSQ-RCO-IQ3_S"), ("gsq-rco-3.0.gguf", "GSQ-RCO-IQ3_XXS"), ("gsq-rco-2.75.gguf", "GSQ-RCO-IQ2_S"), ("gsq-rco-2.5.gguf", "GSQ-RCO-IQ2_XS"), ("gsq-rco-2.25.gguf", "GSQ-RCO-IQ2_XXS")):
         if name.endswith(old_suffix):
