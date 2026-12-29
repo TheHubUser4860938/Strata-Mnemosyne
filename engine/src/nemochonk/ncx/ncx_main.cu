@@ -757,6 +757,7 @@ struct Engine {
     bool route_first_gguf = false;
     bool miss_tail = false;
     bool miss_w2_gguf = false;
+    bool miss_pipe_gguf = false;
     void tab_build_layer(int slot) {
         for (int e = 0; e < NEXP; ++e) {
             const size_t g = (size_t)slot * NEXP + e;
@@ -2169,13 +2170,15 @@ struct Engine {
     bool ensure_stage();
     void fetch_expert(int g, int slot, cudaStream_t s = nullptr);
     void fetch_prefill_readahead(const int* experts, int count, int base_g, int slot0);
-    enum class MissSplit { None, Tail, W2 };
+    enum class MissSplit { None, Tail, W2, Pipe };
+    static size_t pipe_head(size_t n) { return n / 2; }  // n >= 3 leaves a middle group and one final slab
     void pool_group(const std::vector<int>& experts, const std::vector<std::vector<int>>& by_e, int base_g, int T, MissSplit split = MissSplit::None);
     int pick_victim(const std::vector<char>& protect, bool hot_region, uint32_t need);
     // Cache by expert, not slot: nonresidents can be admitted without another heat update.
     std::vector<double> heat_score;
     bool heat_score_logged = false;
     bool heat_batch = false, heat_simd = false, heat_admit = false, heat_check = false;
+    bool heat_auto = false, heat_auto_logged = false;
     struct HeatStats {
         size_t scans = 0, reused = 0, fallback = 0, admissions = 0;
     } heat_stats;
@@ -2834,11 +2837,14 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
             heat_batch = !keep_homeless && enabled("NCX_HEAT_BATCH_GGUF");
             heat_simd = !keep_homeless && enabled("NCX_HEAT_SIMD_GGUF") && ncx::heat::avx512_available();
             heat_admit = enabled("NCX_HEAT_ADMIT_GGUF");
+            heat_auto = !keep_homeless && enabled("NCX_HEAT_AUTO_GGUF");
             heat_check = enabled("NCX_HEAT_CHECK_GGUF");
         }
         const bool split_iq = route_first_gguf && pool_heat && !kcopy_opt && !std::getenv("NCX_IQ_DEDUP") && !std::getenv("NCX_IQ_FP32");
         miss_tail = pack.is_gguf ? split_iq && enabled("NCX_MISS_TAIL_GGUF") : pool_heat && !kcopy_opt && enabled("NCX_MISS_TAIL");
         miss_w2_gguf = split_iq && !miss_tail && enabled("NCX_MISS_W2_GGUF");
+        miss_pipe_gguf = split_iq && !miss_tail && !miss_w2_gguf && !std::getenv("NCX_X_SKIP") &&
+                         enabled("NCX_MISS_PIPE_GGUF");
     }
 #endif
     reset();
@@ -5953,13 +5959,25 @@ int Engine::pick_group_heat(const std::vector<char>& protect, uint32_t need, ncx
 }
 
 bool Engine::bypass_heat(int g, int victim) {
-    if (!heat_admit) return density(g) <= density(victim) * (double)admit_margin;
-    const double incoming = heat_score[g], outgoing = heat_score[victim];
-    if (heat_check && (incoming != density(g) || outgoing != density(victim))) {
+    const double incoming = heat_admit ? heat_score[g] : density(g);
+    const double outgoing = heat_admit ? heat_score[victim] : density(victim);
+    if (heat_admit && heat_check && (incoming != density(g) || outgoing != density(victim))) {
         std::fprintf(stderr, "[ncx] stale heat density: expert=%d victim=%d\n", g, victim);
         std::exit(7);
     }
-    ++heat_stats.admissions;
+    if (heat_admit) ++heat_stats.admissions;
+    if (heat_auto) {
+        const auto& pairs = pp.by_e[(size_t)(g % NEXP)];  // in row order
+        if (pairs.size() > 1 && ncx::heat::admit_reuse(record_hist && !pp_on, pairs.front() / TOPK,
+                                                        pairs.back() / TOPK, admit_margin, incoming, outgoing)) {
+            if (!heat_auto_logged) {
+                std::fprintf(stderr, "[ncx] NCX_HEAT_AUTO_GGUF: scratch->hot g=%d victim=%d uses=%zu\n",
+                             g, victim, pairs.size());
+                heat_auto_logged = true;
+            }
+            return false;
+        }
+    }
     return incoming <= outgoing * (double)admit_margin;
 }
 
@@ -6015,7 +6033,7 @@ void Engine::enqueue_async_promos(Layer& l, const std::vector<int>& candidates, 
 
 // MoE routed branch in POOL mode: needs the router ids on the host
 void Engine::pool_group(const std::vector<int>& experts, const std::vector<std::vector<int>>& by_e, int base_g, int T, MissSplit split) {
-    // Only the final slab was deferred. Queue its first matrix while building the
+    // W2 mode defers only the final slab. Queue its first matrix while building the
     // pair list. All earlier slabs are already ordered ahead of it on stc.
     const bool split_w2 = split == MissSplit::W2;
     if (split_w2) {
@@ -6061,12 +6079,20 @@ void Engine::pool_group(const std::vector<int>& experts, const std::vector<std::
         ncx::set_gguf_iq_layer_codes(dm.c1, dm.c2, hip_colw2_layer_ptrs(base_g / NEXP));
     }
 #endif
-    int tail_pairs = 0;
+    int middle_pairs = 0, tail_pairs = 0;
     if (split != MissSplit::None) {
-        // The first fence covers the table, pairs and all inputs of the first
-        // launch. The second covers the deferred tail expert or just its W2.
+        // Upload metadata once. Each fence covers all slabs used by the
+        // next launch; pair IDs still address the original scratch rows.
         const int last = base_g + experts.back();
         CK(cudaEventRecord(ev_cp[0], stc));
+        if (split == MissSplit::Pipe) {
+            for (size_t j = pipe_head(experts.size()); j + 1 < experts.size(); ++j) {
+                const int e = experts[j], g = base_g + e;
+                fetch_expert(g, tier.res[(size_t)g], stc);
+                middle_pairs += (int)by_e[(size_t)e].size();
+            }
+            CK(cudaEventRecord(ev_cp[1], stc));
+        }
         if (split_w2) {
             const auto& x = pack.experts[(size_t)last];
             uint8_t* dst = tier.d_pool + tier.slot_off[(size_t)tier.res[(size_t)last]];
@@ -6080,7 +6106,7 @@ void Engine::pool_group(const std::vector<int>& experts, const std::vector<std::
         CK(cudaEventRecord(ev_copy, stc));
         CK(cudaStreamWaitEvent(st, ev_cp[0], 0));
     }
-    const int prefix = npairs - tail_pairs;
+    const int prefix = npairs - middle_pairs - tail_pairs;
     ncx::set_expert_rows(T);
     ncx::launch_expert_pool_pairs(d_tab, d_topk_ids, d_pairs, prefix, TOPK, CLAMP, d_e8p, xs, st, scan_groups, split_w2 ? ev_copy : nullptr);
     if (split_w2) {
@@ -6089,6 +6115,16 @@ void Engine::pool_group(const std::vector<int>& experts, const std::vector<std::
             const auto& x = pack.experts[(size_t)(base_g + experts.back())];
             std::fprintf(stderr, "[ncx] NCX_MISS_W2_GGUF: rows=%d pairs=%d w1=%u w2=%u bytes=%u\n",
                          T, npairs, x.w2off, x.bytes - x.w2off, x.bytes);
+        });
+    } else if (split == MissSplit::Pipe) {
+        CK(cudaStreamWaitEvent(st, ev_cp[1], 0));
+        ncx::launch_expert_pool_pairs(d_tab, d_topk_ids, d_pairs + prefix, middle_pairs, TOPK, CLAMP, d_e8p, xs, st, scan_groups);
+        CK(cudaStreamWaitEvent(st, ev_copy, 0));
+        ncx::launch_expert_pool_pairs(d_tab, d_topk_ids, d_pairs + prefix + middle_pairs, tail_pairs, TOPK, CLAMP, d_e8p, xs, st, scan_groups);
+        static std::once_flag log_pipe;
+        std::call_once(log_pipe, [&] {
+            std::fprintf(stderr, "[ncx] NCX_MISS_PIPE_GGUF: rows=%d misses=%zu pairs=%d/%d/%d\n",
+                         T, experts.size(), prefix, middle_pairs, tail_pairs);
         });
     } else if (split == MissSplit::Tail) {
         CK(cudaStreamWaitEvent(st, ev_copy, 0));
@@ -6504,8 +6540,22 @@ void Engine::run_moe_pool(Layer& l, int T, int phase, bool ids_posted) {
         const bool cc = hot && pp.early && miss_stc;
         // Posted ids guarantee enough hot and scratch slots for all misses in one group.
         MissSplit split = MissSplit::None;
-        if ((miss_tail || miss_w2_gguf) && phase == 0 && ids_posted && cc && pool_heat && !kcopy && h_tab_ring && h_pairs_ring) {
-            if (miss_tail && missing.size() >= 2 &&
+        if ((miss_tail || miss_w2_gguf || miss_pipe_gguf) && phase == 0 && ids_posted && cc && pool_heat && !kcopy && h_tab_ring && h_pairs_ring) {
+            // The IQ3_S GGUF mixes raw IQ2 and IQ3 matrices across layers.
+            const auto pipe_codec = [](int c) {
+                return c == ncx::C_IQ2_XXS || c == ncx::C_IQ2_S || c == ncx::C_IQ3_XXS || c == ncx::C_IQ3_S;
+            };
+            if (miss_pipe_gguf && i == 0 && missing.size() >= 3 && record_hist && !pp_on && xs.aq &&
+                ncx::g_expert_mode == 0 && std::min(tier.nhot_active, tier.nslots - tier.nhot) >= P &&
+                std::all_of(missing.begin(), missing.end(), [&](int e) {
+                    const int g = base_g + e;
+                    const auto& x = pack.experts[(size_t)g];
+                    const auto& d = h_tab_meta[(size_t)g];
+                    return source_home(g) == HOME_PINNED && pipe_codec(x.c1) && pipe_codec(x.c2) &&
+                           d.c1 == x.c1 && d.c2 == x.c2 && d.w2off == x.w2off;
+                })) {
+                split = MissSplit::Pipe;
+            } else if (miss_tail && missing.size() >= 2 &&
                 std::all_of(missing.begin(), missing.end(), [&](int e) { return source_home(base_g + e) == HOME_PINNED; })) {
                 split = MissSplit::Tail;
             } else if (miss_w2_gguf && record_hist && !pp_on && xs.aq) {
@@ -6528,7 +6578,8 @@ void Engine::run_moe_pool(Layer& l, int T, int phase, bool ids_posted) {
         ncx::heat::Batch victims;
         while (i < missing.size() && (int)grp.size() < cap) {
             const int e = missing[i++];
-            const bool defer_fetch = split != MissSplit::None && i == missing.size();
+            const bool defer_fetch = split == MissSplit::Pipe ? i > pipe_head(missing.size())
+                                                             : split != MissSplit::None && i == missing.size();
             const int g = base_g + e;
             const uint32_t bytes_g = pack.experts[(size_t)g].bytes;
             int s = (hot && pool_heat) ? pick_group_heat(protect, bytes_g, victims) : pick_victim(protect, hot, bytes_g);

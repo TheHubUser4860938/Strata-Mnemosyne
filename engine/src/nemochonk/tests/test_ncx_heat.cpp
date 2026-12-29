@@ -19,6 +19,17 @@ static int oracle(const View& v, uint32_t need) {
     return best;
 }
 int main() {
+    // Extra admissions only: an expert on row zero recurs in a later row.
+    CHECK_EQ(admit_reuse(true, 0, 1, 0.75f, 5, 8), 1);
+    CHECK_EQ(admit_reuse(true, 0, 7, 0.75f, 6, 8), 1);  // original tie
+    CHECK_EQ(admit_reuse(true, 0, 1, 0.75f, 4, 8), 0);  // relaxed tie
+    CHECK_EQ(admit_reuse(true, 0, 1, 0.75f, 7, 8), 0);  // already hot-bound
+    CHECK_EQ(admit_reuse(true, 0, 0, 0.75f, 5, 8), 0);
+    CHECK_EQ(admit_reuse(true, 1, 2, 0.75f, 5, 8), 0);  // draft rows only
+    CHECK_EQ(admit_reuse(false, 0, 1, 0.75f, 5, 8), 0);
+    CHECK_EQ(admit_reuse(true, 0, 1, 0.50f, 5, 8), 0);
+    CHECK_EQ(admit_reuse(true, 0, 1, 1.25f, 5, 8), 0);
+
     std::mt19937_64 rng(0x24520261229ULL);
     std::vector<int> simds{0}; if (avx512_available()) simds.push_back(1);  // SIMD only on runtime support
     const int batches[] = {0, 1};

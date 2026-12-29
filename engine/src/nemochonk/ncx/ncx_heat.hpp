@@ -4,6 +4,14 @@
 
 namespace ncx::heat {
 
+// A verify window starts with a committed token. Relax the 0.75 margin
+// only for misses shared by that row and a draft, not by drafts alone.
+constexpr bool admit_reuse(bool verify, int first_row, int last_row,
+                           float margin, double incoming, double outgoing) {
+    return verify && first_row == 0 && last_row > 0 && margin == 0.75f &&
+           incoming > outgoing * 0.50 && incoming <= outgoing * (double)margin;
+}
+
 // One decode group's active hot slots. Scores are indexed by expert, not slot.
 struct View {
     int n;
