@@ -232,6 +232,9 @@ struct Spec2 {
     static constexpr int P_BINS = 8;
     struct Bin { double acc = 0, dr = 0; };
     Bin pb[3], lb[4], mp[2][P_BINS];  // mp[0=depth0, 1=chained][prob_bin 0..7]: fine-grained confidence calibration
+    struct Forecast : Bin { int skipped = 0; int64_t measured = 0; };
+    Forecast next_q[7][P_BINS];  // continuation probability by prefix length and preceding confidence bin
+    bool trim_gguf = false;
     int last_b[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     int last_mtp_len = 0;
     double mtp_rate_ratio = 1.0;  // EMA of (MTP cycle tokens per ms) / (plain tokens per ms)
@@ -251,6 +254,13 @@ struct Spec2 {
         if (const char* v = std::getenv("NCX_SPEC_MTPMARGIN")) cfg.mtp_margin = std::atof(v);
         if (const char* v = std::getenv("NCX_SPEC_PROBE")) cfg.mtp_probe_every = std::max(1, std::atoi(v));
         if (const char* v = std::getenv("NCX_SPEC_MARGIN")) cfg.margin = std::atof(v);
+#if !defined(STRATA_USE_HIP)
+        if (const char* v = std::getenv("NCX_MTP_TRIM_GGUF"))
+            trim_gguf = std::strcmp(v, "1") == 0 && g_serve_spec && e.pack.is_gguf &&
+                        e.arch.sm == 89 && e.arch.cls == ncx::ArchClass::ADA && e.peer_dev < 0 &&
+                        !e.cpool && !e.tier.full && !e.tier.direct_pin && e.kv_stream_on &&
+                        e.kv_type == NcKvType::BF16 && e.mtp.hot_experts == NEXP && e.mtp.topk == TOPK;
+#endif
     }
 
     static uint64_t pkey(const int* p) {
@@ -486,7 +496,8 @@ static void mtp_prefill_chunk(Engine& e, const int* prompt, int o, int T, int Pn
 
 // Chained autoregressive Fast Partial-MTP drafting (depth 1..7) using CUDA Graphs, anchor reuse, and adaptive miss/cost gating.
 // Commits Pass 1 cell (mpos advances by 1 if !anchor_ready); Depth 2..7 write tentative ring slots at mpos..mpos+5 without advancing mpos.
-static void mtp_chain(Spec2& S, int y_cur, int rem, std::vector<int>& chain, std::vector<float>& probs) {
+// Return true only for an additional step suppressed by the optional forecast.
+static bool mtp_chain(Spec2& S, int y_cur, int rem, std::vector<int>& chain, std::vector<float>& probs, bool trim) {
     Engine& e = S.e;
     Engine::Mtp& m = e.mtp;
     const int EOS = 2;
@@ -507,10 +518,12 @@ static void mtp_chain(Spec2& S, int y_cur, int rem, std::vector<int>& chain, std
     probs.push_back(pr1.prob);
 
     const int max_d = std::max(1, std::min({e.acfg.mtp_max_depth, S.cfg.max_t - 1, rem - 1, 7}));
-    const int b0 = Spec2::prob_bin(pr1.prob);
-    double run_cur = S.mp_q(0, b0);
+    int b = Spec2::prob_bin(pr1.prob);
+    double run_cur = S.mp_q(0, b);
     double E_cur = 1.0 + run_cur;
     const double q_hi = S.best_chain_q();
+    const bool may_trim = trim && S.mtp_rate_ratio >= S.cfg.mtp_gate;
+    bool trimmed = false;
 
     for (int d = 1; d < max_d; ++d) {
         if (chain.back() == EOS || probs.back() < m.dcut) break;
@@ -521,16 +534,39 @@ static void mtp_chain(Spec2& S, int y_cur, int rem, std::vector<int>& chain, std
         const double r_next = (E_cur + run_cur * q_hi) / (S.cost(d + 2) + spent_ms + S.mtp_step_ms);
         const bool probe_sz = !S.fresh(d + 2) && (run_cur >= 0.45);
         if (r_next <= r_cur && !probe_sz) break;
+        // Compare expected extra tokens to the current rate times the
+        // extra draft + verify cost. Never suppress an unmeasured window.
+        auto& next = S.next_q[d][b];
+        // Count only eligible skips in this bin. Lookup cycles cannot
+        // consume its probe, and an old forecast must be measured again.
+        if (may_trim && next.dr > 0 && S.tick - next.measured < 96 &&
+            next.skipped < S.cfg.mtp_probe_every - 1 && S.fresh(d + 1) && S.fresh(d + 2)) {
+            const double q_est = Spec2::bin_q(next, q_hi, 8.0);
+            const double delta_ms = S.cw[d + 2] - S.cw[d + 1] + S.mtp_step_ms;
+            if (run_cur * q_est < r_cur * delta_ms) {
+                ++next.skipped;
+                trimmed = true;
+                break;
+            }
+        }
         const double ts = now_s();
         const int prev_tok = chain.back();
         const ncx::MtpProxyResult pr = e.mtp_draft_step(&prev_tok, m.mpos + (d - 1), d + 1);
         S.mtp_step_ms = 0.8 * S.mtp_step_ms + 0.2 * (1e3 * (now_s() - ts));
         chain.push_back(pr.tok);
         probs.push_back(pr.prob);
-        const int bd = Spec2::prob_bin(pr.prob);
-        run_cur *= S.mp_q(d, bd);
+        b = Spec2::prob_bin(pr.prob);
+        const double q = S.mp_q(d, b);
+        if (trim) {  // Include computed steps even when the final selector discards them.
+            next.measured = S.tick;
+            next.skipped = 0;
+            next.acc = 0.98 * next.acc + q;
+            next.dr = 0.98 * next.dr + 1;
+        }
+        run_cur *= q;
         E_cur += run_cur;
     }
+    return trimmed;
 }
 
 // One cycle: y_cur (committed, not yet fed) -> emitted tokens (>= 1; the last one is the new y_cur). Returns false when nothing could be done.
@@ -581,11 +617,17 @@ static int spec2_cycle(Spec2& S, int y_cur, int budget, std::vector<int>& emitte
             std::vector<int> ch;
             std::vector<float> pr;
             const double t0 = now_s();
-            mtp_chain(S, y_cur, budget, ch, pr);
+            const bool trimmed = mtp_chain(S, y_cur, budget, ch, pr, S.trim_gguf && !sampler && !prepare_sampler);
             const double dt = 1e3 * (now_s() - t0);
             S.mtp_draft_ms = 0.8 * S.mtp_draft_ms + 0.2 * dt;
             mtp_cell_done = true;
             const int mtp_len = (int)ch.size();
+            if (trimmed) {
+                static std::once_flag log_trim;
+                std::call_once(log_trim, [mtp_len] {
+                    std::fprintf(stderr, "[ncx] NCX_MTP_TRIM_GGUF: skipped depth %d\n", mtp_len + 1);
+                });
+            }
             // Free suffix tail extension: if the MTP chain is confident and re-enters prompt/history text,
             // extend it up to max_t - 1 with SuffixDrafter tokens at zero GPU draft cost!
             if (S.cfg.use_look && mtp_len >= 2 && mtp_len < std::min(S.cfg.max_t - 1, budget - 1) && ch.back() != EOS) {
