@@ -1449,6 +1449,12 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                          mtp_used, mtp_accepted, mtp_drafted, mtp_cycles, mtp_emitted);
         if (e.kv_verify_layers != verify_before)
             std::fprintf(stderr, "[ncx] NCX_KV_VERIFY_LAYERS: %zu\n", e.kv_verify_layers - verify_before);
+        if (e.heat_stats.scans || e.heat_stats.admissions) {
+            const auto& h = e.heat_stats;
+            std::fprintf(stderr, "[ncx] heat GGUF: scans=%zu reused=%zu fallback=%zu admissions=%zu simd=%d check=%d\n",
+                         h.scans, h.reused, h.fallback, h.admissions, int(e.heat_simd), int(e.heat_check));
+            e.heat_stats = {};
+        }
         if (look_drafted || pred_drafted)
             std::fprintf(stderr, "[ncx] spec: pred %llu/%llu accepted, lookup %llu/%llu accepted, %d tokens in %.0f ms\n", pred_accepted, pred_drafted, look_accepted, look_drafted,
                          gen_cnt, tg_ms);

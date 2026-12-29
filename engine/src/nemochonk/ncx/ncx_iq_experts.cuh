@@ -1244,8 +1244,8 @@ inline void launch_iq_dp4a_grouped(
 // Unified launcher for all GSQ-RCO IQ* / R4 MoE expert calls
 inline void launch_iq_experts(
     const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale,
-    ExpertScratch& sc, cudaStream_t st) {
-    if (np <= 0 || !sc.aq) return;
+    ExpertScratch& sc, cudaStream_t st, cudaEvent_t w2_ready) {
+    // The caller has already checked np and sc.aq.
     int dev = 0;
     cudaGetDevice(&dev);
     dev &= 15;
@@ -1253,6 +1253,7 @@ inline void launch_iq_experts(
     // 1. Prefill (T >= 16): grouped INT8 Tensor Core (sm_80+) or grouped dp4a (sm_70/sm_75)
     static const int grp_env = std::getenv("NCX_IQ_GROUPED") ? std::atoi(std::getenv("NCX_IQ_GROUPED")) : 1;
     if (grp_env != 0 && g_cur_T >= 16) {
+        wait_expert_w2(st, w2_ready);
         if (device_has_sm80(dev)) {
             if (g_cur_T >= 512) launch_iq_tc_chain<4>(tab, d_ids, d_pairs, np, K10, clamp_scale, sc, g_gs[dev], dev, st);
             else                launch_iq_tc_chain<2>(tab, d_ids, d_pairs, np, K10, clamp_scale, sc, g_gs[dev], dev, st);
@@ -1267,6 +1268,7 @@ inline void launch_iq_experts(
     const bool dedup_on = (dedup_env >= 0) ? (dedup_env != 0) : (g_iq_dedup_default != 0);
     if (dedup_on && g_cur_T >= 2 && g_cur_T <= 8 && np >= 2 && np <= MAX_VP) {
         if (VerifyBuf* vb = ensure_vbuf(st)) {
+            wait_expert_w2(st, w2_ready);
             k_group_verify_iq<<<1, 128, 0, st>>>(tab, d_ids, d_pairs, np, vb->it_exp, vb->it_cnt, vb->it_p, vb->n_it);
             if (g_expert_mode != 2) {
                 k_iq_w1_dedup<<<dim3(4096 / 64, np), 256, 0, st>>>(tab, vb->it_exp, vb->it_cnt, vb->it_p, vb->n_it, sc.z, K10, clamp_scale, sc.aq);
@@ -1287,6 +1289,7 @@ inline void launch_iq_experts(
         k_iq_w1_single<<<dim3(4096 / 64, np), 256, 0, st>>>(tab, d_ids, d_pairs, sc.z, K10, clamp_scale, sc.aq);
     }
     if (g_probe) g_probe("x_w1");
+    wait_expert_w2(st, w2_ready);
     if (g_expert_mode != 1) {
         if (g_w2p == 1)      k_iq_w2_single<1><<<dim3(768 / 8, np), 256, 0, st>>>(tab, d_ids, d_pairs, sc.aq, sc.y);
         else if (g_w2p >= 4) k_iq_w2_single<4><<<dim3(768 / 32, np), 256, 0, st>>>(tab, d_ids, d_pairs, sc.aq, sc.y);

@@ -916,6 +916,15 @@ void launch_expert_prep(const __nv_bfloat16* z, int T, ExpertScratch& sc, cudaSt
 static int g_gguf_iq_experts = 0;
 void set_gguf_iq_experts(bool on) { g_gguf_iq_experts = on ? 1 : 0; }
 
+static inline void wait_expert_w2(cudaStream_t st, cudaEvent_t ready) {
+    if (!ready) return;
+    const auto err = cudaStreamWaitEvent(st, ready, 0);
+    if (err != cudaSuccess) {
+        std::fprintf(stderr, "ncx: expert W2 wait failed: %s\n", cudaGetErrorString(err));
+        std::abort();
+    }
+}
+
 #if defined(STRATA_USE_HIP)
 #include "ncx_hip_iq_repack.cuh"
 #include "ncx_hip_iq.cuh"
@@ -1035,19 +1044,25 @@ void launch_expert_pairs(const ExpDesc* tab, const int* d_ids, const int* d_pair
     launch_expert_pool_pairs(tab, d_ids, d_pairs, np, K10, clamp_scale, e8p, sc, st, false);
 }
 void launch_expert_pool_pairs(const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale,
-                              const uint8_t* e8p, ExpertScratch& sc, cudaStream_t st, bool scan_groups) {
-    if (np <= 0) return;
+                              const uint8_t* e8p, ExpertScratch& sc, cudaStream_t st, bool scan_groups, cudaEvent_t w2_ready) {
     static const int x_skip = std::getenv("NCX_X_SKIP") ? std::atoi(std::getenv("NCX_X_SKIP")) : 0;  // sp-moe experiment: 1 = skip the expert kernels (garbage output, upper bound of what a faster kernel can give)
-    if (x_skip == 1) return;
+    if (np <= 0 || x_skip == 1) {
+        wait_expert_w2(st, w2_ready);
+        return;
+    }
+#if !defined(STRATA_USE_HIP)
+    if (g_gguf_iq_experts) {
+        static const int iq_fp32 = std::getenv("NCX_IQ_FP32") ? std::atoi(std::getenv("NCX_IQ_FP32")) : 0;
+        if (!iq_fp32 && sc.aq != nullptr) {
+            iqexp::launch_iq_experts(tab, d_ids, d_pairs, np, K10, clamp_scale, sc, st, w2_ready);
+            return;
+        }
+    }
+#endif
+    wait_expert_w2(st, w2_ready);
     if (g_gguf_iq_experts) {
 #if defined(STRATA_USE_HIP)
         if (hipiq::try_launch_expert_pairs_iq_hip(tab, d_ids, d_pairs, np, K10, clamp_scale, sc, st, g_expert_mode, g_cur_T)) {
-            return;
-        }
-#else
-        static const int iq_fp32 = std::getenv("NCX_IQ_FP32") ? std::atoi(std::getenv("NCX_IQ_FP32")) : 0;
-        if (!iq_fp32 && sc.aq != nullptr) {
-            iqexp::launch_iq_experts(tab, d_ids, d_pairs, np, K10, clamp_scale, sc, st);
             return;
         }
 #endif

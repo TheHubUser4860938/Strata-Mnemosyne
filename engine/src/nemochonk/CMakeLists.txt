@@ -207,6 +207,9 @@ if(_nc_standalone OR STRATA_BUILD_TESTS)
   add_executable(ncx_pp_routes_test tests/test_ncx_pp_routes.cpp)
   target_include_directories(ncx_pp_routes_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   add_test(NAME ncx_pp_routes_test COMMAND ncx_pp_routes_test)
+  add_executable(ncx_heat_test tests/test_ncx_heat.cpp ncx/ncx_heat_avx512.cpp)
+  target_include_directories(ncx_heat_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  add_test(NAME ncx_heat_test COMMAND ncx_heat_test)
   if(NOT NEMOCHONK_HIP AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.6)
     # Requires a device and driver with host VMM support. Run explicitly.
     add_executable(ncx_kv_split_test EXCLUDE_FROM_ALL tests/test_ncx_kv_split.cu)
@@ -224,7 +227,7 @@ add_library(ncx_zstd STATIC
   ${_ncx_zd}/decompress/zstd_decompress.c ${_ncx_zd}/decompress/zstd_decompress_block.c)
 target_include_directories(ncx_zstd PUBLIC ${_ncx_zd} ${_ncx_zd}/common ${_ncx_zd}/decompress)
 target_compile_definitions(ncx_zstd PRIVATE ZSTD_DISABLE_ASM=1)
-add_executable(ncx ncx/ncx_main.cu ncx/ncx_peer.cu ncx/ncx_kernels.cu ncx/ncx_pack.cpp ncx/ncx_vision.cu ncx/ncx_vision_cpu.cpp ncx/ncx_vision_img.cpp)
+add_executable(ncx ncx/ncx_main.cu ncx/ncx_heat_avx512.cpp ncx/ncx_peer.cu ncx/ncx_kernels.cu ncx/ncx_pack.cpp ncx/ncx_vision.cu ncx/ncx_vision_cpu.cpp ncx/ncx_vision_img.cpp)
 target_include_directories(ncx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ncx ${_engine_root}/third_party/stb)
 target_link_libraries(ncx PRIVATE nemochonk_core ncx_zstd)
 target_compile_options(ncx PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr -lineinfo>
