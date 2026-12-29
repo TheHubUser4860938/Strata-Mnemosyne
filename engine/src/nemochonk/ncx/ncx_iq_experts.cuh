@@ -736,9 +736,12 @@ __global__ void __launch_bounds__(192) k_iq_zq(const __nv_bfloat16* __restrict__
 
 constexpr int IQ_TC_XS1 = 768 + 32;
 constexpr int IQ_TC_XS2 = 1024 + 32;
+// Packed W2 row: activation bytes, 32 full Q8_1 scale/sum pairs (Q4_K
+// needs both), then one uint4. The next row advances four shared banks.
+constexpr int IQ_TC_PACK_PITCH = 1024 + 32 * sizeof(float2) + sizeof(uint4);
 
 // Grouped INT8 TC W1 with fused relu^2 + Q8_1 epilogue -> aq[p*8192] (sm_80+, zero FP32 h DRAM!)
-template <int NT>
+template <int NT, bool XPOSE = false>
 __global__ void __launch_bounds__(256) k_iq_tc_w1(
     const ExpDesc* __restrict__ tab, const int* __restrict__ order, const int* __restrict__ wl_e,
     const int* __restrict__ wl_s, const int* __restrict__ wl_c, const int* __restrict__ ng,
@@ -784,22 +787,42 @@ __global__ void __launch_bounds__(256) k_iq_tc_w1(
         iq_tc_sb_dispatch<NT>(d.c1, d.base, 3, row0, sbi, g, tig, xq, IQ_TC_XS1, sbi * 256, xd, 24, sbi * 8, ntl, acc);
     }
 
-    float* sh = reinterpret_cast<float*>(sm1);  // [8][128] = 4096 B
+    // The latent plane is idle after the last MMA. Transpose every active
+    // tile together, with four floats of padding to separate the bank sets.
+    constexpr int PITCH = XPOSE ? 132 : 128;
+    float* sh = reinterpret_cast<float*>(sm1);
     const int rA = warp * 16 + g, rB = rA + 8;
+    if constexpr (XPOSE) {
+        static_assert(8 * NT * PITCH * sizeof(float) <= PLANE);
+        __syncthreads();
+        #pragma unroll
+        for (int n = 0; n < NT; ++n) {
+            if (n < ntl) {
+                float* tile = sh + (8 * n + 2 * tig) * PITCH;
+                tile[rA] = acc[n][0];
+                tile[PITCH + rA] = acc[n][1];
+                tile[rB] = acc[n][2];
+                tile[PITCH + rB] = acc[n][3];
+            }
+        }
+        __syncthreads();
+    }
     // Unrolled: a run-time n would index acc[n] dynamically, which keeps all of acc in local memory (STACK) for the MMA loop above as well.
     #pragma unroll
     for (int n = 0; n < NT; ++n) {
         if (n * 8 >= cnt) break;
-        __syncthreads();
-        sh[(2 * tig + 0) * 128 + rA] = acc[n][0];
-        sh[(2 * tig + 1) * 128 + rA] = acc[n][1];
-        sh[(2 * tig + 0) * 128 + rB] = acc[n][2];
-        sh[(2 * tig + 1) * 128 + rB] = acc[n][3];
-        __syncthreads();
+        if constexpr (!XPOSE) {
+            __syncthreads();
+            sh[(2 * tig + 0) * 128 + rA] = acc[n][0];
+            sh[(2 * tig + 1) * 128 + rA] = acc[n][1];
+            sh[(2 * tig + 0) * 128 + rB] = acc[n][2];
+            sh[(2 * tig + 1) * 128 + rB] = acc[n][3];
+            __syncthreads();
+        }
         const int q = n * 8 + warp;
         if (q < cnt) {
             const int p = order[s0 + q];
-            const float4 hv = *reinterpret_cast<const float4*>(sh + warp * 128 + lane * 4);
+            const float4 hv = *reinterpret_cast<const float4*>(sh + (XPOSE ? q : warp) * PITCH + lane * 4);
             float v[4] = {act_relu2(hv.x, clamp_scale), act_relu2(hv.y, clamp_scale),
                           act_relu2(hv.z, clamp_scale), act_relu2(hv.w, clamp_scale)};
             uint32_t qw;
@@ -816,19 +839,22 @@ __global__ void __launch_bounds__(256) k_iq_tc_w1(
 }
 
 // Grouped INT8 TC W2 (sm_80+)
-template <int NT>
+template <int NT, bool PACK = false>
 __global__ void __launch_bounds__(256) k_iq_tc_w2(
     const ExpDesc* __restrict__ tab, const int* __restrict__ order, const int* __restrict__ wl_e,
     const int* __restrict__ wl_s, const int* __restrict__ wl_c, const int* __restrict__ ng,
     const int8_t* __restrict__ aq, float* __restrict__ y) {
 #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
-    constexpr int ROWS = 768, COLS = 4096, PLANE = (8 * NT) * IQ_TC_XS2;
+    constexpr int ROWS = 768, COLS = 4096;
+    constexpr int XS = PACK ? IQ_TC_PACK_PITCH : IQ_TC_XS2;
+    constexpr int DS = PACK ? XS / sizeof(float2) : 32;
+    static_assert(XS % alignof(uint4) == 0);
     const int it = blockIdx.x / 6;
     const int rtile = blockIdx.x - it * 6;
     if (it >= *ng) return;
     extern __shared__ __align__(16) int8_t sm2[];
     int8_t* xq = sm2;
-    float2* xd = reinterpret_cast<float2*>(sm2 + PLANE);
+    float2* xd = reinterpret_cast<float2*>(sm2 + (PACK ? 1024 : (8 * NT) * XS));
     const int cnt = wl_c[it], s0 = wl_s[it];
     const ExpDesc d = tab[wl_e[it]];
     if (d.base == nullptr) return;
@@ -853,21 +879,21 @@ __global__ void __launch_bounds__(256) k_iq_tc_w2(
                 const int8_t* ap = aq + (size_t)order[s0 + q] * 8192 + kt * 1024 + c16 * 16;
                 v = *reinterpret_cast<const uint4*>(ap);
             }
-            *reinterpret_cast<uint4*>(xq + q * IQ_TC_XS2 + c16 * 16) = v;
+            *reinterpret_cast<uint4*>(xq + q * XS + c16 * 16) = v;
         }
         for (int i = threadIdx.x; i < (8 * NT) * 32; i += 256) {
             const int q = i >> 5, j = i & 31;
             if (q < cnt) {
                 const float2* adp = reinterpret_cast<const float2*>(aq + (size_t)order[s0 + q] * 8192 + 4096);
-                xd[q * 32 + j] = adp[kt * 32 + j];
+                xd[q * DS + j] = adp[kt * 32 + j];
             } else {
-                xd[q * 32 + j] = make_float2(0.0f, 0.0f);
+                xd[q * DS + j] = make_float2(0.0f, 0.0f);
             }
         }
         __syncthreads();
         #pragma unroll 1
         for (int s = 0; s < 4; ++s) {
-            iq_tc_sb_dispatch<NT>(d.c2, base, 16, row0, kt * 4 + s, g, tig, xq, IQ_TC_XS2, s * 256, xd, 32, s * 8, ntl, acc);
+            iq_tc_sb_dispatch<NT>(d.c2, base, 16, row0, kt * 4 + s, g, tig, xq, XS, s * 256, xd, DS, s * 8, ntl, acc);
         }
     }
 
@@ -1127,12 +1153,29 @@ inline void launch_iq_tc_chain(
         }
     }
     const size_t smem1 = std::max<size_t>((size_t)(8 * NT) * IQ_TC_XS1 + (size_t)(8 * NT) * 24 * sizeof(float2), 4096u);
-    const size_t smem2 = (size_t)(8 * NT) * IQ_TC_XS2 + (size_t)(8 * NT) * 32 * sizeof(float2);
+    size_t smem2 = (size_t)(8 * NT) * (IQ_TC_XS2 + 32 * sizeof(float2));
+    auto w1 = k_iq_tc_w1<NT>;
+    auto w2 = k_iq_tc_w2<NT>;
+    if constexpr (NT == 4) {
+        const auto enabled = [](const char* key) {
+            const char* v = std::getenv(key);
+            return v && std::strcmp(v, "1") == 0;
+        };
+        static const bool xpose = enabled("NCX_IQ_XPOSE");
+        static const bool pack = enabled("NCX_IQ_W2PACK");
+        if ((xpose || pack) && grouped_device_sm(dev) == 89) {
+            if (xpose) w1 = k_iq_tc_w1<NT, true>;
+            if (pack) {
+                w2 = k_iq_tc_w2<NT, true>;
+                smem2 = (8 * NT) * IQ_TC_PACK_PITCH;
+            }
+        }
+    }
     static bool attr_set[16][5] = {};
     if (!attr_set[dev][NT]) {
         attr_set[dev][NT] = true;
-        cudaFuncSetAttribute(k_iq_tc_w1<NT>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem1);
-        cudaFuncSetAttribute(k_iq_tc_w2<NT>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem2);
+        cudaFuncSetAttribute(w1, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem1);
+        cudaFuncSetAttribute(w2, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem2);
     }
     int* wl_e = gs.wl;
     int* wl_s = gs.wl + gs.cap2;
@@ -1140,11 +1183,19 @@ inline void launch_iq_tc_chain(
     k_group_pairs_t<8 * NT><<<1, 1024, 0, st>>>(tab, d_ids, d_pairs, np, gs.order, wl_e, wl_s, wl_c, gs.ng);
     k_iq_zq<<<g_cur_T, 192, 0, st>>>(sc.z, g_iq_zq[dev], g_iq_zd[dev]);
     if (g_expert_mode != 2) {
-        k_iq_tc_w1<NT><<<32 * need2, 256, smem1, st>>>(tab, gs.order, wl_e, wl_s, wl_c, gs.ng, g_iq_zq[dev], g_iq_zd[dev], K10, clamp_scale, sc.aq);
+        w1<<<32 * need2, 256, smem1, st>>>(tab, gs.order, wl_e, wl_s, wl_c, gs.ng, g_iq_zq[dev], g_iq_zd[dev], K10, clamp_scale, sc.aq);
+        if (w1 != k_iq_tc_w1<NT>) {
+            static const int logged = std::fprintf(stderr, "[ncx] NCX_IQ_XPOSE: np=%d NT=4 pitch=132\n", np);
+            (void)logged;
+        }
     }
     if (g_probe) g_probe("x_w1");
     if (g_expert_mode != 1) {
-        k_iq_tc_w2<NT><<<6 * need2, 256, smem2, st>>>(tab, gs.order, wl_e, wl_s, wl_c, gs.ng, sc.aq, sc.y);
+        w2<<<6 * need2, 256, smem2, st>>>(tab, gs.order, wl_e, wl_s, wl_c, gs.ng, sc.aq, sc.y);
+        if (w2 != k_iq_tc_w2<NT>) {
+            static const int logged = std::fprintf(stderr, "[ncx] NCX_IQ_W2PACK: np=%d NT=4 pitch=%d\n", np, IQ_TC_PACK_PITCH);
+            (void)logged;
+        }
     }
     if (g_probe) g_probe("x_w2");
 }
