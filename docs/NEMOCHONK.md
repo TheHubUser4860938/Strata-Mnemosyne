@@ -158,6 +158,16 @@ Keep your model paths, context, reserve and other options. Values inside
 * The first 16,384 K/V rows stay on the card, rounded to pages. Later rows
   use pinned RAM. The index stays on the GPU. Staging reuses GPU scratch
   for long prompts. Turn staging off too if you turn the split off.
+* Strata 0.2.45 also offers `--kv-resident`. It keeps the full cache,
+  including the index, in host memory and uses a GPU cache for hot rows.
+  To try it, remove `STRATA_NCX_KV_RESIDENT` and `STRATA_NCX_KV_STAGE`
+  from `env`, then set `kv_resident` to `16384` at the top level of the
+  config. Remove that key to let Strata choose automatically. Don't combine
+  a split with a positive `--kv-resident` or `--no-kv-grow`.
+* The split keeps this fork's short-window scoring choices. To try
+  upstream's shared-key scorer on the same split, add `"NCX_IDX_WIN": "1"`.
+  Remove the key to return to the fork's choice. Without a split, the
+  upstream scorer is on by default; `"0"` disables it.
 * For an experimental **Q8_0 cache** on the RTX 4090, add
   `"NCX_KV_TYPE": "q8_0"` with the 16,384-row prefix, staging and
   `NCX_ROW_FREE` enabled. This stages packed rows without converting

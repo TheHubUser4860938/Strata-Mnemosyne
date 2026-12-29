@@ -36,6 +36,28 @@ void fail_growth(ncx::KvArena& arena, size_t n, CUmemLocationType type, int nth)
     assert(!ok && until_failure == 0 && arena.host_failure() == (type == CU_MEM_LOCATION_TYPE_HOST));
 }
 
+// --kv-grow reuses device handles. The split layout must never borrow
+// or return any, even for its device-only index.
+void test_pool_exchange() {
+    ncx::KvArena device, split;
+    assert(device.init(0, capacity) && split.init(0, capacity));
+    const size_t g = device.granule();
+    ncx::PoolArena pool;
+    assert(pool.init(0, 4 * g, 2 * g, 2 * g));
+    auto take = [&] { return pool.take_chunk(2 * g); };
+    auto give = [&](ncx::KvArena::Handle h) { return pool.give_chunk(h); };
+    assert(device.add(512) && device.add(index_row));
+    assert(device.ensure_with(1, take));
+    assert(device.borrowed_chunks() == 2 && pool.mapped_bytes() == 2 * g);
+    device.shrink_with(0, give);
+    assert(device.returned_chunks() == 2 && pool.mapped_bytes() == 4 * g);
+    assert(split.add_host(512) && split.add(index_row));
+    assert(split.ensure_with(1, take));
+    assert(split.borrowed_chunks() == 0 && split.host_bytes() == g && pool.mapped_bytes() == 4 * g);
+    split.shrink_with(0, [](ncx::KvArena::Handle) { assert(false); return false; });
+    assert(split.mapped_bytes() == 0);
+}
+
 void test_index_failure() {
     ncx::KvArena a;
     assert(a.init(0, capacity));
@@ -374,6 +396,7 @@ int main() {
     assert(cudaSetDevice(0) == cudaSuccess && cudaFree(nullptr) == cudaSuccess);
     ncx::KvArena arena;
     assert(arena.init(0, capacity) && arena.granule());
+    test_pool_exchange();
     test_index_failure();
     test_host_restore();
     test_stage(0);

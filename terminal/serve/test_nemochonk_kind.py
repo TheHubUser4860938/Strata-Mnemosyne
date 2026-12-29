@@ -267,6 +267,24 @@ class DraftingDefaultNote(unittest.TestCase):
                 mock.patch("builtins.print") as said:
             return K.engine_args(cfg), said
 
+    def test_auto_streaming_does_not_override_an_explicit_ncx_split(self):
+        from unittest import mock
+        cfg = {"args": [*self.PACK_ARGS[:-1], "1048576"], "backend": "cuda"}
+        with mock.patch.dict("os.environ", {}, clear=True):
+            auto, _ = self.args(cfg, self.RTX3090, 23.6)
+        self.assertEqual(auto[auto.index("--kv-resident") + 1], "32768")
+        with mock.patch.dict("os.environ", {"STRATA_NCX_KV_RESIDENT": "16384"}):
+            inherited, _ = self.args(cfg, self.RTX3090, 23.6)
+            self.assertNotIn("--kv-resident", inherited)
+        for prefix in ("16384", "host", "0"):
+            split = {**cfg, "env": {"STRATA_NCX_KV_RESIDENT": prefix}}
+            args, _ = self.args(split, self.RTX3090, 23.6)
+            self.assertNotIn("--kv-resident", args)
+        # Keep explicit choices from CLI and saved settings. NCX diagnoses incompatible requests.
+        for override in ({"user_args": ["--kv-resident", "8192"]}, {"kv_resident": 8192}):
+            manual, _ = self.args({**cfg, **override, "env": {"STRATA_NCX_KV_RESIDENT": "16384"}}, self.RTX3090, 23.6)
+            self.assertEqual(manual[manual.index("--kv-resident") + 1], "8192")
+
     def test_the_line(self):
         from strata_control import nemochonk_family as F
         self.assertEqual(self.note({"args": self.PACK_ARGS}, self.RTX5090, 31.4), F.DRAFT_NOT_DOWNLOADED_WORDS)
@@ -336,11 +354,41 @@ class DraftingDefaultNote(unittest.TestCase):
         got_ua, _ = self.args(ua_cfg, self.RTX5090, 31.4)
         self.assertEqual(got_ua[got_ua.index("--vision") + 1], "C:/m/V.strata")
         self.assertEqual(got_ua[got_ua.index("--vision-mode") + 1], "gpu")
-        # Metal strips --vision / --vision-mode without crashing
-        metal_cfg = {"args": [*self.PACK_ARGS, "--vision", "C:/m/V.strata", "--vision-mode", "gpu"], "backend": "metal", "nemochonk_vision": "C:/m/V.strata"}
+        # Metal strips --vision / --vision-mode without crashing, and forwards kv_resident & kv_grow to nc_engine.mm
+        metal_cfg = {"args": [*self.PACK_ARGS, "--vision", "C:/m/V.strata", "--vision-mode", "gpu"], "backend": "metal", "nemochonk_vision": "C:/m/V.strata",
+                     "kv_resident": 0, "kv_grow": False}
         got_m = K.engine_args(metal_cfg, announce=False)
         self.assertNotIn("--vision", got_m)
         self.assertNotIn("--vision-mode", got_m)
+        self.assertEqual(got_m[got_m.index("--kv-resident") + 1], "0")
+        self.assertIn("--no-kv-grow", got_m)
+        got_m2 = K.engine_args({"args": list(self.PACK_ARGS), "backend": "metal", "kv_resident": 16384, "kv_grow": True}, announce=False)
+        self.assertEqual(got_m2[got_m2.index("--kv-resident") + 1], "16384")
+        self.assertIn("--kv-grow", got_m2)
+
+    def test_nemochonk_template_preserve_reasoning_cap_uses_self_template(self):
+        """#105 P2-1: frontend.py:298 must call self.template.render (not self.tpl.render) so caps detects preserve_thinking."""
+        import tempfile
+        from pathlib import Path
+        from serve import frontend
+        tpl_src = (
+            "[MODEL_SETTINGS]{{ reasoning_effort | default('high') }}[/MODEL_SETTINGS]"
+            "{% if tools %}[AVAILABLE_TOOLS]{{ tools }}[/AVAILABLE_TOOLS]{% endif %}"
+            "{% for m in messages %}"
+            "{% if m.role == 'assistant' %}"
+            "{% if m.reasoning_content and (preserve_thinking is not defined or preserve_thinking) %}[THINK]{{ m.reasoning_content }}[/THINK]{% endif %}"
+            "{% if m.tool_calls %}{% for tc in m.tool_calls %}[TOOL_CALLS]{{ tc.function.name }}[ARGS]{{ tc.function.arguments | tojson }}{% endfor %}{% endif %}"
+            "{{ m.content }}"
+            "{% elif m.role == 'tool' %}[TOOL_RESULTS]{{ m.content }}[/TOOL_RESULTS]"
+            "{% else %}[INST]{{ m.content }}[/INST]{% endif %}"
+            "{% endfor %}"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "nemo.jinja"
+            p.write_text(tpl_src, encoding="utf-8")
+            ct = frontend.ChatTemplate(p)
+            self.assertTrue(ct._is_nemochonk)
+            self.assertTrue(ct.caps["supports_preserve_reasoning"])
 
     def test_layer_split_of_is_always_false_for_nemochonk(self):
         from serve.server_parts.engines import layer_split_of
