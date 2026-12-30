@@ -2371,6 +2371,9 @@ struct Engine {
         // GGUF uses the two-plane AQ buffer for IQ prefill and decode. DMTP
         // switches back to the pack dispatcher, so keep its INT8 gates too.
         const char* v = std::getenv(pack.is_gguf ? "NCX_ROW_FREE_GGUF" : "NCX_ROW_FREE");
+        // The single-plane weight-once chain also writes AQ directly, without h/a.
+        const char* nt = std::getenv("NCX_I8_NT");
+        if (nt && (std::strcmp(nt, "0") != 0 || kv_type != NcKvType::BF16 || !nano_ultra())) return false;
         const bool mode_ok = pack.is_gguf
             ? pack.iq_experts() && idx_mirror && kv_stream_on && !kv_stage && !kv_split && kv_type == NcKvType::BF16 &&
               !std::getenv("NCX_IQ_FP32") && !std::getenv("NCX_IQ_GROUPED") && !std::getenv("NCX_PP_NOCOPY")
@@ -2379,7 +2382,7 @@ struct Engine {
                mode_ok && peer_dev < 0 && Tmax == 4096 && max_ctx > 0 && max_ctx <= 1048576 && acfg.shortcut_overlap &&
                acfg.expert_i8 == 1 && ncx::g_expert_i8 == 1 && acfg.grouped_prefill && acfg.grouped_i8 == 1 &&
                !acfg.grouped_dp4a && !acfg.grouped_f16 && !acfg.bw_experts &&
-               !std::getenv("NCX_BW") && !std::getenv("NCX_I8_NT");
+               !std::getenv("NCX_BW");
 #endif
     }
     bool nano_ultra() const {
@@ -2392,9 +2395,9 @@ struct Engine {
     }
     bool scan_groups = false;
     bool can_scan_groups() const {
-        // row_free already requires single-device Ada, serving, default NT and single-plane grouped INT8.
+        // The parallel offset scan only supports the ordinary NT4 chain.
         const char* v = std::getenv("NCX_I8_GROUPSCAN");
-        return row_free && v && std::strcmp(v, "1") == 0 && nano_ultra();
+        return row_free && !std::getenv("NCX_I8_NT") && v && std::strcmp(v, "1") == 0 && nano_ultra();
     }
     bool reduce_router = false;
     unsigned router_logged = 0;
