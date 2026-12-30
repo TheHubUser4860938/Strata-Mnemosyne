@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 #include "ncx/ncx_kvarena.hpp"
+#include "ncx/ncx_kv_stream.hpp"
 #include "nc_kernels.cuh"
 #include <algorithm>
 #include <cassert>
@@ -401,8 +402,43 @@ void test_split(size_t row, size_t prefix, bool host_only = false) {
 }
 } // namespace
 
+static void test_stream_index(bool full) {
+    ncx::KvStreamLayer layer;
+    ncx::KvStreamStage stage;
+    constexpr int prefix = 4096, ctx = 8192;
+    size_t device = 0;
+    assert(layer.init(ctx, prefix, 512, &device, nullptr, full));
+    assert(layer.index_cells() == (full ? ctx : prefix));
+    assert(layer.index_rows(prefix - 1, 3) == (full ? 3 : 1));
+    assert(stage.init(3, 512, nullptr));
+    assert(cudaMemset(stage.d_kc, 0, 3 * 512) == cudaSuccess);
+    assert(cudaMemset(stage.d_vc, 0, 3 * 512) == cudaSuccess);
+    auto check = [&](int pos, int value, int mirrored) {
+        assert(cudaMemset(stage.d_ikc, value, 3 * index_row) == cudaSuccess);
+        stage.unstage_to_host(layer, pos, 3, nullptr);
+        assert(cudaDeviceSynchronize() == cudaSuccess);
+        const auto* h = static_cast<const uint8_t*>(layer.h_ikc) + pos * index_row;
+        assert(std::all_of(h, h + 3 * index_row, [=](uint8_t b) { return b == value; }));
+        if (mirrored) {
+            std::vector<uint8_t> got(mirrored * index_row);
+            const auto* d = static_cast<const uint8_t*>(layer.d_res_ikc) + pos * index_row;
+            assert(cudaMemcpy(got.data(), d, got.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+            assert(std::equal(got.begin(), got.end(), h));
+        }
+    };
+    check(prefix - 1, 11, full ? 3 : 1);
+    layer.hot_cache_engaged = true;
+    assert(layer.index_rows(0, 3) == (full ? 3 : 0));
+    check(ctx - 3, 22, full ? 3 : 0);
+    check(ctx - 3, 33, full ? 3 : 0); // rewritten draft suffix
+    stage.release();
+    layer.release();
+}
+
 int main() {
     assert(cudaSetDevice(0) == cudaSuccess && cudaFree(nullptr) == cudaSuccess);
+    test_stream_index(false);
+    test_stream_index(true);
     ncx::KvArena arena;
     assert(arena.init(0, capacity) && arena.granule());
     test_pool_exchange();

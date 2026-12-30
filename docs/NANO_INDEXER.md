@@ -205,6 +205,22 @@ Terminal's automatic `--kv-resident` uses a streamed hot cache, not
 the packed split above. `NCX_IDX_MIRROR` can lend idle row storage
 only when the active K, V and index all point at the borrowed GPU
 mirror. A host index, transient mirror or decode does not qualify.
+
+For long **decode**, `NCX_KV_IDX_VRAM=1` tests the idea from
+[PR 12312](https://github.com/Niko1221/Strata/pull/12312). This fork
+restricts it to single-GPU SM89 GGUF serving with streamed BF16 K/V
+and at most 1M context. It keeps the entire index on the GPU, without
+enlarging the K/V hot cache. The index still has a host copy for parked
+conversations. Scorer selection is decided before redirecting reads, so
+the flag does not opt into a different reduction. It does not include
+the separate [draft overwrite fix](https://github.com/Niko1221/Strata/pull/12303).
+
+At 1M capacity with 16,384 resident rows, the extra allocation is
+`(1048576 - 16384) * 8 * 256` bytes, or 2,016 MiB. This can displace
+hot experts even on short requests. Check `NCX_KV_IDX_VRAM: device scan`
+after crossing the resident limit, not just the startup allocation.
+Remove the flag and restart to return to the prefix-only index.
+
 `NCX_ROW_FREE_GGUF` removes unused FP32 planes on eligible IQ paths.
 `NCX_PP_R4_ROWS` puts repacked weights and descriptors **after** the
 maximum score tile. It leaves IQ3_XXS raw to avoid a scale-rounding

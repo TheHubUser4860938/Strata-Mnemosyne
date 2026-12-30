@@ -549,6 +549,7 @@ struct Engine {
     bool kv_host_only() const { return kv_split && kv_resident == 0; }
     bool kv_stage = false;
     bool idx_mirror = false;  // opt-in score borrowing for GGUF streamed prefill
+    bool idx_vram = false;    // keep the streamed index, not the full K/V, on device
     bool kv_host_logged = false;
     size_t kv_verify_layers = 0;  // two mirror copies submitted per verification layer
     bool pool_elastic = false;
@@ -1960,7 +1961,8 @@ struct Engine {
         p.kv_max = kv_full_bytes / GIB;
         if (kv_stream_on) {
             // Only the compact VRAM resident cells + tiny one-layer staging pool (if kv_host_dma) live in VRAM!
-            const double res_kv_bytes = (double)ndsa * (double)kv_resident_cells * (2.0 * (double)kv_rb + (double)IDX_HD * 2.0);
+            const int index_cells = idx_vram ? max_ctx : kv_resident_cells;
+            const double res_kv_bytes = ndsa * (kv_resident_cells * 2.0 * kv_rb + index_cells * 2.0 * IDX_HD);
             const double stg_bytes = kv_host_dma ? ((double)std::max(Tmax, pp_max) * (2.0 * (double)kv_rb + (double)IDX_HD * 2.0)) : 0.0;
             state += res_kv_bytes + stg_bytes;
         } else if (!elastic_plan) {
@@ -2395,6 +2397,13 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
         idx_mirror = mirror && std::strcmp(mirror, "1") == 0 && serving && pack.is_gguf &&
                      kv_stream_on && kv_type == NcKvType::BF16 && peer_dev < 0 &&
                      arch.sm == 89 && max_ctx <= 1048576;
+        const char* device_index = std::getenv("NCX_KV_IDX_VRAM");
+        idx_vram = device_index && std::strcmp(device_index, "1") == 0 && serving && pack.is_gguf &&
+                   kv_stream_on && kv_type == NcKvType::BF16 && peer_dev < 0 &&
+                   arch.sm == 89 && max_ctx <= 1048576 && max_ctx > kv_resident_cells;
+        if (idx_vram)
+            std::fprintf(stderr, "[ncx] NCX_KV_IDX_VRAM: %d index rows, %.1f MiB extra, K/V hot slots unchanged\n",
+                         max_ctx, 8.0 * (max_ctx - kv_resident_cells) * IDX_HD * 2 / 1048576.0);
 #endif
         if (kv_stage && kv_type == NcKvType::Q8_0 &&
             (!serving || arch.sm != 89 || !nano_ultra() || kv_resident != 16384 || max_ctx > 1048576)) {
@@ -2597,7 +2606,11 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
                 const size_t planar_code_bpt = ATT_HD;  // 256 bytes/tok (int8 or fp8)
                 const size_t planar_scale_bpt = (kv_type == NcKvType::FP8) ? sizeof(float) : (size_t)(ATT_HD / 32) * 2u;  // 4 or 16 B/tok
                 if (kv_stream_on) {
-                    if (!d.kv_stream.init(max_ctx, kv_resident_cells, kv_rb, &bytes_state, &kv_stream_host_bytes)) {
+                    if (!d.kv_stream.init(max_ctx, kv_resident_cells, kv_rb, &bytes_state, &kv_stream_host_bytes, idx_vram)) {
+                        if (idx_vram) {
+                            std::fprintf(stderr, "[ncx] NCX_KV_IDX_VRAM: streamed cache allocation failed; unset to use the prefix index\n");
+                            return false;
+                        }
                         // Graceful non-fatal fallback if host pinning fails mid-load
                         std::fprintf(stderr, "[ncx] streamed DSA KV: host pin allocation failed; falling back to VRAM KV\n");
                         for (auto& prev_l : L) if (prev_l.mixer == 2) prev_l.dsa.kv_stream.release();
@@ -5432,13 +5445,12 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
         const uint8_t* src_v = dsa_mir_vc ? (static_cast<const uint8_t*>(dsa_mir_vc) + (size_t)pos * kv_rb) : nullptr;
         const uint8_t* src_ik = dsa_mir_ikc ? (reinterpret_cast<const uint8_t*>(dsa_mir_ikc) + (size_t)pos * 256u) : nullptr;
         ly.dsa.kv_stream.copy_dev_to_host(pos, M_tot, src_k, src_v, src_ik, st);
+        if (src_ik) CK(ly.dsa.kv_stream.mirror_index(pos, M_tot, src_ik, st));
         if (!ly.dsa.kv_stream.hot_cache_engaged && pos < ly.dsa.kv_stream.res_cells) {
             const int rT = std::min(M_tot, ly.dsa.kv_stream.res_cells - pos);
             const size_t off_k = (size_t)pos * kv_rb;
-            const size_t off_ik = (size_t)pos * 256u;
             if (src_k) CK(cudaMemcpyAsync(static_cast<uint8_t*>(ly.dsa.kv_stream.d_res_kc) + off_k, src_k, (size_t)rT * kv_rb, cudaMemcpyDeviceToDevice, st));
             if (src_v) CK(cudaMemcpyAsync(static_cast<uint8_t*>(ly.dsa.kv_stream.d_res_vc) + off_k, src_v, (size_t)rT * kv_rb, cudaMemcpyDeviceToDevice, st));
-            if (src_ik) CK(cudaMemcpyAsync(static_cast<uint8_t*>(ly.dsa.kv_stream.d_res_ikc) + off_ik, src_ik, (size_t)rT * 256u, cudaMemcpyDeviceToDevice, st));
             ly.dsa.kv_stream.prefix_written = std::min(ly.dsa.kv_stream.res_cells, std::max(ly.dsa.kv_stream.prefix_written, pos + M_tot));
         }
         dsa_mir_kc = nullptr;
@@ -6977,19 +6989,12 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             const size_t off_ik = (size_t)p0 * 256u;
             const uint8_t* sik = reinterpret_cast<const uint8_t*>(local_mir_ikc) + off_ik;
             d.kv_stream.copy_dev_to_host(p0, T, nullptr, nullptr, sik, st);
-            if (!d.kv_stream.hot_cache_engaged && p0 < d.kv_stream.res_cells) {
-                const int rT = std::min(T, d.kv_stream.res_cells - p0);
-                cudaMemcpyAsync(static_cast<uint8_t*>(d.kv_stream.d_res_ikc) + off_ik, sik, (size_t)rT * 256u, cudaMemcpyDeviceToDevice, st);
-            }
+            CK(d.kv_stream.mirror_index(p0, T, sik, st));
             eff_ikc = local_mir_ikc;
         } else if (kv_host_dma && kv_stream_stage.valid() && T > 1 && T <= kv_stream_stage.cap_rows) {
             nc_idx_k_cache_append(d_idx_kn, (bf16*)kv_stream_stage.d_ikc, 0, T, IDX_HD, st);
             d.kv_stream.copy_dev_to_host(p0, T, nullptr, nullptr, kv_stream_stage.d_ikc, st);
-            if (!d.kv_stream.hot_cache_engaged && p0 < d.kv_stream.res_cells) {
-                const int rT = std::min(T, d.kv_stream.res_cells - p0);
-                const size_t off_ik = (size_t)p0 * 256u;
-                cudaMemcpyAsync(static_cast<uint8_t*>(d.kv_stream.d_res_ikc) + off_ik, kv_stream_stage.d_ikc, (size_t)rT * 256u, cudaMemcpyDeviceToDevice, st);
-            }
+            CK(d.kv_stream.mirror_index(p0, T, kv_stream_stage.d_ikc, st));
         } else if (T > 1 && !d.kv_stream.hot_cache_engaged && p0 + T <= d.kv_stream.res_cells) {
             nc_idx_k_cache_append(d_idx_kn, (bf16*)d.kv_stream.d_res_ikc, p0, T, IDX_HD, st);
             const size_t off_ik = (size_t)p0 * 256u;
@@ -6997,8 +7002,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
             d.kv_stream.copy_dev_to_host(p0, T, nullptr, nullptr, sik, st);
         } else {
             nc_idx_k_cache_append(d_idx_kn, d.ikc, p0, T, IDX_HD, st);
-            if (!d.kv_stream.hot_cache_engaged && p0 < d.kv_stream.res_cells) {
-                const int rT = std::min(T, d.kv_stream.res_cells - p0);
+            if (const int rT = d.kv_stream.index_rows(p0, T); rT > 0) {
                 nc_idx_k_cache_append(d_idx_kn, (bf16*)d.kv_stream.d_res_ikc, p0, rT, IDX_HD, st);
             }
         }
@@ -7036,7 +7040,16 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
         }
         static const bool idx_fast = !std::getenv("NCX_IDX_FAST") || std::atoi(std::getenv("NCX_IDX_FAST")) != 0;
         const int smv = nc_device_sm_version(0);
+        // Freeze the original scoring policy before redirecting reads. In
+        // particular, changing residency must not select a new reduction.
         const bool host_index = kv_stream_on && eff_ikc == d.ikc;
+        if (host_index && d.kv_stream.full_index) {
+            eff_ikc = static_cast<bf16*>(d.kv_stream.d_res_ikc);
+            static std::once_flag logged;
+            std::call_once(logged, [=] {
+                std::fprintf(stderr, "[ncx] NCX_KV_IDX_VRAM: device scan p0=%d rows=%d\n", p0, T);
+            });
+        }
         // The fork's split profile uses PAIR/FAN (and the vector fallback)
         // for small windows. NCX_IDX_WIN=1 explicitly selects the upstream
         // window scorer there; other profiles keep upstream's default.

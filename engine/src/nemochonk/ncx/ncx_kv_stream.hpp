@@ -256,6 +256,19 @@ struct KvStreamLayer {
     size_t va_ikc_bytes = 0;
     int max_ctx = 0;
     int res_cells = 0;
+    // Unlike K/V hot slots, index rows are always addressed by absolute position.
+    bool full_index = false;
+    int index_cells() const { return full_index ? max_ctx : res_cells; }
+    int index_rows(int pos, int count) const {
+        if ((!full_index && hot_cache_engaged) || pos >= index_cells()) return 0;
+        return std::min(count, index_cells() - pos);
+    }
+    cudaError_t mirror_index(int pos, int count, const void* src, cudaStream_t st) const {
+        const int rows = index_rows(pos, count);
+        if (!rows) return cudaSuccess;
+        auto* dst = static_cast<uint8_t*>(d_res_ikc) + (size_t)pos * 256u;
+        return cudaMemcpyAsync(dst, src, (size_t)rows * 256u, cudaMemcpyDeviceToDevice, st);
+    }
     int pinned_cells = 0;
     int base_pinned_cells = 0;
     int prefix_written = 0;
@@ -549,10 +562,12 @@ struct KvStreamLayer {
         }
     }
 
-    bool init(int ctx, int resident_cells, size_t kv_row_bytes, size_t* vram_acct, size_t* host_acct) {
+    bool init(int ctx, int resident_cells, size_t kv_row_bytes, size_t* vram_acct, size_t* host_acct,
+              bool keep_index = false) {
         release();
         max_ctx = ctx;
         res_cells = resident_cells;
+        full_index = keep_index;
         kv_rb = kv_row_bytes;
         const size_t kc_b = (size_t)ctx * kv_rb;
         const size_t ikc_b = (size_t)ctx * 256u;
@@ -579,7 +594,7 @@ struct KvStreamLayer {
         }
 
         const size_t r_kc_b = (size_t)res_cells * kv_rb;
-        const size_t r_ikc_b = (size_t)res_cells * 256u;
+        const size_t r_ikc_b = (size_t)index_cells() * 256u;
         if (cudaMalloc(&d_res_kc, r_kc_b) != cudaSuccess ||
             cudaMalloc(&d_res_vc, r_kc_b) != cudaSuccess ||
             cudaMalloc(&d_res_ikc, r_ikc_b) != cudaSuccess) {
@@ -682,6 +697,7 @@ struct KvStreamLayer {
         if (d_res_ikc) { cudaFree(d_res_ikc); d_res_ikc = nullptr; }
         release_host_only();
         max_ctx = res_cells = prefix_written = 0;
+        full_index = false;
         kv_rb = 0;
     }
 };
@@ -715,19 +731,17 @@ struct KvStreamStage {
     bool valid() const { return d_kc != nullptr && d_vc != nullptr && d_ikc != nullptr && cap_rows > 0; }
 
     /// Stream-ordered bulk DMA unstage from one-layer VRAM stage [0, T) to authoritative pinned host [p0, p0 + T),
-    /// plus D2D mirror of any rows within [0, resident_cells) while in prefix mode (!hot_cache_engaged).
+    /// K/V mirror only the prefix; a full device index also tracks hot-mode appends.
     void unstage_to_host(const KvStreamLayer& dst, int p0, int T, cudaStream_t st) const {
         dst.copy_dev_to_host(p0, T, d_kc, d_vc, d_ikc, st);
         if (!dst.hot_cache_engaged && p0 < dst.res_cells) {
             const int rT = std::min(T, dst.res_cells - p0);
             const size_t off_k = (size_t)p0 * kv_rb;
-            const size_t off_ik = (size_t)p0 * 256u;
             const size_t rkb = (size_t)rT * kv_rb;
-            const size_t rikb = (size_t)rT * 256u;
             cudaMemcpyAsync(static_cast<uint8_t*>(dst.d_res_kc) + off_k, d_kc, rkb, cudaMemcpyDeviceToDevice, st);
             cudaMemcpyAsync(static_cast<uint8_t*>(dst.d_res_vc) + off_k, d_vc, rkb, cudaMemcpyDeviceToDevice, st);
-            cudaMemcpyAsync(static_cast<uint8_t*>(dst.d_res_ikc) + off_ik, d_ikc, rikb, cudaMemcpyDeviceToDevice, st);
         }
+        (void)dst.mirror_index(p0, T, d_ikc, st);
     }
 
     void release() {
