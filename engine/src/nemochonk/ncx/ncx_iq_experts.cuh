@@ -734,8 +734,10 @@ __global__ void __launch_bounds__(192) k_iq_zq(const __nv_bfloat16* __restrict__
     if ((lane & 7) == 0) zd[(size_t)tok * 24 + warp * 4 + (lane >> 3)] = ds;
 }
 
-constexpr int IQ_TC_XS1 = 768 + 32;
-constexpr int IQ_TC_XS2 = 1024 + 32;
+// For 64 pairs, stage fewer K columns at a time. Keep the global
+// superblock and accumulation order, including both Q8_1 scale fields.
+template <int NT> constexpr int IQ_TC_K1 = NT == 8 ? 256 : 768;
+template <int NT> constexpr int IQ_TC_K2 = NT == 8 ? 512 : 1024;
 // Packed W2 row: activation bytes, 32 full Q8_1 scale/sum pairs (Q4_K
 // needs both), then one uint4. The next row advances four shared banks.
 constexpr int IQ_TC_PACK_PITCH = 1024 + 32 * sizeof(float2) + sizeof(uint4);
@@ -747,7 +749,8 @@ __global__ void __launch_bounds__(256) k_iq_tc_w1(
     const int* __restrict__ wl_s, const int* __restrict__ wl_c, const int* __restrict__ ng,
     const int8_t* __restrict__ zq, const float2* __restrict__ zd, int K10, float clamp_scale, int8_t* __restrict__ aq) {
 #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
-    constexpr int PLANE = (8 * NT) * IQ_TC_XS1;
+    constexpr int KT = IQ_TC_K1<NT>, XS = KT + 32;
+    constexpr int PLANE = (8 * NT) * XS;
     const int rtile = blockIdx.x & 31;
     const int it = blockIdx.x >> 5;
     if (it >= *ng) return;
@@ -759,23 +762,14 @@ __global__ void __launch_bounds__(256) k_iq_tc_w1(
     if (d.base == nullptr) return;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, g = lane >> 2, tig = lane & 3;
 
-    for (int i = threadIdx.x; i < (8 * NT) * 48; i += 256) {
-        const int q = i / 48, c16 = i - q * 48;
-        uint4 v = make_uint4(0, 0, 0, 0);
-        if (q < cnt) {
-            const int tok = order[s0 + q] / K10;
-            v = *reinterpret_cast<const uint4*>(zq + (size_t)tok * 768 + c16 * 16);
-        }
-        *reinterpret_cast<uint4*>(xq + q * IQ_TC_XS1 + c16 * 16) = v;
-    }
-    for (int i = threadIdx.x; i < (8 * NT) * 24; i += 256) {
+    const int ntl = (cnt + 7) >> 3;
+    const int nrow = NT == 8 ? ntl * 8 : NT * 8;
+    for (int i = threadIdx.x; i < nrow * 24; i += 256) {
         const int q = i / 24, j = i - q * 24;
         xd[q * 24 + j] = (q < cnt) ? zd[(size_t)(order[s0 + q] / K10) * 24 + j] : make_float2(0.0f, 0.0f);
     }
-    __syncthreads();
 
     const int row0 = rtile * 128 + warp * 16 + g;
-    const int ntl = (cnt + 7) >> 3;
     float acc[NT][4];
     #pragma unroll
     for (int n = 0; n < NT; ++n)
@@ -783,8 +777,23 @@ __global__ void __launch_bounds__(256) k_iq_tc_w1(
         for (int j = 0; j < 4; ++j) acc[n][j] = 0.0f;
 
     #pragma unroll 1
-    for (int sbi = 0; sbi < 3; ++sbi) {
-        iq_tc_sb_dispatch<NT>(d.c1, d.base, 3, row0, sbi, g, tig, xq, IQ_TC_XS1, sbi * 256, xd, 24, sbi * 8, ntl, acc);
+    for (int kt = 0; kt < 768 / KT; ++kt) {
+        if (kt) __syncthreads();
+        for (int i = threadIdx.x; i < nrow * (KT / 16); i += 256) {
+            const int q = i / (KT / 16), c16 = i % (KT / 16);
+            uint4 v = make_uint4(0, 0, 0, 0);
+            if (q < cnt) {
+                const int tok = order[s0 + q] / K10;
+                v = *reinterpret_cast<const uint4*>(zq + (size_t)tok * 768 + kt * KT + c16 * 16);
+            }
+            *reinterpret_cast<uint4*>(xq + q * XS + c16 * 16) = v;
+        }
+        __syncthreads();
+        #pragma unroll 1
+        for (int s = 0; s < KT / 256; ++s) {
+            const int sbi = kt * (KT / 256) + s;
+            iq_tc_sb_dispatch<NT>(d.c1, d.base, 3, row0, sbi, g, tig, xq, XS, s * 256, xd, 24, sbi * 8, ntl, acc);
+        }
     }
 
     // The latent plane is idle after the last MMA. Transpose every active
@@ -846,15 +855,16 @@ __global__ void __launch_bounds__(256) k_iq_tc_w2(
     const int8_t* __restrict__ aq, float* __restrict__ y) {
 #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
     constexpr int ROWS = 768, COLS = 4096;
-    constexpr int XS = PACK ? IQ_TC_PACK_PITCH : IQ_TC_XS2;
-    constexpr int DS = PACK ? XS / sizeof(float2) : 32;
+    constexpr int KT = IQ_TC_K2<NT>;
+    constexpr int XS = PACK ? IQ_TC_PACK_PITCH : KT + 32;
+    constexpr int DS = PACK ? XS / sizeof(float2) : KT / 32;
     static_assert(XS % alignof(uint4) == 0);
     const int it = blockIdx.x / 6;
     const int rtile = blockIdx.x - it * 6;
     if (it >= *ng) return;
     extern __shared__ __align__(16) int8_t sm2[];
     int8_t* xq = sm2;
-    float2* xd = reinterpret_cast<float2*>(sm2 + (PACK ? 1024 : (8 * NT) * XS));
+    float2* xd = reinterpret_cast<float2*>(sm2 + (PACK ? KT : (8 * NT) * XS));
     const int cnt = wl_c[it], s0 = wl_s[it];
     const ExpDesc d = tab[wl_e[it]];
     if (d.base == nullptr) return;
@@ -862,6 +872,7 @@ __global__ void __launch_bounds__(256) k_iq_tc_w2(
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, g = lane >> 2, tig = lane & 3;
     const int row0 = rtile * 128 + warp * 16 + g;
     const int ntl = (cnt + 7) >> 3;
+    const int nrow = NT == 8 ? ntl * 8 : NT * 8;
 
     float acc[NT][4];
     #pragma unroll
@@ -870,30 +881,30 @@ __global__ void __launch_bounds__(256) k_iq_tc_w2(
         for (int j = 0; j < 4; ++j) acc[n][j] = 0.0f;
 
     #pragma unroll 1
-    for (int kt = 0; kt < COLS / 1024; ++kt) {
+    for (int kt = 0; kt < COLS / KT; ++kt) {
         __syncthreads();
-        for (int i = threadIdx.x; i < (8 * NT) * 64; i += 256) {
-            const int q = i >> 6, c16 = i & 63;
+        for (int i = threadIdx.x; i < nrow * (KT / 16); i += 256) {
+            const int q = i / (KT / 16), c16 = i % (KT / 16);
             uint4 v = make_uint4(0, 0, 0, 0);
             if (q < cnt) {
-                const int8_t* ap = aq + (size_t)order[s0 + q] * 8192 + kt * 1024 + c16 * 16;
+                const int8_t* ap = aq + (size_t)order[s0 + q] * 8192 + kt * KT + c16 * 16;
                 v = *reinterpret_cast<const uint4*>(ap);
             }
             *reinterpret_cast<uint4*>(xq + q * XS + c16 * 16) = v;
         }
-        for (int i = threadIdx.x; i < (8 * NT) * 32; i += 256) {
-            const int q = i >> 5, j = i & 31;
+        for (int i = threadIdx.x; i < nrow * (KT / 32); i += 256) {
+            const int q = i / (KT / 32), j = i % (KT / 32);
             if (q < cnt) {
                 const float2* adp = reinterpret_cast<const float2*>(aq + (size_t)order[s0 + q] * 8192 + 4096);
-                xd[q * DS + j] = adp[kt * 32 + j];
+                xd[q * DS + j] = adp[kt * (KT / 32) + j];
             } else {
                 xd[q * DS + j] = make_float2(0.0f, 0.0f);
             }
         }
         __syncthreads();
         #pragma unroll 1
-        for (int s = 0; s < 4; ++s) {
-            iq_tc_sb_dispatch<NT>(d.c2, base, 16, row0, kt * 4 + s, g, tig, xq, XS, s * 256, xd, DS, s * 8, ntl, acc);
+        for (int s = 0; s < KT / 256; ++s) {
+            iq_tc_sb_dispatch<NT>(d.c2, base, 16, row0, kt * (KT / 256) + s, g, tig, xq, XS, s * 256, xd, DS, s * 8, ntl, acc);
         }
     }
 
@@ -1152,8 +1163,8 @@ inline void launch_iq_tc_chain(
             std::abort();
         }
     }
-    const size_t smem1 = std::max<size_t>((size_t)(8 * NT) * IQ_TC_XS1 + (size_t)(8 * NT) * 24 * sizeof(float2), 4096u);
-    size_t smem2 = (size_t)(8 * NT) * (IQ_TC_XS2 + 32 * sizeof(float2));
+    const size_t smem1 = (8 * NT) * (IQ_TC_K1<NT> + 32 + 24 * sizeof(float2));
+    size_t smem2 = (8 * NT) * (IQ_TC_K2<NT> + 32 + IQ_TC_K2<NT> / 32 * sizeof(float2));
     auto w1 = k_iq_tc_w1<NT>;
     auto w2 = k_iq_tc_w2<NT>;
     if constexpr (NT == 4) {
@@ -1171,9 +1182,9 @@ inline void launch_iq_tc_chain(
             }
         }
     }
-    static bool attr_set[16][5] = {};
-    if (!attr_set[dev][NT]) {
-        attr_set[dev][NT] = true;
+    static bool attr_set[16] = {};  // one instance per NT
+    if (!attr_set[dev]) {
+        attr_set[dev] = true;
         cudaFuncSetAttribute(w1, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem1);
         cudaFuncSetAttribute(w2, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem2);
     }
@@ -1255,6 +1266,19 @@ inline void launch_iq_experts(
     if (grp_env != 0 && g_cur_T >= 16) {
         wait_expert_w2(st, w2_ready);
         if (device_has_sm80(dev)) {
+#if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
+            constexpr int targets[] = {__CUDA_ARCH_LIST__};
+            if constexpr (sizeof(targets) == sizeof(int) && targets[0] == 890) {
+                static const char* reuse = std::getenv("NCX_IQ_REUSE");
+                if (reuse && std::strcmp(reuse, "1") == 0 && g_cur_T == 4096 && K10 == 10 &&
+                    !d_pairs && np == g_cur_T * K10 && g_expert_mode == 0 && grouped_device_sm(dev) == 89) {
+                    launch_iq_tc_chain<8>(tab, d_ids, d_pairs, np, K10, clamp_scale, sc, g_gs[dev], dev, st);
+                    static const int logged = std::fprintf(stderr, "[ncx] NCX_IQ_REUSE: rows=4096 pairs=40960 tile=64\n");
+                    (void)logged;
+                    return;
+                }
+            }
+#endif
             if (g_cur_T >= 512) launch_iq_tc_chain<4>(tab, d_ids, d_pairs, np, K10, clamp_scale, sc, g_gs[dev], dev, st);
             else                launch_iq_tc_chain<2>(tab, d_ids, d_pairs, np, K10, clamp_scale, sc, g_gs[dev], dev, st);
         } else {
