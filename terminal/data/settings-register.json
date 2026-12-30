@@ -1831,6 +1831,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_AMPERE_I8_WCACHE_MIB",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/gemm_ampere_i8.cuh",
+     "line": 447,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "238ad2d524",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "238ad2d524",
+   "last_date": "2026-12-29",
+   "status": "default",
+   "owner": "",
+   "note": "Ampere INT8 prefill weight cache budget in MiB. Defaults to 512; zero disables it.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_ARENA_ALIAS_CHECK",
    "backends": [
     "sycl"
@@ -3517,6 +3550,45 @@
    "status": "research",
    "owner": "sycl",
    "note": "Opt-in (=1), default OFF on Intel Arc Pro B70 / Battlemage (falls back to STRATA_B70_W3_GDN / STRATA_B70_W3, default false in engine/sycl/src/kernels/xe2/qwen4_xe2_w3.dp.cpp:325-330): Qwen4 SYCL already ships default-ON Battlemage ESIMD dense_gdn() + qwen4_gdn_mixer_c16; real-silicon Q4_K_S A/B proved W3_GDN_PF regresses 2K PP (-4.2%) and diverges at token 1.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_B70_W4_HEAD",
+   "backends": [
+    "sycl"
+   ],
+   "reads": [
+    {
+     "file": "engine/sycl/src/kernels/xe2/qwen4_xe2_w4.dp.cpp",
+     "line": 167,
+     "backend": "sycl",
+     "fn": "env_flag"
+    },
+    {
+     "file": "engine/sycl/src/kernels/xe2/qwen4_xe2_w4.dp.cpp",
+     "line": 212,
+     "backend": "sycl",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "on",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "561c4db04d",
+   "first_date": "2026-12-30",
+   "since": "v0.2.47",
+   "last_commit": "561c4db04d",
+   "last_date": "2026-12-30",
+   "status": "rollback",
+   "owner": "",
+   "note": "Set to 0 to disable the Xe2 W4 vocabulary head on Battlemage. Below 20 GiB, the path needs an explicit opt-in.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -11485,6 +11557,71 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_DF2_TREE16_CAL",
+   "backends": [
+    "cuda",
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 5537,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 19930,
+     "backend": "cuda-hip",
+     "fn": "value"
+    },
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 40102,
+     "backend": "cuda",
+     "fn": "value"
+    },
+    {
+     "file": "engine/include/strata/spec/ubtree.hpp",
+     "line": 293,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [
+    {
+     "file": "engine/src/core/nv_defaults.cpp",
+     "line": 173,
+     "value": "1",
+     "arch": "?"
+    },
+    {
+     "file": "engine/src/core/nv_defaults.cpp",
+     "line": 231,
+     "value": "1",
+     "arch": "?"
+    }
+   ],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "b2f155e9c2",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "04a7b45f89",
+   "last_date": "2026-12-30",
+   "status": "default",
+   "owner": "",
+   "note": "Calibrated DFlash2 tree verification. Selected by NVIDIA defaults on eligible Q4 Lite builds and cards; generation also checks request eligibility.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_DF2_WAITCOMMIT",
    "backends": [
     "cuda-hip"
@@ -15353,6 +15490,39 @@
    "status": "research",
    "owner": "program",
    "note": "[reviewed] #5561, opt-in (Linux file tier, off by default): mark the mapped expert files MADV_SEQUENTIAL so each page fault reads the drive's read-ahead window; for experts much larger than the file cache. Author's numbers only (follow-up turns 65 to 24 s on one PC).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_EXPERT_CACHE_BANKED",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/expert_cache.cpp",
+     "line": 537,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "4eb9306ab5",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "4eb9306ab5",
+   "last_date": "2026-12-29",
+   "status": "opt-in",
+   "owner": "",
+   "note": "Force banked expert slabs. Leaving this unset or setting it to 0 keeps automatic selection, including the HIP default.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -29748,6 +29918,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_HY4_FLASH_DFLY_LM2BIT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/hy4flash_gguf/dfly.cu",
+     "line": 1773,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "c31b266d8c",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "c31b266d8c",
+   "last_date": "2026-12-29",
+   "status": "rollback",
+   "owner": "",
+   "note": "Set to 0 to disable the Hy4-Flash DFly 2-bit output head on eligible devices.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_HY4_FLASH_DFLY_LOG",
    "backends": [
     "cuda-hip"
@@ -31023,6 +31226,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_HY4_FLASH_HC_TRANSITION_V2",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/hy4flash_gguf/forward.cu",
+     "line": 13428,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "c31b266d8c",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "c31b266d8c",
+   "last_date": "2026-12-29",
+   "status": "research",
+   "owner": "",
+   "note": "Hy4-Flash alternate HC transition diagnostic. Off by default.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_HY4_FLASH_HOST_PIN_EMBD",
    "backends": [
     "cuda-hip"
@@ -31141,6 +31377,39 @@
    "status": "opt-in",
    "owner": "",
    "note": "",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_HY4_FLASH_IDX_CERT132",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/hy4flash_gguf/indexer.cu",
+     "line": 38,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "8bf4f2ffb1",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "8bf4f2ffb1",
+   "last_date": "2026-12-29",
+   "status": "rollback",
+   "owner": "",
+   "note": "Set to 0 to disable the Hy4-Flash CERT132 indexer path.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -31418,6 +31687,39 @@
    "status": "default",
    "owner": "hy4-flash",
    "note": "Override GPU-resident KV token window for Hy4.1-Flash elastic streaming.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_HY4_FLASH_KV_SSD_SPILL",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/hy4flash_gguf/engine.cpp",
+     "line": 1530,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "2fd3943ee3",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "2fd3943ee3",
+   "last_date": "2026-12-29",
+   "status": "opt-in",
+   "owner": "",
+   "note": "Request Hy4-Flash SSD spill when the command line does not specify it. The memory planner can also select spill automatically.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -34739,6 +35041,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_HY4_FLASH_SM120_V3_XL",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/hy4flash_gguf/own/sm120_v3_backend.cu",
+     "line": 343,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "6118c9c89d",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "04a7b45f89",
+   "last_date": "2026-12-30",
+   "status": "research",
+   "owner": "",
+   "note": "Experimental Hy4-Flash Blackwell V3 XL path. Off by default because of logit drift; see sm120_v3_backend.hpp.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_HY4_FLASH_SM120_WS_MOE",
    "backends": [
     "cuda-hip"
@@ -34791,6 +35126,39 @@
    "status": "opt-in",
    "owner": "",
    "note": "",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_HY4_FLASH_SM86_XOR_MLA",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/hy4flash_gguf/attention.cu",
+     "line": 2154,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "c31b266d8c",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "c31b266d8c",
+   "last_date": "2026-12-29",
+   "status": "rollback",
+   "owner": "",
+   "note": "Set to 0 to disable the XOR MLA attention path on eligible Ampere devices.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -52785,6 +53153,72 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_KV_SPILL_DIR",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk/ncx/ncx_kv_stream.hpp",
+     "line": 198,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "e8c6d7dcd1",
+   "first_date": "2026-12-30",
+   "since": "v0.2.47",
+   "last_commit": "e8c6d7dcd1",
+   "last_date": "2026-12-30",
+   "status": "default",
+   "owner": "",
+   "note": "Directory for NCX cold K/V files. If unset, NCX looks for a temporary directory. This setting alone does not turn on spill.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_KV_SSD_SPILL",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 10547,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "965ae966b8",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "965ae966b8",
+   "last_date": "2026-12-29",
+   "status": "default",
+   "owner": "",
+   "note": "Linux Q4 Lite cold K/V spill policy: automatic when unset, 0 disables it and 1 requests spill if storage is available.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_KV_STAGE_OWN",
    "backends": [
     "cuda-hip",
@@ -59334,6 +59768,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_METAL_MOE16_STREAM",
+   "backends": [
+    "metal"
+   ],
+   "reads": [
+    {
+     "file": "engine/metal/src/engine/window.cpp",
+     "line": 2827,
+     "backend": "metal",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "9694062936",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "9694062936",
+   "last_date": "2026-12-29",
+   "status": "opt-in",
+   "owner": "",
+   "note": "Enable the Metal Q4 Lite MoE16 streaming path.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_METAL_MOE_SPLIT",
    "backends": [
     "metal"
@@ -62786,6 +63253,39 @@
    "status": "default",
    "owner": "cuda",
    "note": "Default-on on GB10 sm_121: interleaved MMVQ decode path (PR #9620).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_MMVQ_IL_75_PF",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/native_mmvq.cu",
+     "line": 7112,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "0f4d27fd26",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "0f4d27fd26",
+   "last_date": "2026-12-29",
+   "status": "opt-in",
+   "owner": "",
+   "note": "Enable the Turing SM75 interleaved MMVQ prefetch table.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -66673,6 +67173,39 @@
    "status": "default",
    "owner": "kernels/cpu",
    "note": "[auto] on unless set to 0 (src/kernels/cpu/native_expert.cpp:316)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NO_STRP_PROFILE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 9169,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "af58b0ee2f",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "af58b0ee2f",
+   "last_date": "2026-12-29",
+   "status": "rollback",
+   "owner": "",
+   "note": "Set to 1 to skip the automatic replacement of uniform Qwen4 expert rankings with the STRP profile.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -89323,6 +89856,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_QSA_Q4_I8V3",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/qsa_prompt_attn.cu",
+     "line": 2640,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "43a8c20958",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "43a8c20958",
+   "last_date": "2026-12-29",
+   "status": "opt-in",
+   "owner": "",
+   "note": "Select the experimental Q4 INT8 v3 prompt attention path.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_QSA_ROWS",
    "backends": [
     "cuda-hip"
@@ -89448,6 +90014,46 @@
    "status": "opt-in",
    "owner": "sycl",
    "note": "Opt-in (=1), off by default: transposed indexer block-score layout in QSA decode verify windows (engine/sycl/src/kernels/cuda/native_qsa_score.dp.cpp, #2806).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_QSA_SELECT_H16",
+   "backends": [
+    "cuda",
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/prefill.cpp",
+     "line": 7801,
+     "backend": "cuda",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/kernels/cuda/qsa_select.cu",
+     "line": 11709,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "3a0641e4f9",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "3a0641e4f9",
+   "last_date": "2026-12-29",
+   "status": "opt-in",
+   "owner": "",
+   "note": "Select the CUDA QSA half-precision pooled scorer on eligible devices. Exact mode disables it.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -108293,6 +108899,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_SYCL_XE_PREFILL_SYNC_LAYERS",
+   "backends": [
+    "sycl"
+   ],
+   "reads": [
+    {
+     "file": "engine/sycl/src/prefill/prefill.cpp",
+     "line": 4113,
+     "backend": "sycl",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "-1",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "e3600a2015",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "e3600a2015",
+   "last_date": "2026-12-29",
+   "status": "default",
+   "owner": "",
+   "note": "Layers between SYCL prefill queue waits. On Battlemage the default is 4 for chunks of at least 1024 tokens. Zero disables the waits.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_SY_CHUNK_MIB",
    "backends": [
     "cuda-hip"
@@ -113681,6 +114320,39 @@
    "status": "rollback",
    "owner": "sycl",
    "note": "On by default on Windows SYCL (#6162, docs/INTEL.md): routes large host-to-device DMA through a direct Level Zero immediate copy command list (zeCommandListAppendMemoryCopy) to bypass the urEnqueueUSMMemcpy host handle leak; STRATA_WIN_L0_DIRECT_COPY=0 falls back to sycl::queue::memcpy.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_WIN_LONG_CHUNK",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 32343,
+     "backend": "cuda",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "2048",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "177e1136fa",
+   "first_date": "2026-12-29",
+   "since": "v0.2.47",
+   "last_commit": "177e1136fa",
+   "last_date": "2026-12-29",
+   "status": "default",
+   "owner": "",
+   "note": "Windows CUDA automatic prefill chunk cap past 100000 tokens. Defaults to 2048. A nonpositive value disables this cap.",
    "retire_after": "",
    "retired_in": ""
   },

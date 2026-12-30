@@ -407,9 +407,10 @@ static void test_stream_index(bool full) {
     ncx::KvStreamStage stage;
     constexpr int prefix = 4096, ctx = 8192;
     size_t device = 0;
-    assert(layer.init(ctx, prefix, 512, &device, nullptr, full));
-    assert(layer.index_cells() == (full ? ctx : prefix));
-    assert(layer.index_rows(prefix - 1, 3) == (full ? 3 : 1));
+    assert(layer.init(ctx, prefix, 512, &device, nullptr, /*host_ram_cells=*/-1, full));
+    assert(!layer.ssd_spill);
+    assert(layer.idx_cells == (full ? ctx : prefix));
+    assert(layer.idx_rows_to_vram(prefix - 1, 3) == (full ? 3 : 1));
     assert(stage.init(3, 512, nullptr));
     assert(cudaMemset(stage.d_kc, 0, 3 * 512) == cudaSuccess);
     assert(cudaMemset(stage.d_vc, 0, 3 * 512) == cudaSuccess);
@@ -428,7 +429,7 @@ static void test_stream_index(bool full) {
     };
     check(prefix - 1, 11, full ? 3 : 1);
     layer.hot_cache_engaged = true;
-    assert(layer.index_rows(0, 3) == (full ? 3 : 0));
+    assert(layer.idx_rows_to_vram(0, 3) == (full ? 3 : 0));
     check(ctx - 3, 22, full ? 3 : 0);
     check(ctx - 3, 33, full ? 3 : 0); // rewritten draft suffix
     stage.release();

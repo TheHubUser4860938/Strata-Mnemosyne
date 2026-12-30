@@ -206,20 +206,22 @@ the packed split above. `NCX_IDX_MIRROR` can lend idle row storage
 only when the active K, V and index all point at the borrowed GPU
 mirror. A host index, transient mirror or decode does not qualify.
 
-For long **decode**, `NCX_KV_IDX_VRAM=1` tests the idea from
-[PR 12312](https://github.com/Niko1221/Strata/pull/12312). This fork
-restricts it to single-GPU SM89 GGUF serving with streamed BF16 K/V
-and at most 1M context. It keeps the entire index on the GPU, without
-enlarging the K/V hot cache. The index still has a host copy for parked
-conversations. Scorer selection is decided before redirecting reads, so
-the flag does not opt into a different reduction. It does not include
-the separate [draft overwrite fix](https://github.com/Niko1221/Strata/pull/12303).
+As of **v0.2.47**, streamed NCX tries to keep the entire index on the
+GPU by default ([PR 12312](https://github.com/Niko1221/Strata/pull/12312)).
+This replaces the fork's opt-in allocation, not the K/V hot cache.
+`NCX_KV_IDX_VRAM=1` still works. If a layer cannot allocate the full
+index, it can fall back to a prefix. The fork selects the scorer before
+redirecting reads so that index placement alone does not change the
+reduction. This release also [invalidates rewritten draft rows](https://github.com/Niko1221/Strata/pull/12303).
 
 At 1M capacity with 16,384 resident rows, the extra allocation is
-`(1048576 - 16384) * 8 * 256` bytes, or 2,016 MiB. This can displace
-hot experts even on short requests. Check `NCX_KV_IDX_VRAM: device scan`
-after crossing the resident limit, not just the startup allocation.
-Remove the flag and restart to return to the prefix-only index.
+`(1048576 - 16384) * 8 * 256` bytes, or 2,016 MiB (992 MiB at 512K).
+This can displace hot experts even on short requests. Look for
+`NCX_KV_IDX_VRAM: device scan` after crossing the resident limit.
+It confirms a device scan, not that every layer fit. Set
+`NCX_KV_IDX_VRAM=0` and restart to return to the prefix-only index.
+With SSD spill, conversations extending beyond the RAM-backed K/V
+rows are not parked for reuse.
 
 `NCX_ROW_FREE_GGUF` removes unused FP32 planes on eligible IQ paths.
 `NCX_PP_R4_ROWS` puts repacked weights and descriptors **after** the
@@ -246,7 +248,7 @@ the streamed hot cache has separate upstream reports about
 and [verification capacity](https://github.com/Niko1221/Strata/pull/12355).
 Neither report is a diagnosis of a particular generated answer here.
 
-For scale, the separate IQ3_S greedy screen on this same binary used
+For scale, the separate IQ3_S greedy screen on the v0.2.46 fork binary used
 one 1M window, a 16K streamed resident cache, 800 MiB reserve, and
 two starts per setting in A–O–D–C–C–D–O–A order. The 20,752-token
 fresh input measured prefill; decode pools the same 2,609 code and

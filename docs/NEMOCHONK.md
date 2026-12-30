@@ -63,6 +63,17 @@ cmake --build build-nemochonk -j
 ./build-nemochonk/nc_unit_test
 ```
 
+For a DGX Spark (GB10) with CUDA 13, build `ncx` for `121a-real` to unpack
+pairs of MXFP4 expert weights with a native instruction during decode.
+The weights are exact in FP16. The dot product still accumulates in FP32.
+The generic `121-real` build uses the portable unpacker.
+
+```sh
+cmake -S engine/src/nemochonk -B build-ncx-gb10 -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=121a-real
+cmake --build build-ncx-gb10 --target ncx -j
+```
+
 Explicit 6-SM fatbin with `ptxas` register/spill verification:
 
 ```sh
@@ -162,8 +173,10 @@ which path ran, and why tensor scoring is not a parity claim.
 * The first 16,384 K/V rows stay on the card, rounded to pages. Later rows
   use pinned RAM. The index stays on the GPU. Staging reuses GPU scratch
   for long prompts. Turn staging off too if you turn the split off.
-* Strata 0.2.45 also offers `--kv-resident`. It keeps the full cache,
-  including the index, in host memory and uses a GPU cache for hot rows.
+* `--kv-resident` instead keeps hot K/V rows on the GPU and backs them
+  with host memory, with optional SSD spill. Since v0.2.47 NCX also
+  tries to keep the [full index](NANO_INDEXER.md#gguf-is-a-separate-experiment)
+  on the GPU by default.
   To try it, remove `STRATA_NCX_KV_RESIDENT` and `STRATA_NCX_KV_STAGE`
   from `env`, then set `kv_resident` to `16384` at the top level of the
   config. Remove that key to let Strata choose automatically. Don't combine
