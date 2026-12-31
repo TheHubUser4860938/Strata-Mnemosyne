@@ -234,25 +234,6 @@ target_compile_options(ncx PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed
   $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<BOOL:${NEMOCHONK_PTXAS_VERBOSE}>>:--ptxas-options=-v>)
 # `--version` prints the shared engine version (engine/CMakeLists.txt), as build.py and verify_pkg.py check
 target_compile_definitions(ncx PRIVATE NCX_VERSION="${NEMOCHONK_VERSION}")
-# The optional Nano Code proposer uses CUDA and the NCX target's own head.
-# Never link a second target engine or enable the proposer by default.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT NEMOCHONK_HIP AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.6)
-  target_compile_definitions(ncx PRIVATE NCX_DFLASH2=1)
-  if(_nc_standalone OR STRATA_BUILD_TESTS)
-    add_executable(ncx_df_host_test tests/test_ncx_dflash.cpp ncx/ncx_pack.cpp)
-    target_include_directories(ncx_df_host_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(ncx_df_host_test PRIVATE ncx_zstd Threads::Threads)
-    add_test(NAME ncx_df_host_test COMMAND ncx_df_host_test)
-    # Requires a local DF15 Q4 directory and a CUDA device. Run explicitly.
-    add_executable(ncx_df_test EXCLUDE_FROM_ALL tests/test_ncx_dflash.cu ncx/ncx_pack.cpp)
-    target_link_libraries(ncx_df_test PRIVATE nemochonk_core ncx_zstd)
-    target_compile_definitions(ncx_df_test PRIVATE NCX_DFLASH2=1)
-    target_compile_options(ncx_df_test PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr -lineinfo>)
-    if(_nc_target_cuda_archs)
-      set_target_properties(ncx_df_test PROPERTIES CUDA_ARCHITECTURES "${_nc_target_cuda_archs}")
-    endif()
-  endif()
-endif()
 # NCX_FLEET_RPATH: the fleet tarball layout (CUDA libs in lib/ next to the binary, DT_RPATH $ORIGIN:$ORIGIN/lib).  Off for release packages:
 # tools/packaging/nemochonk/build.py sets CMAKE_INSTALL_RPATH / CMAKE_BUILD_WITH_INSTALL_RPATH, so the program gets RUNPATH $ORIGIN only.
 option(NCX_FLEET_RPATH "ncx: DT_RPATH $ORIGIN:$ORIGIN/lib for the fleet tarball layout (release packages leave it off)" ON)

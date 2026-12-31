@@ -85,10 +85,6 @@ using bf16 = __nv_bfloat16;
         }                                                                                                  \
     } while (0)
 
-#ifdef NCX_DFLASH2
-#include "ncx_dflash.cuh"
-#endif
-
 // --vram-reserve-mib N: VRAM left free for other programs (the app's "GPU memory for other apps"); < 0 = the arch table default (0.375 GiB)
 static double g_vram_reserve_mib = -1;
 
@@ -588,19 +584,6 @@ struct Engine {
         if (tier.h_stage) { (void)cudaFreeHost(tier.h_stage); tier.h_stage = nullptr; }
     }
     ncx::Pack pack;
-#ifdef NCX_DFLASH2
-    std::string df_path;
-    std::unique_ptr<ncx::df::Runtime> df;
-#endif
-    bool df_loaded() const {
-#ifdef NCX_DFLASH2
-        return df && df->model.loaded;
-#else
-        return false;
-#endif
-    }
-    bool df_propose(int pending, int depth, std::vector<int>& ids);
-    void df_commit(int start, int rows);
     ncx::Pack* P = &pack;  // pack the up_* loaders read from (swapped to the DMTP5 pack while it loads)
     int max_ctx = 8192, Tmax = 512;
     bool tmax_explicit = false;
@@ -1126,7 +1109,6 @@ struct Engine {
     size_t planned_bytes = 0, used_scratch = 0;
     double plan_total_gib = 0;
     double mtp_gib_plan = 0;     // DMTP-5 block weights + its caches (sp-draft): counted in the plan so the pool leaves room for --dmtp5
-    double df_gib_plan = 0;      // measured before planning, already charged to free VRAM when sizing the expert pool
     double vision_gib_plan = 0;  // Vision pack VRAM counted in the plan (0 for Universal Dynamic Elastic GPU vision)
     bool vision_loaded_gpu = false;  // true when GPU vision is warm-kept in surplus VRAM
     bool vision_ondemand_gpu = false;  // true when Dynamic Elastic GPU vision loads on demand and immediately unloads after encoding
@@ -2260,7 +2242,7 @@ struct Engine {
         p.state = state / GIB;
         p.scratch = sc / GIB;
         p.budget = budget;
-        const double fixed = p.ctx_gib + p.trunk + p.state + p.scratch + vision_gib_plan + mtp_gib_plan + df_gib_plan;
+        const double fixed = p.ctx_gib + p.trunk + p.state + p.scratch + vision_gib_plan + mtp_gib_plan;
         const double avail = budget - fixed - acfg.reserve_gib;
         if (e_total / GIB + 0.0625 <= avail) { p.full = true; p.experts = e_total / GIB; }
         else {
@@ -2643,15 +2625,6 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
         std::fprintf(stderr, "pack has no sq.e8p_tables\n");
         return false;
     }
-#ifdef NCX_DFLASH2
-    if (!df_path.empty()) {
-        df = std::make_unique<ncx::df::Runtime>();
-        if (!ncx::df::target_taps(pack, df->layers)) {
-            std::fprintf(stderr, "[ncx] DFlash2 requires the Nano Ultra .strata mixer layout and S8_K embeddings and head\n");
-            return false;
-        }
-    }
-#endif
     {
         const double ts = now_s();
         if (!pack.read_sec1(err)) { std::fprintf(stderr, "%s\n", err.c_str()); return false; }
@@ -2704,23 +2677,6 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
 #if defined(STRATA_USE_HIP)
         // Unified HIP VMM now routes through kv_arena / pool_arena (--kv-grow); legacy ekv stays off.
         elastic_kv = false;
-#endif
-#ifdef NCX_DFLASH2
-        if (df) {
-            if (arch.sm != 89 || acfg.spec_max_t < 2 || Tmax < 16) {
-                std::fprintf(stderr, "[ncx] DFlash2 needs sm_89, at least two verification rows and 16 embedding rows\n");
-                return false;
-            }
-            if (!df->load(df_path, err)) {
-                std::fprintf(stderr, "[ncx] DFlash2 load failed: %s\n", err.c_str());
-                return false;
-            }
-            size_t fb1 = 0, tb1 = 0;
-            ncx_mem_info(&fb1, &tb1);
-            df_gib_plan = std::max(df->model.vram_bytes, fb0 > fb1 ? fb0 - fb1 : size_t(0)) / 1073741824.0;
-            std::fprintf(stderr, "[ncx] DFlash2 Q4: taps=%d,%d,%d,%d,final; %.1f MiB before expert placement; sampled=%d\n",
-                         df->layers[0], df->layers[1], df->layers[2], df->layers[3], 1024 * df_gib_plan, int(acfg.spec_sampled));
-        }
 #endif
         const double plan_base_gib = std::min((double)tb0, (double)fb0 + 0.78 * 1073741824.0) / 1073741824.0;
         Plan p = plan(plan_base_gib, vram_cap_gib);
@@ -6098,11 +6054,6 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
         if (pp_r4_rows && ch.len < 512) r4_round = false; // only the grouped NT=4 path
         M_tot += ch.len;
     }
-#ifdef NCX_DFLASH2
-    // A layer-major round may exceed both drafter windows. Gather only
-    // positions in the final global window, never an entire super-batch.
-    const int df_drop = df ? std::clamp(df->skip_to - pos, 0, M_tot) : M_tot;
-#endif
     if (pos + M_tot > max_ctx) { std::fprintf(stderr, "prefill_super: pos=%d + M=%d exceeds max_ctx=%d\n", pos, M_tot, max_ctx); std::exit(4); }
     if (kv_elastic) {
         if (!ensure_kv_for(pos + M_tot)) { std::fprintf(stderr, "elastic KV: out of memory growing to %d tokens\n", pos + M_tot); std::exit(5); }
@@ -6148,7 +6099,7 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
     const bool routed = (route_overlap || (route_env && std::strcmp(route_env, "1") == 0)) && single_round && !nocopy &&
                         !std::getenv("NCX_X_SKIP") && !std::getenv("NCX_DBG_SKIP") &&
                         row_free && kv_host_only() && empty_stage.capacity_per_plane && !pp_super_had_prev &&
-                        !peer && !cpool && !df_loaded() && !prof && !tap_cb && !sub_cb && taps_dir.empty() &&
+                        !peer && !cpool && !prof && !tap_cb && !sub_cb && taps_dir.empty() &&
                         h_ids && h_cpidx_pin && pos == 0 && pp_T == 4096 && S == 2 &&
                         chunks[0].len == 4096 && chunks[1].len >= 1 && chunks[1].len <= 4096;
     ncx::PPRoutes routes;
@@ -6263,9 +6214,6 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
                 d_streams = d_lm_streams + (size_t)off * R * H;
                 if (l.mixer) {
                     nc_wide_read_rmsnorm(d_streams, l.a_read, l.attn_norm, d_normed, Tc, H, R, EPS, st, pack.is_gguf, nullptr);
-#ifdef NCX_DFLASH2
-                    if (df) df->capture(df->column(l.lid), d_normed, off, Tc, df_drop, st);
-#endif
                     if (l.mixer == 1) {
                         run_gdp(l, Tc, true);
                         capture_gdp_ckpt(l, c);
@@ -6306,9 +6254,6 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
             else nc_bf16_linear(cb, d_shortcut, l.down, d_lm_latent + (size_t)off * LAT, Tc, LAT, H, st);
             if (l.mixer) {
                 nc_wide_read_rmsnorm(d_streams, l.a_read, l.attn_norm, d_normed, Tc, H, R, EPS, st, pack.is_gguf, nullptr);
-#ifdef NCX_DFLASH2
-                if (df) df->capture(df->column(l.lid), d_normed, off, Tc, df_drop, st);
-#endif
                 if (l.mixer == 1) {
                     run_gdp(l, Tc, true);
                     capture_gdp_ckpt(l, c);
@@ -6423,17 +6368,6 @@ bool Engine::prefill_super_chunks(const int* ids, const std::vector<SuperChunk>&
         if (layer_cb) CK(cudaEventRecord(ev_super_ly[li & 1], st));
     }
     d_streams = saved_streams;
-#ifdef NCX_DFLASH2
-    if (df) {
-        for (const auto& ch : chunks) {
-            if (ch.off + ch.len <= df_drop) continue;
-            nc_wide_read_rmsnorm(d_lm_streams + (size_t)ch.off * R * H, readout, final_norm, d_final_h,
-                                 ch.len, H, R, EPS, st, pack.is_gguf, nullptr);
-            df->capture(4, d_final_h, ch.off, ch.len, df_drop, st);
-        }
-        df_commit(pos, M_tot);
-    }
-#endif
     if (want_last_logits) {
         const SuperChunk& last_c = chunks.back();
         nc_wide_read_rmsnorm(d_lm_streams + (size_t)last_c.off * R * H, readout, final_norm, d_final_h, last_c.len, H, R, EPS, st, pack.is_gguf, nullptr);
@@ -7477,9 +7411,6 @@ void Engine::run_moe_pool(Layer& l, int T, int phase, bool ids_posted) {
 
 void Engine::reset() {
     if (pp_on) pp_end();
-#ifdef NCX_DFLASH2
-    if (df) df->reset();
-#endif
     pos = 0;
     if (stc) CK(cudaStreamSynchronize(stc));
     std::fill(promo_pending.begin(), promo_pending.end(), 0);
@@ -8232,7 +8163,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
     ncx::KvStage verify;
     if (!stage && T == 6 && record_hist && mtp.loaded && sparse && p0 >= DSA_TOPK && p0 + T <= 4096 &&
         kv_stage && kv_elastic && kv_host_only() && kv_type == NcKvType::BF16 && arch.sm == 89 &&
-        !pp_on && peer_dev < 0 && !pack.is_gguf && !df_loaded() && !prof && !sub_cb && !tap_cb &&
+        !pp_on && peer_dev < 0 && !pack.is_gguf && !prof && !sub_cb && !tap_cb &&
         taps_dir.empty() && d_idx_scores && !(uintptr_t(d_idx_scores) & 15u) &&
         bytes / sizeof(float) <= idx_scores_elems / 2) {
         static const bool enabled = [] {
@@ -8408,17 +8339,9 @@ void Engine::forward(const int* ids, int T) {
     bool rd_wait = false;
     bool normed_ready = false;
     bool ffn_in_ready = false;
-#ifdef NCX_DFLASH2
-    // Small-T graph replay must not depend on the position of its first
-    // request. Always capture those rows; the commit decides what survives.
-    const int df_drop = df && T > HIST_SLOTS ? std::clamp(df->skip_to - pos, 0, T) : 0;
-#endif
     auto mixer_body = [&](Layer& l, bool fuse_ffn_read) {
         if ((dbgp & 4) && l.mixer == 1) return;
         if (!normed_ready) nc_wide_read_rmsnorm(d_streams, l.a_read, l.attn_norm, d_normed, T, H, R, EPS, st, pack.is_gguf, nullptr);
-#ifdef NCX_DFLASH2
-        if (df) df->capture(df->column(l.lid), d_normed, 0, T, df_drop, st);
-#endif
         if (l.mixer == 1) run_gdp(l, T, true);
         else run_dsa(l.dsa, pos, T, true);
         if (rd_wait) CK(cudaStreamWaitEvent(st, ev_rd, 0));  // the routed branch has finished reading the streams
@@ -8939,9 +8862,6 @@ void Engine::forward(const int* ids, int T) {
     if (pf_pending) { CK(cudaStreamWaitEvent(st, ev_pfj, 0)); pf_pending = false; }
     if (use_wstep) flush_wstep(readout, final_norm, d_final_h, nullptr, nullptr, nullptr);
     else nc_wide_read_rmsnorm(d_streams, readout, final_norm, d_final_h, T, H, R, EPS, st, pack.is_gguf, nullptr);
-#ifdef NCX_DFLASH2
-    if (df) df->capture(4, d_final_h, 0, T, df_drop, st);
-#endif
     pmark("lastnorm");
     pflush();
     pos += T;
@@ -9010,37 +8930,6 @@ void Engine::logits_argmax(int row0, int n, int* out) {
         logits(row0 + o, m);
         argmax_rows(m, out + o);
     }
-}
-
-void Engine::df_commit(int start, int rows) {
-#ifdef NCX_DFLASH2
-    if (!df) return;
-    const int drop = rows > HIST_SLOTS ? std::clamp(df->skip_to - start, 0, rows) : 0;
-    try {
-        df->commit(start, rows, drop, st);
-    } catch (const std::runtime_error& ex) {
-        std::fprintf(stderr, "[ncx] %s\n", ex.what());
-        std::exit(5);
-    }
-#endif
-}
-
-bool Engine::df_propose(int pending, int depth, std::vector<int>& ids) {
-    ids.clear();
-#ifdef NCX_DFLASH2
-    if (!df || !df->ready(pos) || img_active) return false;
-    if (pp_on) pp_end();  // restore the fixed embedding and verification scratch
-    auto embed = [&](const int* block) { embed_rows(block, 16); return d_emb; };
-    auto head = [&](const bf16* hidden, int n) { qlin_f32(lm_head, hidden, n, d_logits); return d_logits; };
-    try {
-        return df->propose(pos, pending, depth, embed, head, d_amax_id, ids, st);
-    } catch (const std::runtime_error& ex) {
-        std::fprintf(stderr, "[ncx] %s\n", ex.what());
-        std::exit(5);
-    }
-#else
-    return false;
-#endif
 }
 
 #include "ncx_dmtp.inc"
@@ -9348,29 +9237,6 @@ int main(int argc, char** argv) {
         return 0;
     }
     Engine e;
-#ifdef NCX_DFLASH2
-    if (cmd == "serve") {
-        if (!ncx::df::resolve_dir(std::getenv("STRATA_NCX_DFLASH2"), std::getenv("HOME"), e.df_path)) {
-            std::fprintf(stderr, "[ncx] STRATA_NCX_DFLASH2 must be 0, 1 with an absolute HOME, or an absolute Nano Code Q4 directory\n");
-            return 2;
-        }
-        if (!e.df_path.empty()) {
-            if (peer_dev_arg >= 0 || spec_arg == 0 || ctx <= 1 || ctx > ncx::df::max_context || tmax < 16) {
-                std::fprintf(stderr, "[ncx] DFlash2 requires single-GPU speculative serving, 16 embedding rows and context <=1048576\n");
-                return 2;
-            }
-            if (!dmtp_path.empty()) std::fprintf(stderr, "[ncx] STRATA_NCX_DFLASH2 replaces --dmtp5; not loading DMTP-5\n");
-            dmtp_path.clear();
-            spec_arg = 1;
-            e.kv_pinned = true; // never lower the target's KV precision to fit a proposer
-        }
-    }
-#else
-    if (cmd == "serve" && std::getenv("STRATA_NCX_DFLASH2") && std::strcmp(std::getenv("STRATA_NCX_DFLASH2"), "0")) {
-        std::fprintf(stderr, "[ncx] this build has no DFlash2 support\n");
-        return 2;
-    }
-#endif
     e.kv_resident_arg = kv_resident_cli;
     e.kv_grow_arg = kv_grow_cli;
     if (kv_arg_set) {
