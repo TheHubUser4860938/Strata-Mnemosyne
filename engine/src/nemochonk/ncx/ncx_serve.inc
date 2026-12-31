@@ -616,10 +616,13 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
         std::fprintf(stderr, "[ncx] serve: host-RAM conversation cache ON (%d MiB, %d slots, min %d tokens)\n",
                      conv_cache_mib, conv_cache_slots, conv_min_tokens);
     }
+    // A supplied shard can be resident even when the serve or architecture gate disables drafting.
+    const bool keep_mtp_state = e.mtp.loaded && g_serve_spec;
+    const bool serve_mtp = keep_mtp_state && e.acfg.spec_mtp;
     std::printf("INFO engine=ncx-serve-0 arch=nemochonk backend=cuda gpus=1 blocks=44 vocab=%d chunk=%d vram_experts=%d/%d expert_slots=%d experts=%d "
-                "expert_cache_mib=%d mtp=%d images=%d prefix_cache=%d conversation_cache_mib=%d conversation_cache_slots=%d kv_resident=%zu kv_stage=%d kv_host_only=%d\n",
+                "expert_cache_mib=%d mtp=%d mtp_loaded=%d images=%d prefix_cache=%d conversation_cache_mib=%d conversation_cache_slots=%d kv_resident=%zu kv_stage=%d kv_host_only=%d\n",
                 VOCAB, tmax, e.tier.full ? (int)e.pack.experts.size() : e.tier.nslots, (int)e.pack.experts.size(), e.tier.full ? (int)e.pack.experts.size() : e.tier.nslots,
-                (int)e.pack.experts.size(), 0, e.mtp.loaded ? 1 : 0, vis ? 1 : 0, prefix_cache ? 1 : 0,
+                (int)e.pack.experts.size(), 0, int(serve_mtp), int(e.mtp.loaded), vis ? 1 : 0, prefix_cache ? 1 : 0,
                 conv_on ? conv_cache_mib : 0, conv_on ? conv_cache_slots : 0, e.kv_resident, int(e.kv_stage), int(e.kv_host_only()));
     std::printf("READY %d stop hold\n", e.max_ctx);
     std::fflush(stdout);
@@ -983,7 +986,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
         }
         const double t0 = now_s();
         const size_t verify_before = e.kv_verify_layers;
-        bool mtp_live = e.mtp.loaded && g_serve_spec && !has_new_img_tokens;  // the MTP cells are kept in step through this request
+        const bool mtp_live = keep_mtp_state && !has_new_img_tokens;  // the MTP cells are kept in step through this request
         bool have_prev = false;
         if (use_parked) {
             best_parked->used = ++park_clock;
