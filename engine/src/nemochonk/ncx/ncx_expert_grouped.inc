@@ -209,13 +209,19 @@ __global__ void k_group_pairs_t(const ExpDesc* __restrict__ tab, const int* __re
 constexpr int NCX_XST1 = 768 + 4;    // smem row stride of the w1 activations (floats)
 constexpr int NCX_XST2 = 1024 + 4;   // smem row stride of one w2 activation tile
 
+// At the pair limit a 16-pair worklist can exceed CUDA's grid.y limit.
+static dim3 grouped_grid(int tiles, int items) {
+    const int z = (items + 65534) / 65535;
+    return dim3(tiles, (items + z - 1) / z, z);
+}
+
 // W1: h[p][r] = dot(row r of w1 (4096 x 768), x_p) for the pairs p of one expert; grid (4096 / 64, work items), 256 threads; dynamic smem 16 * NCX_XST1 floats
 __global__ void __launch_bounds__(256) k_expert_w1_m(const ExpDesc* __restrict__ tab, const int* __restrict__ order, const int* __restrict__ wl_e,
                                                       const int* __restrict__ wl_s, const int* __restrict__ wl_c, const int* __restrict__ ng,
                                                       const __nv_bfloat16* __restrict__ zb, const uint8_t* __restrict__ e8p, int K10,
                                                       float* __restrict__ h, int skip_mx) {
     constexpr int ROWS = 4096, COLS = 768;
-    const int it = blockIdx.y;
+    const int it = blockIdx.y + blockIdx.z * gridDim.y;
     if (it >= *ng) return;
     extern __shared__ __align__(16) float xs[];
     const int cnt = wl_c[it], s0 = wl_s[it];
@@ -276,7 +282,7 @@ __global__ void __launch_bounds__(256) k_expert_w2_m(const ExpDesc* __restrict__
                                                       const int* __restrict__ wl_s, const int* __restrict__ wl_c, const int* __restrict__ ng,
                                                       const float* __restrict__ abuf, const uint8_t* __restrict__ e8p, float* __restrict__ y, int skip_mx) {
     constexpr int ROWS = 768, COLS = 4096;
-    const int it = blockIdx.y;
+    const int it = blockIdx.y + blockIdx.z * gridDim.y;
     if (it >= *ng) return;
     extern __shared__ __align__(16) float xs[];
     const int cnt = wl_c[it], s0 = wl_s[it];
@@ -355,7 +361,7 @@ static bool launch_expert_pairs_grouped(const ExpDesc* tab, const int* d_ids, co
                                         ExpertScratch& sc, cudaStream_t st, bool scan_groups) {
     // The choice must not depend on how many pairs one launch holds (pool prefill splits a chunk into resident / scratch groups whose sizes change with the pool state):
     // that made the same pair TF32 in one run and dp4a in another (plain vs drafted prefill, golden md5). Rows of the call decide: chunks of >= 32 rows only, never decode windows.
-    const bool dp4a = g_grouped_dp4a && sc.aq && sc.as;
+    const bool dp4a = g_grouped_dp4a && sc.h && sc.aq && sc.as;
     if ((!g_grouped_on && !dp4a) || g_cur_T < NCX_GROUPED_MIN_T || np < 1 || np > (1 << 20) || g_expert_mode != 0) return false;
 #if !defined(STRATA_USE_HIP)
     const int gdev = grouped_device();
@@ -459,7 +465,7 @@ static bool launch_expert_pairs_grouped(const ExpDesc* tab, const int* d_ids, co
         ncx_bw_mm_all(big, false, tab, gs.order, wl_e, wl_s, wl_c, gs.ng, need2, np, g_bw_zq[gdev], g_bw_zs[gdev], K10, clamp_scale, aq8, as8, nullptr, g_bw_x2, st);
     }
     if (sc.a != nullptr && sc.h != nullptr) {
-        k_expert_w1_m<<<dim3(4096 / 64, need2), 256, smem1, st>>>(tab, gs.order, wl_e, wl_s, wl_c, gs.ng, sc.z, e8p, K10, sc.h, bw ? 1 : 0);
+        k_expert_w1_m<<<grouped_grid(4096 / 64, need2), 256, smem1, st>>>(tab, gs.order, wl_e, wl_s, wl_c, gs.ng, sc.z, e8p, K10, sc.h, bw ? 1 : 0);
     }
 #else
     if (hip_use_i8) {
@@ -539,7 +545,7 @@ static bool launch_expert_pairs_grouped(const ExpDesc* tab, const int* d_ids, co
         ncx_bw_mm_all(big, true, tab, gs.order, wl_e, wl_s, wl_c, gs.ng, need2, np, aq8, as8, K10, clamp_scale, nullptr, nullptr, sc.y, g_bw_x2, st);
     }
     if (sc.a != nullptr && sc.h != nullptr) {
-        k_expert_w2_m<<<dim3(768 / 64, need2), 256, smem2, st>>>(tab, gs.order, wl_e, wl_s, wl_c, gs.ng, sc.a, e8p, sc.y, bw ? 1 : 0);
+        k_expert_w2_m<<<grouped_grid(768 / 64, need2), 256, smem2, st>>>(tab, gs.order, wl_e, wl_s, wl_c, gs.ng, sc.a, e8p, sc.y, bw ? 1 : 0);
     }
 #else
     for (int p0 = 0; p0 < np; p0 += 65535) {

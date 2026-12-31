@@ -67,6 +67,8 @@ __device__ __forceinline__ void dp4a_sb(const uint8_t* base, const uint8_t* e8p,
 template <bool W1, bool X16>
 __device__ __forceinline__ void dp4a_rows(Dp4aWork work, const int8_t* x, const float* scale, int K10, float* out) {
     constexpr int ROWS = W1 ? 4096 : 768, COLS = W1 ? 768 : 4096;
+    // k_zq reserves both planes even in X8. The W2 input is packed.
+    constexpr int stride = (W1 || X16 ? 2 : 1) * COLS;
     const int it = blockIdx.y + blockIdx.z * gridDim.y;
     if (it >= *work.ng) return;
     const ExpDesc d = work.tab[work.expert[it]];
@@ -86,7 +88,7 @@ __device__ __forceinline__ void dp4a_rows(Dp4aWork work, const int8_t* x, const 
             const int q = i / 32, k = i % 32;
             int p = pairs[q];
             if constexpr (W1) p = (p / K10) * 2 + (d.flags & 1);
-            const int8_t* src = x + (size_t)p * (2 * COLS) + sb * 256 + k * 8;
+            const int8_t* src = x + (size_t)p * stride + sb * 256 + k * 8;
             tile.x[0][q][k] = *reinterpret_cast<const int2*>(src);
             if constexpr (X16) tile.x[1][q][k] = *reinterpret_cast<const int2*>(src + COLS);
             if (k < 2) tile.scale[q][k] = scale[p * (W1 ? 8 : 32) + sb * 2 + k];
@@ -110,6 +112,28 @@ __global__ void __launch_bounds__(256) k_dp4a_w2(Dp4aWork work, const int8_t* aq
     dp4a_rows<false, X16>(work, aq, as, 1, y);
 }
 
+// Eight blocks per input pair. The sorted worklist contains only resident pairs, not necessarily np entries.
+template <bool X16>
+__global__ void __launch_bounds__(128) k_expert_act_q(const ExpDesc* __restrict__ tab, const int* __restrict__ ids, const int* __restrict__ pl, const float* __restrict__ h,
+                                                       float clamp_scale, int8_t* __restrict__ aq, float* __restrict__ asc) {
+    const int i = blockIdx.x / 8;
+    const int p = pl ? pl[i] : i;
+    const ExpDesc d = tab[ids[p]];
+    if (d.base == nullptr) return;
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int chunk = (blockIdx.x % 8) * 4 + warp;
+    const float4 hv = *reinterpret_cast<const float4*>(h + (size_t)p * 4096 + chunk * 128 + lane * 4);
+    float v[4] = {act_relu2(hv.x, clamp_scale), act_relu2(hv.y, clamp_scale), act_relu2(hv.z, clamp_scale), act_relu2(hv.w, clamp_scale)};
+    if (d.flags & 2) warp_fwht128(v, lane);
+    float sc;
+    uint32_t wh, wl;
+    sm86q::quant128<X16>(v, sc, wh, wl);
+    int8_t* ap = aq + (size_t)p * (X16 ? 8192 : 4096);
+    *reinterpret_cast<uint32_t*>(ap + chunk * 128 + lane * 4) = wh;
+    if constexpr (X16) *reinterpret_cast<uint32_t*>(ap + 4096 + chunk * 128 + lane * 4) = wl;
+    if (lane == 0) asc[(size_t)p * 32 + chunk] = sc;
+}
+
 template <bool X16>
 static void launch_dp4a_chain(Dp4aWork work, int groups, const int* ids, const int* pairs, int np, int K10,
                               float clamp_scale, ExpertScratch& sc, cudaStream_t st) {
@@ -118,18 +142,10 @@ static void launch_dp4a_chain(Dp4aWork work, int groups, const int* ids, const i
     int8_t* zq = sc.aq;
     float* zs = reinterpret_cast<float*>(sc.aq + (size_t)g_cur_T * 3072);
     k_zq<X16><<<g_cur_T, 192, 0, st>>>(sc.z, zq, zs);
-    // CUDA limits grid.y to 65535. Large chunks can exceed it in the
-    // activation kernel, and at the pair limit also in the work list.
-    const int nz = (groups + 65534) / 65535, ny = (groups + nz - 1) / nz;
-    k_dp4a_w1<X16><<<dim3(4096 / 256, ny, nz), 256, 0, st>>>(work, zq, zs, K10, sc.h);
+    k_dp4a_w1<X16><<<grouped_grid(4096 / 256, groups), 256, 0, st>>>(work, zq, zs, K10, sc.h);
     if (g_probe) g_probe("x_w1");
-    for (int p = 0; p < np; p += 65535) {
-        // For an implicit pair list, the sorted order provides explicit
-        // indices for the tail. Use it for every slice or for none.
-        const int* pl = np > 65535 ? work.order + p : pairs;
-        k_expert_act_q<X16><<<dim3(8, std::min(np - p, 65535)), 128, 0, st>>>(work.tab, ids, pl, sc.h, clamp_scale, sc.aq, sc.as);
-    }
-    k_dp4a_w2<X16><<<dim3(768 / 256, ny, nz), 256, 0, st>>>(work, sc.aq, sc.as, sc.y);
+    k_expert_act_q<X16><<<np * 8, 128, 0, st>>>(work.tab, ids, pairs, sc.h, clamp_scale, sc.aq, sc.as);
+    k_dp4a_w2<X16><<<grouped_grid(768 / 256, groups), 256, 0, st>>>(work, sc.aq, sc.as, sc.y);
     if (g_probe) g_probe("x_w2");
 }
 

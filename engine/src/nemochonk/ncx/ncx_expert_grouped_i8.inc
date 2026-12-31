@@ -12,8 +12,7 @@
 //     steps are chained for the 64-groups.
 //   * Per step: mma -> (float) int32 * row scale -> block accumulator; per 128-block: block accumulator * activation scale -> output accumulator.
 // The activation scale is per (pair, 128 values), the same granularity as the decode path's int8 experts (ncx_sm86_experts.cuh), whose golden passes.
-// Pipeline: k_group_pairs -> k_i8_w1 (latent quantised in the prologue) -> k_expert_act_q (relu^2, H-transform, quantisation of the 4096 w1 outputs)
-//           -> k_i8_w2.
+// k_zq quantises latents once per token. W1 fuses relu^2, the optional H-transform and quantisation of the W2 input.
 // Selected by g_grouped_i8 (0 = TF32 grouped, 1 = int8 activation plane, 2 = two planes); needs sc.aq / sc.as (the decode path's activation scratch).
 // Copyright (c) 2026 Niko1221 and the Strata contributors, SPDX-License-Identifier: MIT.
 
@@ -237,28 +236,6 @@ __global__ void __launch_bounds__(256) k_i8_w1(const ExpDesc* __restrict__ tab, 
             if (lane == 0) asc[(size_t)p * 32 + rtile] = sc;
         }
     }
-}
-
-// relu^2 of the w1 outputs, H-transform when the second matrix is rotated, quantisation per 128 -> aq[p][plane][4096], as[p][32]; grid (4096 / 512, pairs), 128 threads
-// Retained for Pascal DP4A grouped experts (ncx_expert_grouped_dp4a.inc); Ampere+ INT8 MMA uses the fused epilogue in k_i8_w1 above.
-template <bool X16>
-__global__ void __launch_bounds__(128) k_expert_act_q(const ExpDesc* __restrict__ tab, const int* __restrict__ ids, const int* __restrict__ pl, const float* __restrict__ h,
-                                                       float clamp_scale, int8_t* __restrict__ aq, float* __restrict__ asc) {
-    const int p = pl ? pl[blockIdx.y] : blockIdx.y;
-    const ExpDesc d = tab[ids[p]];
-    if (d.base == nullptr) return;
-    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int chunk = blockIdx.x * 4 + warp;
-    const float4 hv = *reinterpret_cast<const float4*>(h + (size_t)p * 4096 + chunk * 128 + lane * 4);
-    float v[4] = {act_relu2(hv.x, clamp_scale), act_relu2(hv.y, clamp_scale), act_relu2(hv.z, clamp_scale), act_relu2(hv.w, clamp_scale)};
-    if (d.flags & 2) warp_fwht128(v, lane);
-    float sc;
-    uint32_t wh, wl;
-    sm86q::quant128<X16>(v, sc, wh, wl);
-    int8_t* ap = aq + (size_t)p * (X16 ? 8192 : 4096);
-    *reinterpret_cast<uint32_t*>(ap + chunk * 128 + lane * 4) = wh;
-    if constexpr (X16) *reinterpret_cast<uint32_t*>(ap + 4096 + chunk * 128 + lane * 4) = wl;
-    if (lane == 0) asc[(size_t)p * 32 + chunk] = sc;
 }
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 890
