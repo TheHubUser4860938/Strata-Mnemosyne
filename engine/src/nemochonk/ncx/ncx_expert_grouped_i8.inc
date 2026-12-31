@@ -378,9 +378,9 @@ __global__ void __launch_bounds__(192) k_zq(const __nv_bfloat16* __restrict__ zb
         if (lane == 0) zs[((size_t)tok * 2 + var) * 8 + warp] = sc;
     }
 }
-static int8_t* g_zq[16] = {};
-static float* g_zs[16] = {};
-static int g_zq_cap[16] = {};
+static thread_local int8_t* g_zq[16] = {};
+static thread_local float* g_zs[16] = {};
+static thread_local int g_zq_cap[16] = {};
 
 static int g_grouped_i8 = 0;  // 0 = TF32 grouped experts, 1 = int8 activation plane, 2 = two planes (hi * 256 + lo); arch table / NCX_GROUPED_I8
 
@@ -441,7 +441,7 @@ static void launch_i8_chain(const ExpDesc* tab, const int* d_ids, const int* d_p
             (void)logged;
         }
     }
-    static bool attr_set[16] = {};
+    static thread_local bool attr_set[16] = {};
     if (!attr_set[dev]) {
         attr_set[dev] = true;
         if (smem1 > 32768) cudaFuncSetAttribute(w1, cudaFuncAttributePreferredSharedMemoryCarveout, 100);

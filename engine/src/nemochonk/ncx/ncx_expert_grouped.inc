@@ -342,8 +342,8 @@ __global__ void __launch_bounds__(256) k_expert_w2_m(const ExpDesc* __restrict__
 #include "ncx_expert_grouped_hip.inc"
 #endif  // !STRATA_USE_HIP
 
-static GroupedScratch g_gs[16];
-static bool g_grouped_attr[16] = {};
+static thread_local GroupedScratch g_gs[16];
+static thread_local bool g_grouped_attr[16] = {};
 #include "ncx_expert_grouped_dp4a.inc"
 
 #if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__) && !defined(STRATA_USE_HIP)
