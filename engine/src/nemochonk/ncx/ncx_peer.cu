@@ -347,13 +347,16 @@ PeerExperts::~PeerExperts() {
         sm120::peer_ar_destroy();
         sm120_ar_ = false;
     }
-    cudaSetDevice(dev1_);
-    cudaStreamSynchronize(s1_);
+    if (cudaSetDevice(dev1_) == cudaSuccess && cudaStreamSynchronize(s1_) == cudaSuccess) {
+#if !defined(STRATA_USE_HIP)
+        release_grouped_scratch();
+#endif
+    }
     if (h_wts_) cudaFreeHost(h_wts_);
     cudaFree(d_sum1_);
     cudaFree(d_sec1_); cudaFree(d_tab1_); cudaFree(d_e8p1_); cudaFree(d_ids1_); cudaFree(d_wts1_); cudaFree(d_lat1_);
     cudaFree(d_part1_); cudaFree(d_ar_sum1_);
-    cudaFree(xs1_.zp); cudaFree(xs1_.zh); cudaFree(xs1_.h); cudaFree(xs1_.a); cudaFree(xs1_.y);
+    cudaFree(xs1_.h); cudaFree(xs1_.a); cudaFree(xs1_.y);
     cudaFree(xs1_.aq); cudaFree(xs1_.as);
 #if defined(STRATA_USE_HIP)
     for (int i = 0; i < kPipeSlots; ++i) {
@@ -428,8 +431,6 @@ bool PeerExperts::init(const Pack& pack, int dev0, int dev1, int tmax, bool forc
         PCK(cudaHostAlloc((void**)&h_wts_, sz_ids_, cudaHostAllocPortable));
     }
     PCK(cudaMalloc(&d_lat1_, sz_lat_));
-    PCK(cudaMalloc(&xs1_.zp, (size_t)tmax * 768 * 4));
-    PCK(cudaMalloc(&xs1_.zh, (size_t)tmax * 768 * 4));
     PCK(cudaMalloc(&xs1_.h, (size_t)tmax * 10 * 4096 * 4));
     PCK(cudaMalloc(&xs1_.a, (size_t)tmax * 10 * 4096 * 4));
     PCK(cudaMalloc(&xs1_.y, sz_y_));

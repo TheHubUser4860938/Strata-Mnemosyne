@@ -20,10 +20,9 @@ struct ExpDesc {
 };
 
 constexpr int NCX_GROUPED_MIN_T = 32;  // pack prefill and the kbench mode sweep
+constexpr int NCX_IQ_GROUPED_MIN_T = 16;
 
 struct ExpertScratch {
-    float* zp = nullptr;  // [T,768]
-    float* zh = nullptr;  // [T,768]
     float* h = nullptr;   // [P,4096]
     float* a = nullptr;   // [P,4096] grouped activation; can alias h
     const __nv_bfloat16* z = nullptr;  // latent input of the current call

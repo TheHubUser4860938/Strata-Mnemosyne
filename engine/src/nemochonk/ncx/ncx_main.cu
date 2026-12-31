@@ -1047,7 +1047,7 @@ struct Engine {
         f(d_gdp_fused); f(d_gdp_q); f(d_gdp_k); f(d_gdp_v); f(d_gdp_qc); f(d_gdp_kc); f(d_gdp_vc); f(d_gdp_gate); f(d_gdp_decay); f(d_gdp_beta); f(d_gdp_o); f(d_gdp_onorm);
         f(d_dsa_q); f(d_dsa_k); f(d_dsa_v); f(d_dsa_o); f(d_idx_qin); f(d_idx_q); f(d_idx_k); f(d_idx_kn); f(d_idx_w); f(d_idx_topk); f(d_split_o); f(d_split_ml);
         f(d_router); f(d_topk_ids); f(d_topk_wts); f(d_latent); f(d_zroute); f(d_znorm);
-        f(xs.zp); f(xs.zh); f(xs.h); f(xs.a); f(xs.y); f(xs.aq); f(xs.as); f(d_final_h); f(d_pairs);
+        f(xs.h); f(xs.a); f(xs.y); f(xs.aq); f(xs.as); f(d_final_h); f(d_pairs);
     }
     // sp-pp-pool: the borrowed prefill chunk + deferred prefill experts are measured on Ampere / Ada / Blackwell / Volta / RDNA3 pool cards; Turing / Pascal keep the old prefill unless NCX_PP_CHUNK / NCX_PP_DEFER ask
     bool pp_cls_ok(const char* env) const {
@@ -2220,7 +2220,7 @@ struct Engine {
         if (acfg.gdp_wy) sc += (double)nc_gdp_wy_workspace_bytes(wy_sub(), GDP_HEADS);
         const auto idx = idx_workspace();
         sc += (double)idx.scores.storage * sizeof(float) + (double)std::max<size_t>(idx.selector, 8 * (2048 + 8 + 2 * 256)) * sizeof(uint32_t);
-        sc += T * NEXP * 4 + T * TOPK * 8 + T * LAT * 2 * 3 + T * LAT * 4 * 2 + T * TOPK * IDIM * 4 + T * TOPK * LAT * 4 + T * TOPK * (8192 + 32 * 4);
+        sc += T * NEXP * 4 + T * TOPK * 8 + T * LAT * 2 * 3 + T * TOPK * IDIM * 4 + T * TOPK * LAT * 4 + T * TOPK * (8192 + 32 * 4);
         sc += T * H * 2;                              // final_h
         sc += (double)(want_golden ? std::min(Tmax, 128) : 8) * VOCAB * 4;
         sc += 8.0 * 12288 * 4 + (double)NEXP * 24 + (double)Tmax * TOPK * 4;
@@ -3197,7 +3197,6 @@ void Engine::alloc_row_scratch(size_t T) {
     const size_t split_slots = std::max<size_t>(T, 256);  // nc-fastmtp: a decode window of up to 8 rows runs 32 splits each
     static const bool gdp_fast_env = (!std::getenv("NCX_GDP_FAST") || std::atoi(std::getenv("NCX_GDP_FAST")) != 0) && !std::getenv("NCX_NO_WY");
     static const bool mqa_wr_env = !std::getenv("NCX_MQA_WR") || std::atoi(std::getenv("NCX_MQA_WR")) != 0;
-    static const bool no_grp_env = std::getenv("NCX_NO_GROUPED") != nullptr && std::atoi(std::getenv("NCX_NO_GROUPED")) != 0;
     const bool skip_gdp_split = !pack.is_gguf && pp_aliasing && gdp_fast_env && GDP_QK == 128 && GDP_V == 64 && GDP_HH == 3;
     const bool compact_split = pp_aliasing && mqa_wr_env && (T > 8) && (kv_type == NcKvType::BF16) && (ATT_HEADS == 16);
     const size_t mqa_split_slots = compact_split ? size_t{256} : split_slots;  // keep 8x32 split scratch for prefill_super tail chunks (Tc <= 8)
@@ -3206,7 +3205,7 @@ void Engine::alloc_row_scratch(size_t T) {
     // Short tails and allocation failures fall back to per-pair kernels.
     // Both paths must work without h/a. acfg already includes env overrides.
     const bool skip_borrowed_xs_ha = !f16tc && (pack.iq_experts() ? iq_q8_env :
-        acfg.expert_i8 > 0 && !no_grp_env && !acfg.grouped_dp4a && acfg.grouped_prefill &&
+        acfg.expert_i8 > 0 && !acfg.grouped_f16 && !acfg.grouped_dp4a && acfg.grouped_prefill &&
         (acfg.grouped_i8 > 0 || acfg.bw_experts));
     const bool skip_xs_ha = pp_aliasing ? skip_borrowed_xs_ha : row_free;
 #else
@@ -3214,7 +3213,7 @@ void Engine::alloc_row_scratch(size_t T) {
 #endif
     // kbench sweeps X16 even when the device defaults to X8.
     const bool aq_two_plane = kbench_rows >= ncx::NCX_GROUPED_MIN_T || pack.iq_experts() || acfg.expert_i8 >= 2 ||
-        acfg.grouped_i8 >= 2 || acfg.grouped_dp4a >= 2 || acfg.bw_experts || std::getenv("NCX_BW") != nullptr;
+        acfg.grouped_i8 >= 2 || acfg.grouped_dp4a >= 2 || acfg.bw_experts;
     const size_t aq_stride = aq_two_plane ? 8192u : 4096u;
     const bool alias_mix_exp = dmode != 0 && !f16tc && (pp_aliasing || !acfg.shortcut_overlap);
     size_t mix_ffn_base = 0, mix_ffn_end = 0;
@@ -3294,8 +3293,6 @@ void Engine::alloc_row_scratch(size_t T) {
     d_latent = dalloc<bf16>(T * LAT);
     d_zroute = dalloc<bf16>(T * LAT);
     d_znorm = dalloc<bf16>(T * LAT);
-    xs.zp = dalloc<float>(T * LAT);
-    xs.zh = dalloc<float>(T * LAT);
     if (alias_mix_exp) {
         // When shortcut_overlap is off (or in pp_begin where T > 8), mixer + shared/dense intermediates and routed-expert
         // intermediates never execute concurrently on `st`. Note xs.y stays outside the alias on steady decode scratch so
@@ -3318,8 +3315,6 @@ void Engine::alloc_row_scratch(size_t T) {
             d_latent = dalloc<bf16>(T * LAT);
             d_zroute = dalloc<bf16>(T * LAT);
             d_znorm = dalloc<bf16>(T * LAT);
-            xs.zp = dalloc<float>(T * LAT);
-            xs.zh = dalloc<float>(T * LAT);
             if (!pp_aliasing) xs.y = dalloc<float>(T * TOPK * LAT);
         } else {
             arena_used = after_perm;
@@ -8700,7 +8695,12 @@ void Engine::forward(const int* ids, int T) {
     };
     // T <= graph_max_t decode (and E9 wide verify checkpoints T = 16, 24, 32) in FULL, direct-mapped pinned RAM, or Task 15 OverlappedMoe mode:
     // position-independent runs of layers (everything except DSA layers, whose kernels take KV position) are captured once as graphs and replayed.
-    const bool graphs = use_graph && acfg.graphs && (T <= acfg.graph_max_t || (record_hist && (T == 16 || T == 24 || T == 32))) && (tier.full || direct_pin_ok || sm120_overlap_ok) && (!peer || peer->use_direct(T)) && taps_dir.empty() && !prof;
+    const bool graphs = use_graph && acfg.graphs && (T <= acfg.graph_max_t || (record_hist && (T == 16 || T == 24 || T == 32))) &&
+#if !defined(STRATA_USE_HIP)
+        // Grouped prefill scratch can move on growth. Wide verification uses <=8-row slices or the separate SM120 path.
+        (record_hist || T < (pack.iq_experts() ? ncx::NCX_IQ_GROUPED_MIN_T : ncx::NCX_GROUPED_MIN_T)) &&
+#endif
+        (tier.full || direct_pin_ok || sm120_overlap_ok) && (!peer || peer->use_direct(T)) && taps_dir.empty() && !prof;
     auto layer_graph_ok = [&](const Layer& ly) -> bool {
         if (ly.mixer == 2) return false;
         if (tier.full || direct_pin_ok) return true;

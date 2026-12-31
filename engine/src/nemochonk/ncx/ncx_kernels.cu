@@ -505,21 +505,6 @@ void launch_gather_embed(const __nv_bfloat16* table, const int* d_ids, int T, in
 // ------------------------------------------------------------------------------------------------
 // Routed experts. z [T,768] bf16 (the latent), ids [T*10], wts [T*10].
 // ------------------------------------------------------------------------------------------------
-// zp = plain float copy, zh = FWHT128 of z (per 128 block); block per token, 128 threads
-__global__ void k_latent_prep(const __nv_bfloat16* __restrict__ z, int L, float* __restrict__ zp, float* __restrict__ zh) {
-    __shared__ float s[128];
-    const int t = blockIdx.x, tid = threadIdx.x;
-    for (int cb = 0; cb < L; cb += 128) {
-        const float v = __bfloat162float(z[(size_t)t * L + cb + tid]);
-        zp[(size_t)t * L + cb + tid] = v;
-        s[tid] = v;
-        __syncthreads();
-        fwht128_smem(s, tid);
-        zh[(size_t)t * L + cb + tid] = s[tid];
-        __syncthreads();
-    }
-}
-
 // W1: h[p][r] = dot(row r of w1 (4096 x 768), x), one warp per row; grid (4096/8, P)
 template <int NCX_W1R>
 __global__ void k_expert_w1(const ExpDesc* __restrict__ tab, const int* __restrict__ ids, const int* __restrict__ pl,

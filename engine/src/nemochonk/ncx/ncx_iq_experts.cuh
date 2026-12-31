@@ -1217,7 +1217,7 @@ inline void launch_iq_experts(
     // The caller has already checked np and sc.aq.
     // 1. Prefill (T >= 16): grouped INT8 Tensor Core (sm_80+) or grouped dp4a (sm_70/sm_75)
     static const int grp_env = std::getenv("NCX_IQ_GROUPED") ? std::atoi(std::getenv("NCX_IQ_GROUPED")) : 1;
-    if (grp_env != 0 && g_cur_T >= 16) {
+    if (grp_env != 0 && g_cur_T >= NCX_IQ_GROUPED_MIN_T) {
         wait_expert_w2(st, w2_ready);
         const int dev = grouped_device();
         reserve_iq_grouped(dev, np);

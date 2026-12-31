@@ -518,45 +518,27 @@ __global__ void __launch_bounds__(256, 3) k_expert_w2_h2(const ExpDesc* __restri
 #endif
 }
 
-struct GroupedScratchH {
-    int* order = nullptr;
-    int* wl = nullptr;  // wl_e | wl_s | wl_c, each cap2 ints
-    int* ng = nullptr;
-    int cap = 0, cap2 = 0;
-};
 static int g_grouped_h_on = 0;  // arch table grouped_f16 / NCX_GROUPED_F16
 
 // true when the FP16 grouped path ran (same preconditions as launch_expert_pairs_grouped)
 static bool launch_expert_pairs_grouped_h(const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale, const uint8_t* e8p,
                                           ExpertScratch& sc, cudaStream_t st) {
-    if (g_cur_T < NCX_GROUPED_MIN_T || np < 1 || np > (1 << 20) || g_expert_mode != 0 || sc.a == nullptr) return false;
-    static GroupedScratchH scratch[16];
+    if (g_cur_T < NCX_GROUPED_MIN_T || np < 1 || np > (1 << 20) || g_expert_mode != 0 || !sc.h || !sc.a) return false;
     static bool attrs[16] = {};
     const int dev = grouped_device();
     const int dev_sm = grouped_device_sm(dev);
     const bool peer_oldtc = g_grouped_on && !g_grouped_h_on && dev_sm >= 70 && dev_sm < 80;
     if (!(g_grouped_h_on || peer_oldtc)) return false;
     if (dev_sm < 70) return false;
-    auto& g_gsh = scratch[dev];
     bool& g_grouped_h_attr = attrs[dev];
     if (!g_grouped_h_attr) {
         // NCX_GROUPED_F16 can override the arch table. Reject the no-op kernels even if Pascal PTX was JIT-compiled on a newer GPU.
         cudaFuncAttributes attr{};
         if (cudaFuncGetAttributes(&attr, k_expert_w1_h) != cudaSuccess || attr.ptxVersion < 70) return false;
     }
-    const int need2 = 512 + (np + NCX_MTH - 1) / NCX_MTH;
-    if (np > g_gsh.cap || need2 > g_gsh.cap2) {
-        if (g_gsh.order) { cudaFree(g_gsh.order); cudaFree(g_gsh.wl); cudaFree(g_gsh.ng); }
-        const int cap = std::max(np, 1 << 15), cap2 = 512 + (cap + NCX_MTH - 1) / NCX_MTH;
-        if (cudaMalloc(&g_gsh.order, (size_t)cap * 4) != cudaSuccess || cudaMalloc(&g_gsh.wl, (size_t)cap2 * 12) != cudaSuccess ||
-            cudaMalloc(&g_gsh.ng, 4) != cudaSuccess) {
-            (void)cudaGetLastError();
-            g_gsh = GroupedScratchH{};
-            return false;
-        }
-        g_gsh.cap = cap;
-        g_gsh.cap2 = cap2;
-    }
+    GroupedScratch& gs = g_gs[dev];
+    static_assert(NCX_MTH <= NCX_MTH2);
+    if (!gs.reserve(np, NCX_MTH)) return false;
     if (!g_grouped_h_attr) {
         cudaFuncSetAttribute(k_expert_w1_h, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)oldtc::SMEM_TOTAL);
         cudaFuncSetAttribute(k_expert_w2_h, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)oldtc::SMEM_TOTAL);
@@ -569,9 +551,9 @@ static bool launch_expert_pairs_grouped_h(const ExpDesc* tab, const int* d_ids, 
             std::fprintf(stderr, "[ncx] grouped prefill experts active on GPU%d (FP16 wmma, sm_%d)\n", dev, dev_sm);
         }
     }
-    const int* wl_e = g_gsh.wl;
-    const int* wl_s = g_gsh.wl + g_gsh.cap2;
-    const int* wl_c = g_gsh.wl + 2 * g_gsh.cap2;
+    int* wl_e = gs.wl;
+    int* wl_s = wl_e + gs.cap2;
+    int* wl_c = wl_s + gs.cap2;
     static const bool v2_env = !std::getenv("NCX_OLDTC2") || std::atoi(std::getenv("NCX_OLDTC2")) != 0;
     if (v2_env && dev_sm == 70 && d_pairs == nullptr && sc.h != nullptr && np % K10 == 0) {
         static int sms[16] = {};
@@ -583,29 +565,30 @@ static bool launch_expert_pairs_grouped_h(const ExpDesc* tab, const int* d_ids, 
         __half* a16 = reinterpret_cast<__half*>(sc.h);
         __half* zp16 = a16 + (size_t)np * 4096;
         __half* zf16 = zp16 + (size_t)ntok * 768;
-        const int need = 512 + (np + NCX_MTH2 - 1) / NCX_MTH2;
+        const int need = grouped_items(np, NCX_MTH2);
         const int target = 6 * 3 * sms[dev];
         const int gy1 = std::max(1, std::min(need, target / (4096 / oldtc2::BROWS)));
         const int gy2 = std::max(1, std::min(need, target / (768 / oldtc2::BROWS)));
         if (g_probe) g_probe("x_prep");
         k_z_to_h2<<<(unsigned)((ntok * 6 * 32 + 255) / 256), 256, 0, st>>>(sc.z, ntok, zp16, zf16);
-        k_group_pairs_h2<<<1, 1024, 0, st>>>(tab, d_ids, np, g_gsh.order, g_gsh.wl, g_gsh.wl + g_gsh.cap2, g_gsh.wl + 2 * g_gsh.cap2, g_gsh.ng);
-        k_expert_w1_h2<<<dim3(4096 / oldtc2::BROWS, gy1), 256, oldtc2::SMEM_TOTAL, st>>>(tab, g_gsh.order, wl_e, wl_s, wl_c, g_gsh.ng, zp16, zf16, e8p, K10,
+        k_group_pairs_h2<<<1, 1024, 0, st>>>(tab, d_ids, np, gs.order, wl_e, wl_s, wl_c, gs.ng);
+        k_expert_w1_h2<<<dim3(4096 / oldtc2::BROWS, gy1), 256, oldtc2::SMEM_TOTAL, st>>>(tab, gs.order, wl_e, wl_s, wl_c, gs.ng, zp16, zf16, e8p, K10,
                                                                                          clamp_scale, a16);
         if (g_probe) g_probe("x_w1");
-        k_expert_w2_h2<<<dim3(768 / oldtc2::BROWS, gy2), 256, oldtc2::SMEM_TOTAL, st>>>(tab, g_gsh.order, wl_e, wl_s, wl_c, g_gsh.ng, a16, e8p, sc.y);
+        k_expert_w2_h2<<<dim3(768 / oldtc2::BROWS, gy2), 256, oldtc2::SMEM_TOTAL, st>>>(tab, gs.order, wl_e, wl_s, wl_c, gs.ng, a16, e8p, sc.y);
         if (g_probe) g_probe("x_w2");
         return true;
     }
     if (g_probe) g_probe("x_prep");
-    k_group_pairs_h<<<1, 1024, 0, st>>>(d_ids, d_pairs, np, g_gsh.order, g_gsh.wl, g_gsh.wl + g_gsh.cap2, g_gsh.wl + 2 * g_gsh.cap2, g_gsh.ng);
-    k_expert_w1_h<<<dim3(4096 / oldtc::BROWS, need2), 128, oldtc::SMEM_TOTAL, st>>>(tab, g_gsh.order, wl_e, wl_s, wl_c, g_gsh.ng, sc.z, e8p, K10, sc.h);
+    const int need2 = grouped_items(np, NCX_MTH);
+    k_group_pairs_h<<<1, 1024, 0, st>>>(d_ids, d_pairs, np, gs.order, wl_e, wl_s, wl_c, gs.ng);
+    k_expert_w1_h<<<dim3(4096 / oldtc::BROWS, need2), 128, oldtc::SMEM_TOTAL, st>>>(tab, gs.order, wl_e, wl_s, wl_c, gs.ng, sc.z, e8p, K10, sc.h);
     if (g_probe) g_probe("x_w1");
     for (int p0 = 0; p0 < np; p0 += 65535) {
         const int chunk = std::min(65535, np - p0);
         k_expert_act<<<dim3(4096 / 128, chunk), 128, 0, st>>>(tab, d_ids, d_pairs, sc.h, clamp_scale, sc.a, 0, p0);
     }
-    k_expert_w2_h<<<dim3(768 / oldtc::BROWS, need2), 128, oldtc::SMEM_TOTAL, st>>>(tab, g_gsh.order, wl_e, wl_s, wl_c, g_gsh.ng, sc.a, e8p, sc.y);
+    k_expert_w2_h<<<dim3(768 / oldtc::BROWS, need2), 128, oldtc::SMEM_TOTAL, st>>>(tab, gs.order, wl_e, wl_s, wl_c, gs.ng, sc.a, e8p, sc.y);
     if (g_probe) g_probe("x_w2");
     return true;
 }

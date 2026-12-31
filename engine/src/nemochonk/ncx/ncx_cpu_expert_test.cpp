@@ -592,8 +592,6 @@ int main(int argc, char** argv) {
         CK(cudaMalloc(&d_ids, ids.size() * 4));
         CK(cudaMalloc(&d_z, zb.size() * 2));
         CK(cudaMalloc(&d_e8p, 2048));
-        CK(cudaMalloc(&sc.zp, (size_t)NA * L * 4));
-        CK(cudaMalloc(&sc.zh, (size_t)NA * L * 4));
         CK(cudaMalloc(&sc.h, (size_t)NA * I4 * 4));
         CK(cudaMalloc(&sc.a, (size_t)NA * I4 * 4));
         CK(cudaMalloc(&sc.y, (size_t)NA * L * 4));
@@ -628,7 +626,7 @@ int main(int argc, char** argv) {
         std::printf("%-8s %12.4e %12.4e | %12.4e %12.4e %12.4e  %s\n", "ALL", ag.maxabs, std::sqrt(ag.num / ag.den), ac.maxabs, rlc, ac.maxrel_l2, ok ? "PASS" : "FAIL");
         if (!ok) ++fails;
         cudaFree(d_slabs); cudaFree(d_tab); cudaFree(d_ids); cudaFree(d_z); cudaFree(d_e8p);
-        cudaFree(sc.zp); cudaFree(sc.zh); cudaFree(sc.h); cudaFree(sc.a); cudaFree(sc.y);
+        cudaFree(sc.h); cudaFree(sc.a); cudaFree(sc.y);
     }
 
     // ---- multi-token: 8 tokens through each of 6 experts (one per codec pair), jobs in token-major order ----
