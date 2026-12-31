@@ -9,6 +9,23 @@
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
 
 int main() {
+    // FIT controls the reduction width. An explicit wider tile still has
+    // to fit when merging is unavailable or leaves an ordinary tail.
+    for (int tile : {24, 32}) {
+        auto scores = ncx::idx_scores(524288, 4096, 4096, tile, true);
+        CHECK(scores.budget == 8388608);
+        CHECK(scores.storage == size_t(tile) * 524288);
+    }
+    auto fit = ncx::idx_scores(1048575, 4096, 4096, 8, true);
+    CHECK(fit.budget / 524288 == 16 && fit.storage == 8388608);
+    // A borrowed prefill can exceed Tmax. A disabled borrow or an
+    // eight-row decode engine must not pay for the wider tile.
+    auto borrowed = ncx::idx_scores(131072, 16, 4096, 32, false);
+    CHECK(borrowed.budget == 2097152 && borrowed.storage == 4194304);
+    CHECK(ncx::idx_scores(131072, 16, 0, 32, false).storage == 2097152);
+    CHECK(ncx::idx_scores(131072, 8, 4096, 32, false).storage == 1048576);
+    CHECK(ncx::idx_scores(1048576, 4096, 4096, 8, false).storage == 8388608);
+
     // The persistent staging tables must not occupy even the last score byte.
     alignas(256) uint8_t arena[4096]{};
     CHECK(ncx::pp_r4_space(arena, 4096, 4, 1792, 256) == arena + 2048);

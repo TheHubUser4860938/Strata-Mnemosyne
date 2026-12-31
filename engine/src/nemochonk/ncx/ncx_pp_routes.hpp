@@ -1,11 +1,25 @@
 #pragma once
 
+#include <algorithm>
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
 
 namespace ncx {
+
+// The score budget selects a reduction in run_dsa. Do not widen it when
+// reserving space for an ordinary tile after a merge or a wide-tile retry.
+struct IdxScores {
+    std::size_t budget, storage;  // floats
+};
+
+constexpr IdxScores idx_scores(int ctx, int tmax, int pp_max, int tile, bool fit) {
+    const std::size_t budget = fit ? 8 * 1048576 : std::size_t(std::min(tmax, tile)) * ctx;
+    // pp_begin can borrow more rows than tmax only above the decode limit.
+    const int rows = tmax > 8 ? std::max(tmax, pp_max) : tmax;
+    return {budget, std::max(budget, std::size_t(std::min(rows, tile)) * ctx)};
+}
 
 // A streamed GGUF prefill runs its row kernels in the borrowed expert
 // pool. The fixed arena's front is still live for DSA scores. Keep the

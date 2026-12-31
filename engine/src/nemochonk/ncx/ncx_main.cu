@@ -1066,9 +1066,9 @@ struct Engine {
         if (max_ctx >= 262144) return 16;
         return IDX_TILE;
     }
-    struct IdxWorkspace { size_t scores, selector; };
+    struct IdxWorkspace { ncx::IdxScores scores; size_t selector; };
     IdxWorkspace idx_workspace() const {
-        const IdxWorkspace base{(size_t)std::min(Tmax, idx_tile()) * (size_t)max_ctx, (size_t)max_ctx + 2052};
+        const IdxWorkspace base{ncx::idx_scores(max_ctx, Tmax, pp_max, idx_tile(), false), (size_t)max_ctx + 2052};
         if ((!kv_stage && !idx_mirror) || arch.sm != 89 || max_ctx <= 65536 || max_ctx >= 1048576 || Tmax <= 8 || pp_max <= 0)
             return base;
         const auto on = [](const char* name) {
@@ -1086,7 +1086,7 @@ struct Engine {
         // run_dsa divides by the live end position. Width selects the reduction.
         constexpr int targets[] = {__CUDA_ARCH_LIST__};
         if (sizeof(targets) == sizeof(int) && targets[0] == 890 && on("NCX_IDX_FIT") && default_on("NCX_IDX_FAST"))
-            return {8 * 1048576, std::max(base.selector, selector)};
+            return {ncx::idx_scores(max_ctx, Tmax, pp_max, idx_tile(), true), std::max(base.selector, selector)};
 #endif
         // SEL128 alone never changes the score tile or its arithmetic.
         if (max_ctx < 131072 || max_ctx > 524288 || !on("NCX_IDX_SEL128")) return base;
@@ -1144,7 +1144,7 @@ struct Engine {
     bf16 *d_dsa_q = nullptr, *d_dsa_k = nullptr, *d_dsa_v = nullptr, *d_dsa_o = nullptr, *d_idx_qin = nullptr, *d_idx_q = nullptr,
          *d_idx_k = nullptr, *d_idx_kn = nullptr, *d_idx_w = nullptr;
     float *d_idx_scores = nullptr, *d_split_o = nullptr, *d_split_ml = nullptr;
-    size_t idx_scores_elems = 0;
+    size_t idx_score_budget = 0;
     size_t split_slots_cap = 0, pp_saved_split_slots_cap = 0;
     uint32_t* d_idx_topk_scratch = nullptr;
     int32_t* d_idx_topk = nullptr;
@@ -2219,7 +2219,7 @@ struct Engine {
         sc += std::max(gdp_sc, dsa_sc);              // GDP and DSA scratch aliased
         if (acfg.gdp_wy) sc += (double)nc_gdp_wy_workspace_bytes(wy_sub(), GDP_HEADS);
         const auto idx = idx_workspace();
-        sc += (double)idx.scores * sizeof(float) + (double)std::max<size_t>(idx.selector, 8 * (2048 + 8 + 2 * 256)) * sizeof(uint32_t);
+        sc += (double)idx.scores.storage * sizeof(float) + (double)std::max<size_t>(idx.selector, 8 * (2048 + 8 + 2 * 256)) * sizeof(uint32_t);
         sc += T * NEXP * 4 + T * TOPK * 8 + T * LAT * 2 * 3 + T * LAT * 4 * 2 + T * TOPK * IDIM * 4 + T * TOPK * LAT * 4 + T * TOPK * (8192 + 32 * 4);
         sc += T * H * 2;                              // final_h
         sc += (double)(want_golden ? std::min(Tmax, 128) : 8) * VOCAB * 4;
@@ -3086,8 +3086,8 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
     }
     ncx::prealloc_verify_scratch();
     const auto idx = idx_workspace();
-    idx_scores_elems = idx.scores;
-    d_idx_scores = dalloc<float>(idx_scores_elems);
+    idx_score_budget = idx.scores.budget;
+    d_idx_scores = dalloc<float>(idx.scores.storage);
     const size_t selector_words = idx.selector;
     idx_topk_scratch_words = std::max<size_t>(selector_words, (size_t)8 * (2048 + 8 + 2 * 256));
     d_idx_topk_scratch = dalloc<uint32_t>(idx_topk_scratch_words);
@@ -7772,8 +7772,8 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
         const bool det_topk = topk_fast || (p0 + T <= 8192);
         const int base_tile = idx_tile();
         int dyn_tile = base_tile;
-        if (idx_scores_elems > 0 && p0 + T > 0) {
-            const size_t fit = idx_scores_elems / (size_t)(p0 + T);
+        if (idx_score_budget > 0 && p0 + T > 0) {
+            const size_t fit = idx_score_budget / (size_t)(p0 + T);
             dyn_tile = std::max(base_tile, (int)std::min<size_t>((size_t)T, fit));
             if (dyn_tile > base_tile && dyn_tile >= 32) dyn_tile = std::max(base_tile, dyn_tile & ~31);
         }
@@ -7917,7 +7917,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
 #if defined(STRATA_USE_HIP)
             if (det_topk && idx_fast && !record_hist && tc >= 16 && p0 + t0 + tc >= 65536 &&
                 ncx::launch_dsa_indexer_topk_filtered(d_idx_q + (size_t)t0 * IDX_HEADS * IDX_HD, d_idx_w + (size_t)t0 * IDX_HEADS,
-                                                      eff_ikc, scores, idx_scores_elems, d_idx_topk + (size_t)t0 * DSA_TOPK,
+                                                      eff_ikc, scores, idx_score_budget, d_idx_topk + (size_t)t0 * DSA_TOPK,
                                                       p0 + t0, tc, IDX_HEADS, IDX_HD, DSA_TOPK, st)) {
                 t0 += tc;
                 continue;  // the filtered path already wrote ordered IDs
@@ -7950,7 +7950,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
                                       radixcut ? ncx::launch_dsa_indexer_bitmap_radixcut :
                                       ncx::launch_dsa_indexer_bitmap;
                     did_bitmap = mask(tile_q, tile_w, eff_ikc, scores, d_idx_topk + (size_t)t0 * DSA_TOPK,
-                                      d_idx_scores, idx_scores_elems, d_idx_topk_scratch, idx_topk_scratch_words,
+                                      d_idx_scores, idx_score_budget, d_idx_topk_scratch, idx_topk_scratch_words,
                                       p0 + t0, tc, IDX_HEADS, IDX_HD, DSA_TOPK, smv, st);
                 }
                 did_fast_idx = did_bitmap || (hold_prefill && tc >= 32 &&
@@ -8165,7 +8165,7 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo, ncx::KvStage* stage) {
         kv_stage && kv_elastic && kv_host_only() && kv_type == NcKvType::BF16 && arch.sm == 89 &&
         !pp_on && peer_dev < 0 && !pack.is_gguf && !prof && !sub_cb && !tap_cb &&
         taps_dir.empty() && d_idx_scores && !(uintptr_t(d_idx_scores) & 15u) &&
-        bytes / sizeof(float) <= idx_scores_elems / 2) {
+        bytes / sizeof(float) <= idx_score_budget / 2) {
         static const bool enabled = [] {
             const char* v = std::getenv("NCX_KV_VERIFY");
             return v && std::strcmp(v, "1") == 0;
