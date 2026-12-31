@@ -883,7 +883,6 @@ int g_expert_i8 = 0;
 int g_trunk_dp = 0;
 int g_expert_mode = 0;  // kbench only: 1 = w1 kernel only, 2 = w2 kernel only
 static int g_cur_T = 0;  // sp-moe: token rows of the forward call that launches the experts (set by the callers); the grouped TF32 path is a function of this ONLY, never of the pair count of a launch
-#define NCX_GROUPED_MIN_T 32
 static int g_grouped_dp4a = 0;
 static int g_grouped_on = 0;  // set from the arch table (set_grouped_prefill)
 static int g_bw_on = 0;       // sp-pp-bw: sm_120 block-scaled MXFP4 experts in the grouped prefill path (set_bw_experts; needs the sm_120a image)
@@ -975,6 +974,29 @@ bool launch_colw2_hip(int code, const ExpDesc* tab, const uint8_t* const* colw2_
 #include "ncx_iq_experts.cuh"
 void set_iq_dedup(bool on) { iqexp::g_iq_dedup_default = on ? 1 : 0; }
 void prealloc_verify_scratch() { (void)iqexp::ensure_vbuf(); }
+
+void release_grouped_scratch() {
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || (unsigned)dev >= 16) return;
+    auto drop = [](auto*& p) {
+        if (p) cudaFree(p);
+        p = nullptr;
+    };
+    g_gs[dev].release();
+    drop(g_zq[dev]);
+    drop(g_zs[dev]);
+    g_zq_cap[dev] = 0;
+    drop(g_bw_zq[dev]);
+    drop(g_bw_zs[dev]);
+    g_bw_zq_cap[dev] = 0;
+    drop(g_bwb[dev].lists);
+    g_bwb[dev] = {};
+    drop(iqexp::g_iq_zq[dev]);
+    drop(iqexp::g_iq_zd[dev]);
+    iqexp::g_iq_zq_cap[dev] = 0;
+    drop(iqexp::g_vb[dev].it_exp);
+    iqexp::g_vb[dev] = {};
+}
 #endif
 bool reserve_expert_verify() {
 #if defined(STRATA_USE_HIP)

@@ -19,14 +19,16 @@ struct ExpDesc {
     uint16_t flags;       // bit0 w1 fwht128, bit1 w2 fwht128
 };
 
+constexpr int NCX_GROUPED_MIN_T = 32;  // pack prefill and the kbench mode sweep
+
 struct ExpertScratch {
     float* zp = nullptr;  // [T,768]
     float* zh = nullptr;  // [T,768]
     float* h = nullptr;   // [P,4096]
-    float* a = nullptr;   // [P,4096] (unused since the activation is fused into the w2 kernel)
+    float* a = nullptr;   // [P,4096] grouped activation; can alias h
     const __nv_bfloat16* z = nullptr;  // latent input of the current call
     float* y = nullptr;   // [P,768]
-    int8_t* aq = nullptr; // [P,8192] activation planes of the second matrix (Ampere int8 expert path, ncx_sm86_experts.cuh)
+    int8_t* aq = nullptr; // [P,4096] X8 or [P,8192] X16 / IQ
     float* as = nullptr;  // [P,32] its per-128 scales
 };
 

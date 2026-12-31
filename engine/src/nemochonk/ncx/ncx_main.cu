@@ -1106,7 +1106,6 @@ struct Engine {
     void prefill_prompt(const int* ids, int n_tokens, int tmax, bool want_last_logits);
     int* h_cpidx_pin = nullptr;     // pinned CPU-expert pair indices (a pageable cudaMemcpyAsync is synchronous on HIP)
     int32_t* h_ids = nullptr;       // pinned [Tmax*10]
-    size_t planned_bytes = 0, used_scratch = 0;
     double plan_total_gib = 0;
     double mtp_gib_plan = 0;     // DMTP-5 block weights + its caches (sp-draft): counted in the plan so the pool leaves room for --dmtp5
     double vision_gib_plan = 0;  // Vision pack VRAM counted in the plan (0 for Universal Dynamic Elastic GPU vision)
@@ -1117,6 +1116,7 @@ struct Engine {
     bool keep_homeless = false;      // avoid evicting VRAM-only (HOME_PACK) experts while RAM-backed victims exist (#10665)
     bool want_golden = false;
     bool want_hist = false;
+    int kbench_rows = 0;
     std::vector<ncx::ExpDesc> h_tab_meta;  // per global expert: codecs, flags, w2 offset (base filled per use)
     uint8_t* d_stage = nullptr;
     size_t stage_cap = 0;
@@ -2818,12 +2818,6 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
     CK(cudaMemcpy(d_e8p, pack.e8p, 2048, cudaMemcpyHostToDevice));
 
     // ---------------- trunk ----------------
-    size_t used0 = 0;
-    {
-        size_t fb = 0, tb = 0;
-        ncx_mem_info(&fb, &tb);
-        used0 = tb - fb;  // CUDA context + cuBLAS handle
-    }
     ncx::set_gguf_iq_experts(pack.iq_experts());
     if (pack.iq_experts() && !std::getenv("NCX_W2P")) {
         // Measured across BW_BIG (5090), BW_SMALL (5060 Ti), ADA (4090), AMPERE (3090/3060), TURING (2080 Ti), VOLTA (V100):
@@ -3141,13 +3135,6 @@ bool Engine::load(const std::string& path, int ctx, int tmax, bool serving) {
     CK(cudaMallocHost(&h_ids, (size_t)std::max(Tmax, pp_max) * TOPK * 4));
     CK(cudaMallocHost(&h_tab_ring, (size_t)16 * NEXP * sizeof(ncx::ExpDesc)));
     CK(cudaMallocHost(&h_pairs_ring, (size_t)16 * 128 * sizeof(int)));
-    used_scratch = 0;
-    {
-        size_t fb = 0, tb = 0;
-        ncx_mem_info(&fb, &tb);
-        used_scratch = tb - fb;
-    }
-    (void)used0;
     if (d_stage) { CK(cudaFree(d_stage)); d_stage = nullptr; stage_cap = 0; }  // upload staging is not part of the steady footprint
     setup_experts();
 #if !defined(STRATA_USE_HIP)
@@ -3214,19 +3201,20 @@ void Engine::alloc_row_scratch(size_t T) {
     const bool skip_gdp_split = !pack.is_gguf && pp_aliasing && gdp_fast_env && GDP_QK == 128 && GDP_V == 64 && GDP_HH == 3;
     const bool compact_split = pp_aliasing && mqa_wr_env && (T > 8) && (kv_type == NcKvType::BF16) && (ATT_HEADS == 16);
     const size_t mqa_split_slots = compact_split ? size_t{256} : split_slots;  // keep 8x32 split scratch for prefill_super tail chunks (Tc <= 8)
-    const bool bw_active = (acfg.bw_experts && !(std::getenv("NCX_BW") && std::atoi(std::getenv("NCX_BW")) == 0)) ||
-                           (std::getenv("NCX_BW") && std::atoi(std::getenv("NCX_BW")) != 0);
-    const bool i8_active = (acfg.grouped_i8 > 0) || (std::getenv("NCX_GROUPED_I8") && std::atoi(std::getenv("NCX_GROUPED_I8")) > 0);
 #if !defined(STRATA_USE_HIP)
     static const bool iq_q8_env = !std::getenv("NCX_IQ_FP32") || std::atoi(std::getenv("NCX_IQ_FP32")) == 0;
-    const bool skip_borrowed_xs_ha = !f16tc && (
-        (pack.iq_experts() && iq_q8_env) ||
-        (!pack.iq_experts() && !no_grp_env && !acfg.grouped_dp4a && acfg.grouped_prefill && (i8_active || bw_active)));
+    // Short tails and allocation failures fall back to per-pair kernels.
+    // Both paths must work without h/a. acfg already includes env overrides.
+    const bool skip_borrowed_xs_ha = !f16tc && (pack.iq_experts() ? iq_q8_env :
+        acfg.expert_i8 > 0 && !no_grp_env && !acfg.grouped_dp4a && acfg.grouped_prefill &&
+        (acfg.grouped_i8 > 0 || acfg.bw_experts));
     const bool skip_xs_ha = pp_aliasing ? skip_borrowed_xs_ha : row_free;
 #else
     const bool skip_xs_ha = false;
 #endif
-    const bool aq_two_plane = pack.iq_experts() || (acfg.expert_i8 >= 2 || acfg.grouped_i8 >= 2 || acfg.grouped_dp4a >= 2 || acfg.bw_experts || std::getenv("NCX_BW") != nullptr);
+    // kbench sweeps X16 even when the device defaults to X8.
+    const bool aq_two_plane = kbench_rows >= ncx::NCX_GROUPED_MIN_T || pack.iq_experts() || acfg.expert_i8 >= 2 ||
+        acfg.grouped_i8 >= 2 || acfg.grouped_dp4a >= 2 || acfg.bw_experts || std::getenv("NCX_BW") != nullptr;
     const size_t aq_stride = aq_two_plane ? 8192u : 4096u;
     const bool alias_mix_exp = dmode != 0 && !f16tc && (pp_aliasing || !acfg.shortcut_overlap);
     size_t mix_ffn_base = 0, mix_ffn_end = 0;
@@ -3435,7 +3423,6 @@ void Engine::setup_experts() {
     if (tier.full) {
 #if defined(STRATA_USE_HIP)
         if (pack.is_gguf) {
-            planned_bytes = used_now + n4;
             // Hardware A/B (Strix Halo 107.9 GiB Win UMA): compressed native IQ* (27.86 GiB) is faster on 256 GB/s UMA
             // AND avoids WDDM's single-allocation ceiling (~36-40 GiB); keep expert R4 opt-in via NCX_HIP_R4=2 with safe fallback.
             static const int r4_env = std::getenv("NCX_HIP_R4") ? std::atoi(std::getenv("NCX_HIP_R4")) : 0;
@@ -3496,7 +3483,6 @@ void Engine::setup_experts() {
                 total_alloc += (uint64_t)w1b + (uint64_t)w2b;
             }
             h_tab_meta = tab;
-            planned_bytes = used_now + total_alloc;
             if (r4_sides_cnt > 0) {
                 uint8_t* p_try = nullptr;
                 if (cudaMalloc(&p_try, (size_t)total_alloc) == cudaSuccess) {
@@ -3521,7 +3507,6 @@ void Engine::setup_experts() {
                         total_alloc += (uint64_t)w1b + (uint64_t)w2b;
                     }
                     h_tab_meta = tab;
-                    planned_bytes = used_now + total_alloc;
                     d_sec4 = dalloc<uint8_t>((size_t)total_alloc, &bytes_experts);
                 }
             } else {
@@ -3583,7 +3568,6 @@ void Engine::setup_experts() {
                 if (col_layers_ok > 0) {
                     hip_colw2_bytes = col_used;
                     bytes_experts += col_used;
-                    planned_bytes += col_used;
                 }
             }
             const int NT = 4;
@@ -3733,7 +3717,6 @@ void Engine::setup_experts() {
             const bool sm120_all_layers = sm120_ready && ((size_t)sm120_n_ok == n_moe_l_chk);
             const bool full_r4 = !v3_all_layers && !sm120_all_layers && r4_exp_env && any_r4 && (r4_total + (2ull << 30) <= avail);
             if (full_r4) {
-                planned_bytes = used_now + r4_total;
                 d_sec4 = dalloc<uint8_t>((size_t)r4_total, &bytes_experts);
                 const int NT = 4;
                 std::vector<std::thread> th;
@@ -3789,7 +3772,6 @@ void Engine::setup_experts() {
                 cur += pack.experts[i].bytes;
             }
             const uint64_t sec4_bytes = cur + 16ull;
-            planned_bytes = used_now + sec4_bytes;
             d_sec4 = dalloc<uint8_t>((size_t)sec4_bytes, &bytes_experts);
             CK(cudaMemset(d_sec4 + cur, 0, 16u));
             bool use_zs = false;
@@ -3964,10 +3946,8 @@ void Engine::setup_experts() {
             return;
         }
 #endif
-        planned_bytes = used_now + n4;
         d_sec4 = dalloc<uint8_t>((size_t)n4, &bytes_experts);
-        if (false) {
-        } else {
+        {
             // sequential large pread() into pinned buffers by 4 threads, each with its own stream (disk read overlaps the copy)
             const size_t CH = 128ull << 20;
             const int NT = 4;
@@ -4213,7 +4193,6 @@ void Engine::setup_experts() {
         }
         tier.nslots = nh + tier.nscratch;
     }
-    planned_bytes = used_now + pool_bytes;
     tier.slot_g.assign((size_t)tier.nslots, -1);
     tier.last.assign((size_t)tier.nslots, 0);
     tier.res.assign(total_experts, -1);
@@ -4861,7 +4840,6 @@ void Engine::setup_experts() {
         d_hip_colw2_ptrs = dalloc<const uint8_t*>(total_experts);
         CK(cudaMemcpy(d_hip_colw2_ptrs, h_col_ptrs.data(), total_experts * sizeof(const uint8_t*), cudaMemcpyHostToDevice));
         hip_colw2_on = true;
-        planned_bytes += hip_colw2_bytes;
         std::fprintf(stderr, "[ncx] hip-colw2 (pool opt-in): %d/%d MoE layers (split per-layer, +%.2f GiB VRAM) enabled\n",
                      pool_col_layers_ok, n_moe, hip_colw2_bytes / 1073741824.0);
     }
@@ -9265,6 +9243,7 @@ int main(int argc, char** argv) {
     e.vram_cap1_gib = vram_cap1;
     e.ram_gib = ram_gib_arg;
     e.want_golden = (cmd == "golden");
+    if (cmd == "kbench") e.kbench_rows = std::max(1, gen);
     if (cmd == "image" && (vision_pack.empty() || image_path.empty() || ids_file.empty())) {
         std::fprintf(stderr, "image needs --vision, --image, --ids-file\n");
         return 1;
@@ -9622,6 +9601,11 @@ int main(int argc, char** argv) {
 #endif
     if (cmd == "kbench") {
         // kbench: time launch_expert_pairs for T tokens x 10 experts of one codec pair class (all layers' slabs are resident in FULL mode)
+        const int Tk = e.kbench_rows;
+        if (Tk > e.Tmax) {
+            std::fprintf(stderr, "kbench: --gen %d exceeds allocated --tmax %d\n", Tk, e.Tmax);
+            return 2;
+        }
         if (!e.tier.full) {
             // POOL mode (cards under the pack size): upload the 512 slabs of MoE slot 3 into a private buffer and point d_exp at them
             std::vector<ncx::ExpDesc> t3((size_t)NEXP);
@@ -9645,7 +9629,6 @@ int main(int argc, char** argv) {
             e.d_exp = dt - 3 * NEXP;  // kbench indexes slot 3 only
             std::fprintf(stderr, "[kbench] pool mode: layer-3 slabs (%.2f GiB) uploaded privately\n", tot / 1073741824.0);
         }
-        const int Tk = std::max(1, gen ? gen : 1);
         struct Cls { int c1, c2; const char* name; };
         const Cls classes[] = {{7, 7, "E8P/E8P"}, {7, 3, "E8P/S3"}, {3, 3, "S3/S3"}, {3, 9, "S3/MX"}, {9, 9, "MX/MX"}, {-1, -1, "mixed"}};
         for (const Cls& c : classes) {
@@ -9685,7 +9668,7 @@ int main(int argc, char** argv) {
                 }
                 std::printf("      int8 path vs float path: per-pair relL2 mean %.4f worst %.4f\n", mean, worst);
             }
-            if (Tk >= 32) {   // sp-pp: grouped prefill experts: TF32 mma (ncx_expert_grouped.inc) and INT8 mma (ncx_expert_grouped_i8.inc) vs the per-pair float kernels, plus timing
+            if (Tk >= ncx::NCX_GROUPED_MIN_T) {  // grouped TF32 and INT8 vs per-pair float
                 const size_t ny = ids.size() * 768;
                 std::vector<float> yref(ny), yv(ny);
                 const int saved_i8 = ncx::g_expert_i8;
@@ -9729,7 +9712,7 @@ int main(int argc, char** argv) {
                 ncx::set_grouped_prefill(true);
                 ncx::g_expert_i8 = saved_i8;
             }
-            if (std::getenv("NCX_KBENCH_BW") && Tk >= 32) {   // sp-pp-bw: grouped TF32 path vs the sm_120 block-scaled MXFP4 path (same pairs), relL2 and time per layer call
+            if (std::getenv("NCX_KBENCH_BW") && Tk >= ncx::NCX_GROUPED_MIN_T) {   // grouped TF32 vs sm_120 block-scaled MXFP4
                 ncx::set_grouped_prefill(true);
                 ncx::set_expert_rows(Tk);
                 std::vector<float> ya((size_t)ids.size() * 768), yb((size_t)ids.size() * 768);

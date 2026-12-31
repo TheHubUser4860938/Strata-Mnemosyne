@@ -1,7 +1,7 @@
 // ncx_iq_experts.cuh - Cleanroom GSQ-RCO IQ* / R4 MoE expert kernels for CUDA:
 //   1. Single-token / per-pair Q8_1 dp4a W1 (fused relu^2 + Q8_1 epilogue) & W2 (with ReLU^2 zero-block skip)
 //   2. Zero-sync, CUDA-Graph-capturable deduplicated T=2..8 speculative verify W1/W2 (100% bit-exact with T=1!)
-//   3. Grouped INT8 Tensor Core (mma.sync m16n8k32 / m16n8k16, sm_80+) + grouped dp4a (sm_70/sm_75) prefill (T>=32)
+//   3. Grouped INT8 Tensor Core (mma.sync m16n8k32 / m16n8k16, sm_80+) + grouped dp4a (sm_70/sm_75) prefill (T>=16)
 // Included by ncx_kernels.cu inside namespace ncx (after ncx_iq_repack.cuh and ncx_expert_grouped.inc).
 // Copyright (c) 2026 Niko1221 and the Strata contributors, SPDX-License-Identifier: MIT.
 #pragma once
@@ -15,30 +15,28 @@ struct VerifyBuf {
     int* it_cnt = nullptr;
     int* it_p   = nullptr;
     int* n_it   = nullptr;
-    bool ready  = false;
 };
 static VerifyBuf g_vb[16];
 
 inline VerifyBuf* ensure_vbuf(cudaStream_t st = nullptr) {
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess) return nullptr;
-    dev &= 15;
+    if (cudaGetDevice(&dev) != cudaSuccess || (unsigned)dev >= 16) return nullptr;
     VerifyBuf& v = g_vb[dev];
-    if (v.ready) return &v;
+    if (v.it_exp) return &v;
     if (st != nullptr) {
         cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
         if (cudaStreamIsCapturing(st, &cap) == cudaSuccess && cap != cudaStreamCaptureStatusNone) {
             return nullptr;
         }
     }
-    if (cudaMalloc(&v.it_exp, MAX_VP * sizeof(int)) != cudaSuccess ||
-        cudaMalloc(&v.it_cnt, MAX_VP * sizeof(int)) != cudaSuccess ||
-        cudaMalloc(&v.it_p,   MAX_VP * 4 * sizeof(int)) != cudaSuccess ||
-        cudaMalloc(&v.n_it,   sizeof(int)) != cudaSuccess) {
+    // One allocation: expert, count, four pair indices per item, then the item count.
+    if (cudaMalloc(&v.it_exp, (6 * MAX_VP + 1) * sizeof(int)) != cudaSuccess) {
         (void)cudaGetLastError();
         return nullptr;
     }
-    v.ready = true;
+    v.it_cnt = v.it_exp + MAX_VP;
+    v.it_p = v.it_cnt + MAX_VP;
+    v.n_it = v.it_p + 4 * MAX_VP;
     return &v;
 }
 
@@ -1124,35 +1122,10 @@ static int8_t* g_iq_zq[16] = {};
 static float2* g_iq_zd[16] = {};
 static int g_iq_zq_cap[16] = {};
 
-inline bool device_has_sm80(int dev) {
-    static int sm_cache[16] = {};
-    if (sm_cache[dev] == 0) {
-        int maj = 0, min = 0;
-        cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
-        cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev);
-        sm_cache[dev] = maj * 10 + min;
-    }
-    return sm_cache[dev] >= 80;
-}
-
-template <int NT>
-inline void launch_iq_tc_chain(
-    const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale,
-    ExpertScratch& sc, GroupedScratch& gs, int dev, cudaStream_t st) {
-    const int gpc = 8 * NT;
-    const int need2 = 512 + (np + gpc - 1) / gpc;
-    if (np > gs.cap || need2 > gs.cap2) {
-        if (gs.order) { cudaFree(gs.order); cudaFree(gs.wl); cudaFree(gs.ng); }
-        const int cap = std::max(np, 1 << 15);
-        const int cap2 = 512 + (cap + 7) / 8;
-        if (cudaMalloc(&gs.order, (size_t)cap * 4) != cudaSuccess ||
-            cudaMalloc(&gs.wl, (size_t)cap2 * 12) != cudaSuccess ||
-            cudaMalloc(&gs.ng, 4) != cudaSuccess) {
-            std::fprintf(stderr, "ncx: iq grouped scratch alloc failed\n");
-            std::abort();
-        }
-        gs.cap = cap;
-        gs.cap2 = cap2;
+inline void reserve_iq_grouped(int dev, int np) {
+    if (!g_gs[dev].reserve(np, 8)) {
+        std::fprintf(stderr, "ncx: iq grouped scratch alloc failed\n");
+        std::abort();
     }
     if (g_cur_T > g_iq_zq_cap[dev]) {
         if (g_iq_zq[dev]) { cudaFree(g_iq_zq[dev]); cudaFree(g_iq_zd[dev]); }
@@ -1163,6 +1136,13 @@ inline void launch_iq_tc_chain(
             std::abort();
         }
     }
+}
+
+template <int NT>
+inline void launch_iq_tc_chain(
+    const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale,
+    ExpertScratch& sc, GroupedScratch& gs, int dev, cudaStream_t st) {
+    const int need2 = grouped_items(np, 8 * NT);
     const size_t smem1 = (8 * NT) * (IQ_TC_K1<NT> + 32 + 24 * sizeof(float2));
     size_t smem2 = (8 * NT) * (IQ_TC_K2<NT> + 32 + IQ_TC_K2<NT> / 32 * sizeof(float2));
     auto w1 = k_iq_tc_w1<NT>;
@@ -1214,29 +1194,7 @@ inline void launch_iq_tc_chain(
 inline void launch_iq_dp4a_grouped(
     const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale,
     ExpertScratch& sc, GroupedScratch& gs, int dev, cudaStream_t st) {
-    const int need2 = 512 + (np + 7) / 8;
-    if (np > gs.cap || need2 > gs.cap2) {
-        if (gs.order) { cudaFree(gs.order); cudaFree(gs.wl); cudaFree(gs.ng); }
-        const int cap = std::max(np, 1 << 15);
-        const int cap2 = 512 + (cap + 7) / 8;
-        if (cudaMalloc(&gs.order, (size_t)cap * 4) != cudaSuccess ||
-            cudaMalloc(&gs.wl, (size_t)cap2 * 12) != cudaSuccess ||
-            cudaMalloc(&gs.ng, 4) != cudaSuccess) {
-            std::fprintf(stderr, "ncx: iq dp4a grouped scratch alloc failed\n");
-            std::abort();
-        }
-        gs.cap = cap;
-        gs.cap2 = cap2;
-    }
-    if (g_cur_T > g_iq_zq_cap[dev]) {
-        if (g_iq_zq[dev]) { cudaFree(g_iq_zq[dev]); cudaFree(g_iq_zd[dev]); }
-        g_iq_zq_cap[dev] = std::max(g_cur_T, 1024);
-        if (cudaMalloc(&g_iq_zq[dev], (size_t)g_iq_zq_cap[dev] * 768) != cudaSuccess ||
-            cudaMalloc(&g_iq_zd[dev], (size_t)g_iq_zq_cap[dev] * 24 * sizeof(float2)) != cudaSuccess) {
-            std::fprintf(stderr, "ncx: iq latent scratch alloc failed\n");
-            std::abort();
-        }
-    }
+    const int need2 = grouped_items(np, 8);
     int* wl_e = gs.wl;
     int* wl_s = gs.wl + gs.cap2;
     int* wl_c = gs.wl + 2 * gs.cap2;
@@ -1257,21 +1215,20 @@ inline void launch_iq_experts(
     const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale,
     ExpertScratch& sc, cudaStream_t st, cudaEvent_t w2_ready) {
     // The caller has already checked np and sc.aq.
-    int dev = 0;
-    cudaGetDevice(&dev);
-    dev &= 15;
-
     // 1. Prefill (T >= 16): grouped INT8 Tensor Core (sm_80+) or grouped dp4a (sm_70/sm_75)
     static const int grp_env = std::getenv("NCX_IQ_GROUPED") ? std::atoi(std::getenv("NCX_IQ_GROUPED")) : 1;
     if (grp_env != 0 && g_cur_T >= 16) {
         wait_expert_w2(st, w2_ready);
-        if (device_has_sm80(dev)) {
+        const int dev = grouped_device();
+        reserve_iq_grouped(dev, np);
+        const int sm = grouped_device_sm(dev);
+        if (sm >= 80) {
 #if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
             constexpr int targets[] = {__CUDA_ARCH_LIST__};
             if constexpr (sizeof(targets) == sizeof(int) && targets[0] == 890) {
                 static const char* reuse = std::getenv("NCX_IQ_REUSE");
                 if (reuse && std::strcmp(reuse, "1") == 0 && g_cur_T == 4096 && K10 == 10 &&
-                    !d_pairs && np == g_cur_T * K10 && g_expert_mode == 0 && grouped_device_sm(dev) == 89) {
+                    !d_pairs && np == g_cur_T * K10 && g_expert_mode == 0 && sm == 89) {
                     launch_iq_tc_chain<8>(tab, d_ids, d_pairs, np, K10, clamp_scale, sc, g_gs[dev], dev, st);
                     static const int logged = std::fprintf(stderr, "[ncx] NCX_IQ_REUSE: rows=4096 pairs=40960 tile=64\n");
                     (void)logged;

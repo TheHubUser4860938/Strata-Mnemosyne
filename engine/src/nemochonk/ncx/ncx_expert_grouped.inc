@@ -16,6 +16,45 @@
 // Selected by the arch table (grouped_prefill; GB10 on); NCX_NO_GROUPED=1 / NCX_GROUPED=1 override.
 #define NCX_GPC 16  // pairs per work item = the M of the mma
 
+// Each of the 512 experts can contribute a partial last item.
+static int grouped_items(int pairs, int width) {
+    return 512 + (pairs + width - 1) / width;
+}
+
+struct GroupedScratch {
+    int* order = nullptr;
+    int* wl = nullptr;  // wl_e | wl_s | wl_c, each cap2 ints
+    int* ng = nullptr;
+    int cap = 0, cap2 = 0;
+
+    void release() {
+        if (order) cudaFree(order);
+        if (wl) cudaFree(wl);
+        if (ng) cudaFree(ng);
+        *this = {};
+    }
+
+    bool reserve(int pairs, int width) {
+        if (pairs <= cap && grouped_items(pairs, width) <= cap2) return true;
+        release();
+#if defined(STRATA_USE_HIP)
+        constexpr int lists = 9, counts = 4;  // three buckets of (expert, start, count)
+#else
+        constexpr int lists = 3, counts = 1;
+#endif
+        cap = std::max(pairs, 1 << 15);
+        cap2 = grouped_items(cap, width);
+        if (cudaMalloc(&order, sizeof(int) * cap) != cudaSuccess ||
+            cudaMalloc(&wl, sizeof(int) * cap2 * lists) != cudaSuccess ||
+            cudaMalloc(&ng, sizeof(int) * counts) != cudaSuccess) {
+            (void)cudaGetLastError();
+            release();
+            return false;
+        }
+        return true;
+    }
+};
+
 #if !defined(STRATA_USE_HIP)
 // Peer dispatch changes the current device on the same host thread.
 static int grouped_device() {
@@ -297,12 +336,6 @@ __global__ void __launch_bounds__(256) k_expert_w2_m(const ExpDesc* __restrict__
 #include "ncx_expert_grouped_hip.inc"
 #endif  // !STRATA_USE_HIP
 
-struct GroupedScratch {
-    int* order = nullptr;
-    int* wl = nullptr;  // wl_e | wl_s | wl_c, each cap2 ints
-    int* ng = nullptr;
-    int cap = 0, cap2 = 0;
-};
 static GroupedScratch g_gs[16];
 static bool g_grouped_attr[16] = {};
 #include "ncx_expert_grouped_dp4a.inc"
@@ -325,40 +358,27 @@ static bool launch_expert_pairs_grouped(const ExpDesc* tab, const int* d_ids, co
     const bool dp4a = g_grouped_dp4a && sc.aq && sc.as;
     if ((!g_grouped_on && !dp4a) || g_cur_T < NCX_GROUPED_MIN_T || np < 1 || np > (1 << 20) || g_expert_mode != 0) return false;
 #if !defined(STRATA_USE_HIP)
-    const int dev_sm = grouped_device_sm(grouped_device());
+    const int gdev = grouped_device();
+    const int dev_sm = grouped_device_sm(gdev);
     if (!dp4a && dev_sm < 80) return false;  // TF32 / INT8 mma.sync kernels compile to empty bodies below sm_80
     const bool bw_path = !dp4a && g_bw_on && dev_sm == 120 && sc.aq != nullptr && sc.as != nullptr;
     const bool i8_path = !dp4a && !bw_path && g_grouped_i8 > 0 && sc.aq != nullptr && sc.as != nullptr;
     if (!dp4a && !bw_path && !i8_path && (sc.a == nullptr || sc.h == nullptr)) return false;
+    const char* nt_s = i8_path ? std::getenv("NCX_I8_NT") : nullptr;
+    const int nt_env = nt_s ? std::atoi(nt_s) : 0;
+    // NT1 builds eight-pair work items. Every other CUDA path here
+    // groups at least NCX_GPC pairs, including the unforced short chain.
+    const int min_width = nt_env == 1 ? 8 : NCX_GPC;
 #else
     if (sc.a == nullptr || sc.h == nullptr) return false;
-#endif
     int gdev = 0;
     cudaGetDevice(&gdev);
     gdev &= 15;
-    GroupedScratch& gs = g_gs[gdev];
-    const int need2 = 512 + (np + NCX_GPC - 1) / NCX_GPC;
-#if defined(STRATA_USE_HIP)
-    const int need2_alloc = 512 + (np + 7) / 8;  // covers GM=8 (RDNA2 sdot4) and bucketed NT_M={1,2,4}
-    if (np > gs.cap || need2_alloc > gs.cap2) {
-        if (gs.order) { cudaFree(gs.order); cudaFree(gs.wl); cudaFree(gs.ng); }
-        const int cap = std::max(np, 1 << 15), cap2 = 512 + (cap + 7) / 8;
-        if (cudaMalloc(&gs.order, (size_t)cap * 4) != cudaSuccess || cudaMalloc(&gs.wl, (size_t)cap2 * 36) != cudaSuccess ||
-            cudaMalloc(&gs.ng, 16) != cudaSuccess) {
-#else
-    if (np > gs.cap || need2 > gs.cap2) {
-        if (gs.order) { cudaFree(gs.order); cudaFree(gs.wl); cudaFree(gs.ng); }
-        const int cap = std::max(np, 1 << 15), cap2 = 512 + (cap + NCX_GPC - 1) / NCX_GPC;
-        if (cudaMalloc(&gs.order, (size_t)cap * 4) != cudaSuccess || cudaMalloc(&gs.wl, (size_t)cap2 * 12) != cudaSuccess ||
-            cudaMalloc(&gs.ng, 4) != cudaSuccess) {
+    constexpr int min_width = 8;  // RDNA2 sdot4 and bucketed NT_M={1,2,4}
 #endif
-            (void)cudaGetLastError();
-            gs = GroupedScratch{};
-            return false;
-        }
-        gs.cap = cap;
-        gs.cap2 = cap2;
-    }
+    GroupedScratch& gs = g_gs[gdev];
+    if (!gs.reserve(np, min_width)) return false;
+    const int need2 = grouped_items(np, NCX_GPC);
     if (dp4a) return launch_grouped_dp4a(tab, d_ids, d_pairs, np, K10, clamp_scale, e8p, sc, gs, need2, st);
 #if defined(STRATA_USE_HIP)
     const int hip_gen = hip_grouped_arch_gen();
@@ -393,17 +413,12 @@ static bool launch_expert_pairs_grouped(const ExpDesc* tab, const int* d_ids, co
     uint8_t* as8 = reinterpret_cast<uint8_t*>(sc.as);
     if (i8_path) {  // sp-pp: INT8 mma path; work items of 8 * nt pairs (nt n-tiles share one weight decode)
         // the weight-once kernels are the default where they were measured (sm_86); NCX_I8_NT=0 selects them on any sm_80+ card, 1|2|4|8 the chain below
-        const char* nt_s = std::getenv("NCX_I8_NT");
-        if (g_grouped_i8 == 1 && (nt_s ? std::atoi(nt_s) == 0 : dev_sm == 86)) {
+        if (g_grouped_i8 == 1 && (nt_s ? nt_env == 0 : dev_sm == 86)) {
             k_group_pairs_t<64><<<1, 1024, 0, st>>>(tab, d_ids, d_pairs, np, gs.order, gs.wl, gs.wl + gs.cap2, gs.wl + 2 * gs.cap2, gs.ng);
-            launch_i8_once<8, 256, 512>(tab, np, K10, clamp_scale, e8p, sc, gs.order, wl_e, wl_s, wl_c, gs.ng, st);
+            launch_i8_once<8, 256, 512>(tab, np, K10, clamp_scale, e8p, sc, gs.order, wl_e, wl_s, wl_c, gs.ng, gdev, st);
             return true;
         }
-        static const int nt_env = std::getenv("NCX_I8_NT") ? std::atoi(std::getenv("NCX_I8_NT")) : 0;
-        int nt = nt_env > 0 ? nt_env : (g_cur_T < 768 ? 2 : 4);  // 4 n-tiles (32 pairs per item): kbench 5090 T=1024 1212 us vs 1684 (2) vs 1752 (8)
-        if (g_grouped_i8 >= 2 && nt > 4) nt = 4;  // two planes of 64 pairs would not fit in shared memory
-        // Turing caps dynamic shared memory at 64 KiB/SM.
-        if (dev_sm == 75) nt = std::min(nt, g_grouped_i8 >= 2 ? 2 : 4);
+        const int nt = nt_env > 0 ? nt_env : (g_cur_T < 768 ? 2 : 4);
         bool scanned = false;
 #if defined(__linux__) && defined(__NVCC__) && defined(__CUDA_ARCH_LIST__)
         if (use_group_scan(scan_groups, dev_sm, gdev, nt, K10, np)) {
@@ -413,15 +428,13 @@ static bool launch_expert_pairs_grouped(const ExpDesc* tab, const int* d_ids, co
             (void)logged;
         }
 #endif
-#define NCX_I8_GO(NTV)                                                                                                                                       \
-    if (!scanned) k_group_pairs_t<8 * NTV><<<1, 1024, 0, st>>>(tab, d_ids, d_pairs, np, gs.order, gs.wl, gs.wl + gs.cap2, gs.wl + 2 * gs.cap2, gs.ng);      \
-    if (g_grouped_i8 >= 2) launch_i8_chain<true, NTV>(tab, d_ids, d_pairs, np, K10, clamp_scale, e8p, sc, gs.order, wl_e, wl_s, wl_c, gs.ng, need2, st);     \
-    else launch_i8_chain<false, NTV>(tab, d_ids, d_pairs, np, K10, clamp_scale, e8p, sc, gs.order, wl_e, wl_s, wl_c, gs.ng, need2, st);
-        if (nt >= 8) { NCX_I8_GO(8) }
-        else if (nt >= 4) { NCX_I8_GO(4) }
-        else if (nt >= 2) { NCX_I8_GO(2) }
-        else { NCX_I8_GO(1) }
-#undef NCX_I8_GO
+        // Two planes of 64 pairs do not fit in shared memory.
+        const bool x16 = g_grouped_i8 >= 2;
+        auto chain = nt >= 8 && !x16 ? launch_i8_chain<false, 8> :
+                     nt >= 4 ? (x16 ? launch_i8_chain<true, 4> : launch_i8_chain<false, 4>) :
+                     nt >= 2 ? (x16 ? launch_i8_chain<true, 2> : launch_i8_chain<false, 2>) :
+                               (x16 ? launch_i8_chain<true, 1> : launch_i8_chain<false, 1>);
+        chain(tab, d_ids, d_pairs, np, K10, clamp_scale, e8p, sc, gs, gdev, scanned, st);
         return true;
     }
     k_group_pairs_t<NCX_GPC><<<1, 1024, 0, st>>>(tab, d_ids, d_pairs, np, gs.order, gs.wl, gs.wl + gs.cap2, gs.wl + 2 * gs.cap2, gs.ng);
@@ -538,20 +551,3 @@ static bool launch_expert_pairs_grouped(const ExpDesc* tab, const int* d_ids, co
     if (g_probe) g_probe("x_w2");
     return true;
 }
-
-#if !defined(STRATA_USE_HIP)
-void release_grouped_scratch() {
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || (unsigned)dev >= 16) return;
-    GroupedScratch& gs = g_gs[dev];
-    if (gs.order) cudaFree(gs.order);
-    if (gs.wl) cudaFree(gs.wl);
-    if (gs.ng) cudaFree(gs.ng);
-    gs = {};
-    if (g_zq[dev]) cudaFree(g_zq[dev]);
-    if (g_zs[dev]) cudaFree(g_zs[dev]);
-    g_zq[dev] = nullptr;
-    g_zs[dev] = nullptr;
-    g_zq_cap[dev] = 0;
-}
-#endif

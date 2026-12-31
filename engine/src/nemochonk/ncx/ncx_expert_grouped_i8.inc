@@ -417,12 +417,15 @@ static void reserve_zq(int dev) {
 
 template <bool X16, int NT>
 static void launch_i8_chain(const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale, const uint8_t* e8p, ExpertScratch& sc,
-                            const int* order, const int* wl_e, const int* wl_s, const int* wl_c, const int* ng, int need2, cudaStream_t st) {
+                            const GroupedScratch& gs, int dev, bool scanned, cudaStream_t st) {
+    constexpr int width = 8 * NT;
+    const int need2 = grouped_items(np, width);
+    int* const wl_e = gs.wl;
+    int* const wl_s = wl_e + gs.cap2;
+    int* const wl_c = wl_s + gs.cap2;
+    if (!scanned) k_group_pairs_t<width><<<1, 1024, 0, st>>>(tab, d_ids, d_pairs, np, gs.order, wl_e, wl_s, wl_c, gs.ng);
     const size_t smem1 = (size_t)(X16 ? 2 : 1) * (8 * NT) * NCX_I8_XS1 + (8 * NT) * 8 * sizeof(float);
     size_t smem2 = (size_t)(X16 ? 2 : 1) * (8 * NT) * NCX_I8_XS2 + (8 * NT) * 8 * sizeof(float);
-    int dev = 0;
-    cudaGetDevice(&dev);
-    dev &= 15;
     auto w1 = k_i8_w1<X16, NT>;
     auto w2 = k_i8_w2<X16, NT>;
     if constexpr (!X16 && NT == 4) {
@@ -496,9 +499,9 @@ static void launch_i8_chain(const ExpDesc* tab, const int* d_ids, const int* d_p
     }
     reserve_zq(dev);
     k_zq<X16><<<g_cur_T, 192, 0, st>>>(sc.z, g_zq[dev], g_zs[dev]);
-    w1<<<32 * need2, 256, smem1, st>>>(tab, order, wl_e, wl_s, wl_c, ng, g_zq[dev], g_zs[dev], e8p, K10, clamp_scale, sc.aq, sc.as);
+    w1<<<32 * need2, 256, smem1, st>>>(tab, gs.order, wl_e, wl_s, wl_c, gs.ng, g_zq[dev], g_zs[dev], e8p, K10, clamp_scale, sc.aq, sc.as);
     if (g_probe) g_probe("x_w1");
-    w2<<<6 * need2, 256, smem2, st>>>(tab, order, wl_e, wl_s, wl_c, ng, sc.aq, sc.as, e8p, sc.y);
+    w2<<<6 * need2, 256, smem2, st>>>(tab, gs.order, wl_e, wl_s, wl_c, gs.ng, sc.aq, sc.as, e8p, sc.y);
     if (g_probe) g_probe("x_w2");
 }
 
@@ -739,12 +742,9 @@ __global__ void __launch_bounds__(256) k_i8_w2_once(const ExpDesc* __restrict__ 
 
 template <int NT, int KT1, int KT2>
 static void launch_i8_once(const ExpDesc* tab, int np, int K10, float clamp_scale, const uint8_t* e8p, ExpertScratch& sc,
-                           const int* order, const int* wl_e, const int* wl_s, const int* wl_c, const int* ng, cudaStream_t st) {
+                           const int* order, const int* wl_e, const int* wl_s, const int* wl_c, const int* ng, int dev, cudaStream_t st) {
     const size_t smem1 = (size_t)(8 * NT) * (KT1 + 32) + (8 * NT) * 8 * sizeof(float);
     const size_t smem2 = (size_t)(8 * NT) * (KT2 + 32) + (8 * NT) * 8 * sizeof(float);
-    int dev = 0;
-    cudaGetDevice(&dev);
-    dev &= 15;
     static thread_local bool attr_set[16] = {};
     if (!attr_set[dev]) {
         attr_set[dev] = true;
@@ -752,7 +752,7 @@ static void launch_i8_once(const ExpDesc* tab, int np, int K10, float clamp_scal
         cudaFuncSetAttribute(k_i8_w2_once<NT, KT2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem2);
     }
     reserve_zq(dev);
-    const int need = 512 + (np + 8 * NT - 1) / (8 * NT);
+    const int need = grouped_items(np, 8 * NT);
     k_zq<false><<<g_cur_T, 192, 0, st>>>(sc.z, g_zq[dev], g_zs[dev]);
     k_i8_w1_once<NT, KT1><<<32 * need, 256, smem1, st>>>(tab, order, wl_e, wl_s, wl_c, ng, g_zq[dev], g_zs[dev], e8p, K10, clamp_scale, sc.aq, sc.as);
     if (g_probe) g_probe("x_w1");
