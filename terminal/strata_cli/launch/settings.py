@@ -43,6 +43,20 @@ LOOP_MODES = ("on", "off")
 QWEN4_FAMILY = "qwen4-35b-a3b"
 #: strata_control/split_engine.py MODES: the all-cards split engine on NVIDIA and AMD gfx1201 cards (auto = by itself where it is supported, the default)
 SPLIT_MODES = ("auto", "on", "off")
+#: Explicit 2-GPU Tensor Parallelism mode (`--tp auto|on|off` or `--tp auto|2|1`; translated per engine at launch)
+TP_MODES = ("auto", "on", "off")
+
+
+def normalize_tp(value: Any) -> str:
+    """Normalize `--tp` values (`auto|on|off|2|1|0`) to canonical LaunchSettings form (`auto|on|off`)."""
+    v = str(value or "").strip().lower()
+    if v in ("auto",):
+        return "auto"
+    if v in ("on", "2", "true", "yes"):
+        return "on"
+    if v in ("off", "1", "0", "false", "no"):
+        return "off"
+    raise ValueError(f"'{value}' is not a tensor parallelism setting. Choose one of: auto, on, off, 2, 1.")
 #: Ling-3.2-Air (strata_control/ling32_family.py THINKING, TIERS; tests/terminal/test_ling32_launch.py keeps them the same)
 THINKING_MODES = ("on", "off")
 TIER_MODES = ("auto", "A", "B", "C")
@@ -209,6 +223,7 @@ class LaunchSettings:
     memory: str | None = None                   # built-in memory system: on (default) | off (no memory/embedder/decision blocks, nothing fetched)
     engram: str | None = None                   # Qwen3.8-Flash-Next: stock | iq4_nl | q5_1 | q8_0 | bf16 n-gram table from Unsloth's engram folder
     split_engine: str | None = None            # None = auto (the all-cards split engine runs by itself where it is supported); on | off. Saved in the preset and the launch config
+    tp: str | None = None                      # None = engine default; auto | on | off (2-GPU tensor parallelism)
     thinking: str | None = None                # Ling-3.2-Air: on | off (None = the model's default, off: it answers at once; a request can ask the other way)
     tier: str | None = None                    # Ling-3.2-Air: auto | A | B | C (None = auto: Strata chooses from video memory, RAM and disk)
     vram_budget: float | None = None           # Ling-3.2-Air: GiB of the card the engine may use (None = what is free)
@@ -720,7 +735,7 @@ def check_ling32(s: LaunchSettings, *, vram_gb: float | None, ram_gb: float | No
     out: list[Notice] = []
     is_ling = s.family == "ling-3.2-air"
     chose = [n for n, v in (("--thinking", s.thinking if s.family != QWEN4_FAMILY else None), ("--tier", s.tier if s.tier not in (None, "auto") and s.family != "nemochonk" else None), ("--vram-budget-gib", s.vram_budget if s.family != "nemochonk" else None),
-                            ("--ram-budget-gib", s.ram_budget), ("--turbo-ssd", s.turbo_ssd or None)) if v]
+                            ("--ram-budget-gib", s.ram_budget if s.family != "nemochonk" else None), ("--turbo-ssd", s.turbo_ssd or None)) if v]
     if not is_ling:
         if chose and s.family:
             out.append(Notice("warn", f"{', '.join(chose)} {'is' if len(chose) == 1 else 'are'} for Ling-3.2-Air only and {'is' if len(chose) == 1 else 'are'} not used with this model.", ""))
@@ -1032,7 +1047,8 @@ def split_set_flags(extra: dict[str, str], set_keys: tuple[str, ...], engine_fla
 #: Options whose value is a WORD the engine reads (on, off, auto, none): the word goes through as typed (none since DeepSeek's --dspark left, #3959).
 #: --draft (Inkling-2-Mini): `on` asks for DFlash 2 by name, so the engine never leaves it out to keep the model on the card; without this the word "on" read as "the flag is present"
 #: and the engine got a bare `--draft` (`strata launch --set draft=on`, the Advanced screen).
-WORD_VALUE_FLAGS: frozenset[str] = frozenset({"--draft", "--prefetch"})        # --prefetch on|off is Ling-3.2-Air's engine option (the lookahead prefetch): a bare --prefetch would swallow the next flag
+WORD_VALUE_FLAGS: frozenset[str] = frozenset({"--draft", "--prefetch", "--kv-offload", "--tp"})        # --prefetch/--kv-offload/--tp and --draft on|off|<file>: a bare flag would swallow the next token
+_WORD_KEYWORDS: frozenset[str] = frozenset({"on", "off", "true", "false", "yes", "no", "none", "auto", "dflash2", "dspark"})
 
 
 def as_argv_changes(extra: dict[str, str], bool_flags: frozenset[str],
@@ -1040,7 +1056,7 @@ def as_argv_changes(extra: dict[str, str], bool_flags: frozenset[str],
     """Turn the Advanced table's values into `tune_knobs.apply_to_argv` changes and environment changes.
 
     A flag without a value (or on/true/yes) is "present"; off/false/no/none removes it; anything else is a value.
-    A word-valued option (WORD_VALUE_FLAGS) keeps its word."""
+    A word-valued option (WORD_VALUE_FLAGS) keeps its word (preserving case for file paths like `--draft /path/DFlash.gguf`, #12789)."""
     args: dict[str, Any] = {}
     env: dict[str, str | None] = {}
     for key, value in extra.items():
@@ -1048,7 +1064,7 @@ def as_argv_changes(extra: dict[str, str], bool_flags: frozenset[str],
             low = value.lower()
             if key in word_flags and key not in bool_flags:
                 if low:
-                    args[key] = low
+                    args[key] = low if low in _WORD_KEYWORDS else value
                 continue                          # an empty value is no change, as for every option that takes one (#3504)
             if low == "" and key not in bool_flags:
                 continue                          # an empty value for an option that takes one is no change, never a bare flag (#3504)
@@ -1119,6 +1135,8 @@ def flags_text(s: LaunchSettings, *, preset: str | None = None) -> str:
             parts.append(f"--engram {s.engram}")
         if s.split_engine:
             parts.append(f"--split-engine {s.split_engine}")
+        if s.tp:
+            parts.append(f"--tp {s.tp}")
         if s.thinking:
             parts.append(f"--thinking {s.thinking}")
         if s.effort:

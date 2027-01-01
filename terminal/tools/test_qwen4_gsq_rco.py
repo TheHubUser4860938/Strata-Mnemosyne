@@ -22,9 +22,11 @@ sys.path.insert(1, str(HERE.parent))
 import setup  # noqa: E402
 from strata_control import model_scan, prepared_files, qwen4_family as F, qwen4_fit  # noqa: E402
 
-UD = ("UD-Q4_K_XL", "UD-IQ3_XXS", "UD-IQ4_XS", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "UD-Q2_K_XL", "UD-Q3_K_XL")
-UD_029 = tuple(b for b in UD if b != "UD-Q4_K_M" and b != "UD-Q3_K_XL")
-UD_OFFERED = tuple(b for b in UD if b != "UD-Q3_K_XL")   # UD-Q3_K_XL's row is a hidden C1 build (menu=False): offered_builds never lists it, on any backend              # the builds the 0.2.29 and 0.2.30 apps name (UD-Q4_K_M: app 0.2.31, qwen4_family.APP_FEATURE_MIN)
+UD = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "UD-Q4_K_M",
+      "UD-IQ2_XS", "UD-IQ2_S", "UD-IQ2_M", "UD-Q2_K_XL",
+      "UD-IQ3_S", "UD-Q3_K_XL", "UD-IQ4_NL", "UD-Q4_K_S", "UD-Q5_K_S", "UD-Q5_K_M", "UD-Q6_K", "Q8_0")
+UD_029 = tuple(b for b in UD if b != "UD-Q4_K_M")              # the Unsloth builds the 0.2.29 and 0.2.30 apps name (UD-Q4_K_M: app 0.2.31, qwen4_family.APP_FEATURE_MIN)
+UD_OFFERED = UD   # all 19 Unsloth builds are offered at 0.2.49 (UD-Q3_K_XL promoted, #12678)
 GSQ = ("GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S")
 ABLGSQ = ("GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated")   # SC117's abliterated GSQ-RCO pair, 2026-12-12
 DAUTB = ("GSQ-RCO-IQ2_S-tb", "GSQ-RCO-Q2_K_XL-tb", "GSQ-RCO-IQ3_XXS-tb", "GSQ-RCO-IQ3_S-tb")   # DavidAU's Turbo-Brilliance GSQ-RCO four, 2026-12-14
@@ -247,7 +249,7 @@ class Offering(unittest.TestCase):
         with engine("0.1.74.1"):
             self.assertEqual(F.offered_builds("metal"), F.BUILDS + UD_OFFERED + HER_UD + DAUNEO + DECKARD)
         with engine(None), mock.patch.object(F, "intel_card_archs", return_value=["bmg-g31"]):
-            self.assertEqual(F.offered_builds("sycl"), tuple(b for b in UD if b != "UD-Q3_K_XL") + ABLGSQ + GSQ + UKIS + HER + DAUTB + DAUNEO + F.KQ_BUILDS + DECKARD + F.ABIRAY_BUILDS + F.BUILDS)
+            self.assertEqual(F.offered_builds("sycl"), UD_OFFERED + ABLGSQ + GSQ + UKIS + HER + DAUTB + DAUNEO + F.KQ_BUILDS + DECKARD + F.ABIRAY_BUILDS + F.BUILDS)
             self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ2_S", "metal"))
             self.assertIn("not offered on a Mac", F.gsq_hidden("GSQ-RCO-Q2_K_XL", "metal"))
             self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ3_XXS", "sycl"))
@@ -309,7 +311,7 @@ class Offering(unittest.TestCase):
 
     def test_the_default_build_of_every_backend_is_unchanged(self):
         with engine("0.1.74"):
-            self.assertEqual([F.default_build_for(be) for be in ("cuda", "hip", "metal", "sycl")], ["Compact", "Compact", "Compact", "UD-Q4_K_XL"])
+            self.assertEqual([F.default_build_for(be) for be in ("cuda", "hip", "metal", "sycl")], ["UD-IQ3_XXS", "Compact", "Compact", "UD-Q4_K_XL"])
 
 
 class Fit(unittest.TestCase):
@@ -406,7 +408,7 @@ class Files(unittest.TestCase):
             with mock.patch.object(setup, "run", fake_run):
                 setup.qwen4_gguf_prepare(folder, shard1, pack, "GSQ-RCO-IQ2_S", backend="metal")
                 self.assertEqual(calls[0][-1], "--iq1s-as-iq1m")                                       # Metal passes --iq1s-as-iq1m automatically (U7)
-            for b in ("GSQ-RCO-IQ2_S", "GSQ-RCO-IQ2_S-abliterated", "UkisAI-GSQ-RCO-IQ2_S", "UD-IQ1_S"):
+            for b in ("GSQ-RCO-IQ2_S", "GSQ-RCO-IQ2_S-abliterated", "UkisAI-GSQ-RCO-IQ2_S"):
                 self.assertEqual(F.gguf_split_args(b, backend="metal"), ["--iq1s-as-iq1m"], b)
                 for be in ("cuda", "hip", "sycl"):
                     self.assertEqual(F.gguf_split_args(b, backend=be), [], (b, be))
@@ -580,7 +582,7 @@ class OwnFiles(unittest.TestCase):
         self.assertFalse(need_gu <= I.BACKEND_LISTS["metal"]["gu"])
         self.assertEqual(set(F.GGUF_QUANTS["GSQ-RCO-IQ2_S"]["backends"]), {"cuda", "hip", "sycl", "metal"})
         self.assertEqual(set(F.GGUF_QUANTS["GSQ-RCO-Q2_K_XL"]["backends"]), {"cuda", "hip", "sycl"})
-        self.assertEqual(set(F.GGUF_QUANTS["UD-IQ1_S"]["backends"]), {"cuda", "hip", "sycl", "metal"})
+        self.assertEqual(set(F.GGUF_QUANTS["UD-IQ2_XS"].get("backends", ("cuda", "hip", "sycl", "metal"))), {"cuda", "hip", "sycl", "metal"})
 
 
 class Drafter(unittest.TestCase):

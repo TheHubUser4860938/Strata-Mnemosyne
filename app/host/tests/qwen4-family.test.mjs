@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { effortWord } from '../server/effort-word.mjs';
 import {
-  QWEN4_ARCH, QWEN4_FAMILY, QWEN4_COMPONENT, QWEN4_GGUF_BUILDS, QWEN4_GGUF_TITLES, qwen4GgufBuildOf, QWEN4_MODELS, QWEN4_EFFORTS, QWEN4_DEFAULT_EFFORT, QWEN4_EFFORT_MENU, QWEN4_LOOP_FLAGS, QWEN4_LOOP_KEY, QWEN4_LOOP_FILE, QWEN4_LOOP_STEPS, QWEN4_READY_S,
+  QWEN4_ARCH, QWEN4_FAMILY, QWEN4_COMPONENT, QWEN4_GGUF_BUILDS, QWEN4_GGUF_TITLES, QWEN4_GGUF_CATALOG_BUILDS, QWEN4_GGUF_CATALOG_TITLES, qwen4GgufBuildOf, qwen4AnyGgufBuildOf, isQwen4CatalogGgufBuild, QWEN4_MODELS, QWEN4_EFFORTS, QWEN4_DEFAULT_EFFORT, QWEN4_EFFORT_MENU, QWEN4_LOOP_FLAGS, QWEN4_LOOP_KEY, QWEN4_LOOP_FILE, QWEN4_LOOP_STEPS, QWEN4_READY_S,
   isQwen4, isQwen4Family, isQwen4Instance, qwen4VisionShard, withoutQwen4Vision, qwen4EffortWord, qwen4EffortChoice, qwen4EffortPatch, qwen4MtpChoice, qwen4MtpPatch, qwen4LoopChoice, qwen4LoopArgs,
   QWEN4_PARALLEL_CHOICES, QWEN4_PARALLEL_MAX, QWEN4_PARALLEL_DEFAULT_CAP, QWEN4_PARALLEL_EXPERT_GIB, QWEN4_PARALLEL_FREE_BY_CARD, QWEN4_PARALLEL_ENGINE_FLOOR_GIB, QWEN4_PARALLEL_SLOT_BASE_GIB, QWEN4_PARALLEL_SLOT_MIN_KV_GIB, QWEN4_PARALLEL_SLOT_KV_GIB_PER_K, qwen4ParallelOffered, qwen4ParallelDefault, qwen4ParallelFor,
   withoutQwen4Loop, qwen4WithLoop, qwen4LoopCoda, QWEN4_KV_CHOICES, QWEN4_KV_DEFAULT, QWEN4_KV_READY, QWEN4_KV_BACKENDS, QWEN4_KV_BACKEND_CHOICES, QWEN4_KV_MAC_NOTE, qwen4KvChoices, qwen4KvDefault, qwen4KvPick, QWEN4_STRATA_READY, QWEN4_STRATA_METAL_READY, qwen4MtpReady, qwen4VisionReady, qwen4MtpReadyFor, qwen4VisionReadyFor, qwen4MainRouteConfig, QWEN4_STRATA_LOOP_FLAGS, QWEN4_STRATA_COMING_LABEL, QWEN4_STRATA_COMING_NOTE, QWEN4_LOOP_READY, qwen4LoopReady, qwen4LoopSource, qwen4BuildOfConfig, qwen4LoopReadyFor, QWEN4_LOOP_COMING_LABEL, qwen4ModelArg, QWEN4_GGUF_BUILD, QWEN4_GGUF_TITLE, QWEN4_ALL_BUILDS, isQwen4GgufBuild,
@@ -526,7 +526,7 @@ test('a .strata build: the engine takes the draft layer and the Loop, not pictur
   const models = src('src/components/NativeModels.tsx');
   assert.match(models, /q4MtpReady = !!q4 && qwen4MtpReady\(selectedSize\?\.model, undefined, q4\.backend\)/);
   assert.match(models, /draftLayerLocked = !!q4 && \(!q4MtpReady \|\| q4MtpPaused\)/);
-  assert.match(models, /q4MtpPaused = q4MtpReady && q4Own && q4LoopReady && q4Loop === 'on' && \(isQwen4GgufBuild\(selectedSize\?\.model\) \|\| q4\?\.backend !== 'metal'\)/);      // Loop on: no draft layer on the GGUF build and the standalone host; a Mac tier keeps it
+  assert.match(models, /q4MtpPaused = q4MtpReady && q4Own && q4LoopReady && q4Loop === 'on' && \((?:isQwen4GgufBuild\(selectedSize\?\.model\)|q4IsGguf) \|\| q4\?\.backend !== 'metal'\)/);      // Loop on: no draft layer on the GGUF build and the standalone host; a Mac tier keeps it
   assert.ok(models.includes('disabled={!!active || pending || (usesLayer && draftLayerLocked)}'), 'the Drafting dropdown is disabled where the engine cannot run a draft layer');
   assert.match(models, /\(isQ4Selected && qwen4MtpReady\(selectedSize\?\.model, undefined, selectedSize\?\.qwen4\?\.backend\)\)\) && lingMtp !== 'auto'/);
   const settings = src('src/components/NativeSettings.tsx');
@@ -634,15 +634,15 @@ test('the GGUF quants (Unsloth four, SC117 abliterated seven, ISTA-DASLab GSQ-RC
   const family = py('qwen4_family.py'), fit = py('qwen4_fit.py');
   const screen = await bundle('./src/lib/qwen4');
   const pyBuilds = /GGUF_BUILDS = \(([^)]*)\)/.exec(family)[1].match(/"([\w-]+)"/g).map(w => w.replaceAll('"', ''));
-  assert.deepEqual(pyBuilds, ['UD-Q4_K_XL', 'UD-IQ3_XXS', 'UD-IQ4_XS', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'UD-Q2_K_XL', 'GSQ-RCO-IQ2_S-abliterated', 'GSQ-RCO-IQ3_XXS-abliterated', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-Q2_K_XL', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S', 'UkisAI-GSQ-RCO-IQ2_S', 'UkisAI-GSQ-RCO-Q2_K_XL', 'UkisAI-GSQ-RCO-IQ3_XXS', 'UkisAI-GSQ-RCO-IQ3_S', 'HereticUD-IQ4_XS', 'HereticUD-Q4_K_XL', 'HereticUD-Q5_K_XL', 'HereticUD-Q8_K_XL', 'HereticGSQ-RCO-Q2_K_XL', 'HereticGSQ-RCO-IQ3_S', 'GSQ-RCO-IQ2_S-tb', 'GSQ-RCO-Q2_K_XL-tb', 'GSQ-RCO-IQ3_XXS-tb', 'GSQ-RCO-IQ3_S-tb', 'TBrill-IQ4_XS', 'TBrill-Q4_K_M', 'TBrill-Q5_K_M', 'TBrill-Q6_K', 'TBrill-Q8_0', 'GSQ-RCO-Q3_K_XXS', 'GSQ-RCO-Q3_K', 'GSQ-RCO-Q3_K_XL', 'GSQ-RCO-Q4_K_S', 'Deckard-IQ1_M', 'Deckard-IQ1_S', 'Deckard-IQ2_M', 'Deckard-IQ2_S', 'Deckard-IQ2_XS', 'Deckard-IQ2_XXS', 'Deckard-IQ3_M', 'Deckard-IQ3_S', 'Deckard-IQ3_XS', 'Deckard-IQ3_XXS', 'Deckard-IQ4_XS', 'Deckard-Q2_K', 'Deckard-Q2_K_S', 'Deckard-Q3_K_L', 'Deckard-Q3_K_M', 'Deckard-Q3_K_S', 'Deckard-Q4_0', 'Deckard-Q4_1', 'Deckard-Q4_K_M', 'Deckard-Q4_K_S', 'Deckard-Q5_K_M', 'Deckard-Q5_K_S', 'Deckard-Q6_K', 'AD-Uncensored-IQ2_XXS', 'AD-Uncensored-IQ2_XS', 'AD-Uncensored-IQ3_S', 'AD-Uncensored-IQ4_XS', 'AD-Uncensored-Q4_K_M', 'AD-Uncensored-Q5_K_M', 'AD-Uncensored-Q6_K', 'AD-Uncensored-Q8_0', 'GSQ-RCO-Q4_K_S-abliterated']);
-  assert.deepEqual([...QWEN4_GGUF_BUILDS], pyBuilds, 'server/qwen4.mjs');
-  assert.deepEqual([...screen.QWEN4_GGUF_BUILDS], pyBuilds, 'src/lib/qwen4.ts');
+  assert.deepEqual(pyBuilds, ['UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'UD-Q4_K_M', 'UD-IQ2_XS', 'UD-IQ2_S', 'UD-IQ2_M', 'UD-Q2_K_XL', 'UD-IQ3_S', 'UD-Q3_K_XL', 'UD-IQ4_NL', 'UD-Q4_K_S', 'UD-Q5_K_S', 'UD-Q5_K_M', 'UD-Q6_K', 'Q8_0', 'GSQ-RCO-IQ2_S-abliterated', 'GSQ-RCO-IQ3_XXS-abliterated', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-Q2_K_XL', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S', 'UkisAI-GSQ-RCO-IQ2_S', 'UkisAI-GSQ-RCO-Q2_K_XL', 'UkisAI-GSQ-RCO-IQ3_XXS', 'UkisAI-GSQ-RCO-IQ3_S', 'HereticUD-IQ4_XS', 'HereticUD-Q4_K_XL', 'HereticUD-Q5_K_XL', 'HereticUD-Q8_K_XL', 'HereticGSQ-RCO-Q2_K_XL', 'HereticGSQ-RCO-IQ3_S', 'GSQ-RCO-IQ2_S-tb', 'GSQ-RCO-Q2_K_XL-tb', 'GSQ-RCO-IQ3_XXS-tb', 'GSQ-RCO-IQ3_S-tb', 'TBrill-IQ4_XS', 'TBrill-Q4_K_M', 'TBrill-Q5_K_M', 'TBrill-Q6_K', 'TBrill-Q8_0', 'GSQ-RCO-Q3_K_XXS', 'GSQ-RCO-Q3_K', 'GSQ-RCO-Q3_K_XL', 'GSQ-RCO-Q4_K_S', 'Deckard-IQ1_M', 'Deckard-IQ1_S', 'Deckard-IQ2_M', 'Deckard-IQ2_S', 'Deckard-IQ2_XS', 'Deckard-IQ2_XXS', 'Deckard-IQ3_M', 'Deckard-IQ3_S', 'Deckard-IQ3_XS', 'Deckard-IQ3_XXS', 'Deckard-IQ4_XS', 'Deckard-Q2_K', 'Deckard-Q2_K_S', 'Deckard-Q3_K_L', 'Deckard-Q3_K_M', 'Deckard-Q3_K_S', 'Deckard-Q4_0', 'Deckard-Q4_1', 'Deckard-Q4_K_M', 'Deckard-Q4_K_S', 'Deckard-Q5_K_M', 'Deckard-Q5_K_S', 'Deckard-Q6_K', 'AD-Uncensored-IQ2_XXS', 'AD-Uncensored-IQ2_XS', 'AD-Uncensored-IQ3_S', 'AD-Uncensored-IQ4_XS', 'AD-Uncensored-Q4_K_M', 'AD-Uncensored-Q5_K_M', 'AD-Uncensored-Q6_K', 'AD-Uncensored-Q8_0', 'GSQ-RCO-Q4_K_S-abliterated']);
+  assert.deepEqual([...new Set(QWEN4_GGUF_CATALOG_BUILDS)].sort(), [...pyBuilds].sort(), 'server/qwen4.mjs catalog parity');
+  assert.deepEqual([...new Set(screen.QWEN4_GGUF_CATALOG_BUILDS)].sort(), [...pyBuilds].sort(), 'src/lib/qwen4.ts catalog parity');
   assert.match(fit, /def _gguf_quant_names\b[\s\S]*qwen4_family\.GGUF_BUILDS/, 'qwen4_fit.GGUF_QUANT_NAMES derives from qwen4_family.GGUF_BUILDS');
   for (const b of pyBuilds) {                                           // the title and the shard 1 name of each quant are in the one Python table
     const row = new RegExp(`"${b}": \\{[\\s\\S]{0,600}?"title": "([^"]+)"`).exec(family);   // the row's key order varies by vendor: Unsloth writes the title first, UkisAI and OS-Software the source
     assert.ok(row, b);
-    assert.equal(QWEN4_GGUF_TITLES[b], row[1], b);
-    assert.equal(screen.QWEN4_GGUF_TITLES[b], row[1], b);
+    assert.equal(QWEN4_GGUF_CATALOG_TITLES[b], row[1], b);
+    assert.equal(screen.QWEN4_GGUF_CATALOG_TITLES[b], row[1], b);
     const pinned = new RegExp(`"${b}": \\{[\\s\\S]*?"shard1": \\("((?:(?:Qwen4|Swift)-)?Qwen4-35B-A3B-)[^"]+(?:-00001-of-00002)?\\.gguf", (\\d[\\d_]+), "([0-9a-f]{64})"\\)`).exec(family);
     assert.ok(pinned, `${b} is pinned: name, size and SHA-256 in the one Python row`);   // the row is the one source of the name: SC117's files carry the "abliterated-" infix, DavidAU's the "TBrill-2.0-200x-" one, UkisAI's publish as "Swift-Qwen4-35B-A3B-GSQ-RCO-" (and its build name carries the "-tb" suffix the file name does not); AtomicChat's as "Qwen4-35B-A3B-Uncensored-AD-<quant>", Abiray's as "Qwen4-35B-A3B-Uncensored-GSQ-RCO-<quant>"
     if (b === 'GSQ-RCO-Q4_K_S-abliterated' || b.startsWith('AD-Uncensored-') || b.startsWith('UkisAI-GSQ-RCO-')) {
@@ -651,11 +651,11 @@ test('the GGUF quants (Unsloth four, SC117 abliterated seven, ISTA-DASLab GSQ-RC
     }
   }
   for (const b of pyBuilds) for (const name of [b, b.toLowerCase(), `qwen4-35b-a3b-${b.toLowerCase()}`]) {
-    assert.equal(isQwen4GgufBuild(name), true, name);
-    assert.equal(screen.isQwen4GgufBuild(name), true, name);
-    assert.equal(qwen4GgufBuildOf(name), b, name);
+    assert.equal(isQwen4CatalogGgufBuild(name), true, name);
+    assert.equal(screen.isQwen4CatalogGgufBuild(name), true, name);
+    assert.equal(qwen4AnyGgufBuildOf(name), b, name);
   }
-  for (const name of ['Compact', 'Ultra', 'UD-Q5_K_M', 'Q8_0', '', null, 'ud-iq4_xs-x', 'qwen4-35b-a3b-iq4_xs']) assert.equal(isQwen4GgufBuild(name), false, String(name));
+  for (const name of ['Compact', 'Ultra', '', null, 'ud-iq4_xs-x', 'qwen4-35b-a3b-iq4_xs']) assert.equal(isQwen4CatalogGgufBuild(name), false, String(name));
   // the run config of each quant: its build, Loop ready on CUDA, HIP and Metal, the draft layer, pictures and the int8 default
   for (const b of pyBuilds) {
     const cfg = { ...q4Cfg, model_name: `qwen4-35b-a3b-${b.toLowerCase()}`, args: ['--native', b === 'UD-Q4_K_XL' ? '/m/trunk40.gguf' : `/m/trunk40-${b}.gguf`, '--ple-gguf', '/m/shard2.gguf'] };
@@ -833,15 +833,18 @@ test('qwen4 opt-in DFlash2 choice is gated on dflash2_ready and round-trips clea
   assert.match(src('server/native-control.mjs'), /next\.drafting='off'/, 'switching away from DFlash2 restores setup default');
 });
 
-test('C1 backend sync + #10318: all 15 C1 Unsloth builds are known in backend qwen4.mjs and qwen4exp local profiles keep Qwen4 effort levels', async () => {
+test('C1 backend sync + #10318: all 12 verified non-mixed C1 Unsloth builds are known in backend qwen4.mjs and qwen4exp local profiles keep Qwen4 effort levels', async () => {
   const q4 = await import('../server/qwen4.mjs');
   const { buildProfile, connectionReasoningEfforts, isQwen4ModelId, QWEN4_EFFORT_API_LEVELS } = await import('../server/agent/profile.mjs');
   const expectedC1 = [
-    'UD-IQ1_S', 'UD-IQ1_M', 'UD-IQ2_XXS', 'UD-IQ2_XS', 'UD-IQ2_S', 'UD-IQ2_M',
+    'UD-IQ2_XS', 'UD-IQ2_S', 'UD-IQ2_M',
     'UD-Q2_K_XL', 'UD-IQ3_S', 'UD-Q3_K_XL', 'UD-IQ4_NL', 'UD-Q4_K_S',
     'UD-Q5_K_S', 'UD-Q5_K_M', 'UD-Q6_K', 'Q8_0',
   ];
   assert.deepEqual([...q4.QWEN4_GGUF_EXTRA_BUILDS], expectedC1);
+  for (const excluded of ['UD-IQ1_S', 'UD-IQ1_M', 'UD-IQ2_XXS']) {
+    assert.equal(q4.isQwen4CatalogGgufBuild(excluded), false, `excluded #11171 mixed build ${excluded}`);
+  }
   assert.equal(q4.QWEN4_GGUF_CATALOG_BUILDS.length, q4.QWEN4_GGUF_BUILDS.length + expectedC1.length);
   for (const b of expectedC1) {
     assert.equal(q4.qwen4GgufExtraBuildOf(b), b, b);
@@ -867,4 +870,43 @@ test('C1 backend sync + #10318: all 15 C1 Unsloth builds are known in backend qw
     { id: 'Qwen4-35B-A3B-Q4_K_S', reasoning: true },
   );
   assert.deepEqual(explicitEffort, QWEN4_EFFORT_API_LEVELS);
+});
+
+test('UI 42-build Qwen4 GGUF parity (GG-06/GG-08/#11171): src/lib/qwen4, native-catalog, model-search and qwen4-budget recognize all 42 verified builds', async () => {
+  const screen = await bundle('./src/lib/qwen4');
+  const { catalogVersionLabel } = await bundle('./src/lib/native-catalog');
+  const { versionSource, versionGroup } = await bundle('./src/lib/model-search');
+  const { qwen4BudgetGb } = await import('../server/qwen4-budget.mjs');
+  const expectedExtra = [
+    'UD-IQ2_XS', 'UD-IQ2_S', 'UD-IQ2_M',
+    'UD-Q2_K_XL', 'UD-IQ3_S', 'UD-Q3_K_XL', 'UD-IQ4_NL', 'UD-Q4_K_S',
+    'UD-Q5_K_S', 'UD-Q5_K_M', 'UD-Q6_K', 'Q8_0',
+  ];
+  assert.equal(new Set(screen.QWEN4_GGUF_CATALOG_BUILDS).size, 80);
+  assert.deepEqual([...screen.QWEN4_GGUF_EXTRA_BUILDS], expectedExtra);
+  for (const excluded of ['UD-IQ1_S', 'UD-IQ1_M', 'UD-IQ2_XXS']) {
+    assert.equal(screen.isQwen4CatalogGgufBuild(excluded), false, `UI excludes #11171 mixed build ${excluded}`);
+  }
+  for (const b of expectedExtra) {
+    assert.equal(screen.isQwen4CatalogGgufBuild(b), true, b);
+    assert.equal(screen.qwen4AnyGgufBuildOf(`qwen4-35b-a3b-${b.toLowerCase()}`), b, b);
+    assert.equal(screen.qwen4MtpReady(b, undefined, 'cuda'), true, `MTP ${b}`);
+    assert.equal(screen.qwen4VisionReady(b, undefined, 'cuda'), true, `Vision ${b}`);
+    assert.equal(screen.qwen4LoopReady(b, 'cuda'), true, `Loop ${b}`);
+    assert.deepEqual(screen.qwen4Contexts(b), [...screen.QWEN4_CONTEXTS], `1M contexts ${b}`);
+    const row = { id: `qwen4-35b-a3b-${b.toLowerCase()}`, model: b, sourceFamily: 'qwen4-35b-a3b', edition: '', images: true, about: '', download_gb: 20, ram_needed_gb: 16, experts_gb: 10, on_this_pc: null, installed: false };
+    assert.equal(catalogVersionLabel(row), `${b} (Unsloth GGUF)`, b);
+    assert.equal(versionSource(row), 'Unsloth', `source ${b}`);
+    assert.equal(versionGroup(row), 'Unsloth', `group ${b}`);
+    assert.ok(qwen4BudgetGb(b, 20) >= 36, `budget ${b}`);
+  }
+  const ordered = screen.orderQwen4Sizes([
+    { model: 'Custom', custom: true },
+    { model: 'Q8_0' },
+    { model: 'UD-Q4_K_S' },
+    { model: 'GSQ-RCO-Q4_K_S' },
+    { model: 'Ultra' },
+    { model: 'Compact' },
+  ]);
+  assert.deepEqual(ordered.map(x => x.model), ['Compact', 'Ultra', 'GSQ-RCO-Q4_K_S', 'UD-Q4_K_S', 'Q8_0', 'Custom']);
 });

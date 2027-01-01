@@ -224,10 +224,10 @@ class TestF4F7F8F15F28ControlServe(unittest.TestCase):
 
 
 class TestF11F12F23F27SetupAndRunner(unittest.TestCase):
-    def test_f11_all_45_gguf_builds_plus_3_tiers_zero_keyerrors_in_fit_and_runner(self):
-        self.assertGreaterEqual(len(q4.GGUF_QUANTS), 45)   # upstream's 45 plus this fork's Deckard/Turbo-Brilliance/Swift-heretic builds
+    def test_f11_all_gguf_builds_plus_3_tiers_zero_keyerrors_in_fit_and_runner(self):
+        self.assertEqual(len(q4.GGUF_QUANTS), 83)   # upstream's 42 verified builds plus this fork's builds and 3 hidden C1 builds
         self.assertEqual(set(fit.GGUF_QUANT_NAMES), set(q4.GGUF_QUANTS))
-        # Real non-mocked Runner(s, catalog=cat) across ALL 45 GGUF builds + 3 .strata tiers
+        # Real non-mocked Runner(s, catalog=cat) across ALL 42 verified GGUF builds + 3 .strata tiers
         hw = {
             "ram_gb": 64.0,
             "gpus": [{"index": 0, "name": "NVIDIA GeForce RTX 4090", "vram_gb": 24.0, "vendor": "nvidia", "arch": "sm_89"}],
