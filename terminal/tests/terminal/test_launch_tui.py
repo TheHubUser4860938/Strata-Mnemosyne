@@ -280,7 +280,7 @@ class ModelStep(Base):
             self.assertIn("84 GB", line)                              # setup.py's download_gb 83.6
             self.assertIn("55 GB", line)                              # the files without the lookup table: 83.6 GB download - 28.8 GB (the owner's rule)
             self.assertIn("(recommended)", line)
-            self.assertIn("› ", line)                                 # the cursor starts on the recommendation
+            self.assertTrue(line.lstrip().startswith(">"), line)      # the cursor starts on the recommendation
             big = next(l for l in t.splitlines() if "UD-Q5_K_XL" in l)
             self.assertTrue(big.rstrip().endswith("may run slower"), big)       # 99 GB of weights against 64 GB + 12 GB: a warning, not a block
             self.assertNotIn("SSD ", big)                          # (no "SSD N GB" suffix any more)
@@ -634,6 +634,38 @@ class PicturesParallelTuning(Base):
             self.assertIn("Fit to my graphics card (3)", text_of(app))
         self.run_app(case, ctx=make_ctx(HW_24))
 
+    def test_native_qwen4_skips_the_tuning_step_and_describes_unavailability(self):
+        settings = S.LaunchSettings(family="qwen4-35b-a3b", model="Compact", tune="thorough", context=32768)
+
+        async def case(app, pilot, ctx):
+            app.goto("parallel")
+            await pilot.pause()
+            await press(pilot, "enter")
+            self.assertEqual(app.current, "advanced")
+            app.goto("save")
+            await pilot.pause()
+            summary = flat(app)
+            self.assertIn("Tuning not available for this build", summary)
+            self.assertNotIn("It tunes first", summary)
+            self.assertNotIn("thorough (up to 2 h)", summary)
+            self.assertEqual(ctx.settings.tune, "thorough")
+
+        self.run_app(case, ctx=make_ctx(HW_24, settings))
+
+    def test_reported_qwen4_gguf_keeps_the_tuning_step(self):
+        settings = S.LaunchSettings(family="qwen4-35b-a3b", model="GSQ-RCO-IQ3_XXS", context=32768)
+
+        async def case(app, pilot, ctx):
+            app.goto("parallel")
+            await pilot.pause()
+            await press(pilot, "enter")
+            self.assertEqual(app.current, "tuning")
+            self.assertIn("Thorough", text_of(app))
+            await press(pilot, "up", "enter")
+            self.assertEqual(ctx.settings.tune, "thorough")
+
+        self.run_app(case, ctx=make_ctx(HW_24, settings))
+
     def test_tuning_choices_and_the_answer_changing_tick(self):
         async def case(app, pilot, ctx):
             await press(pilot, *self.reach_pictures(app), *walk(app, "pictures", "tuning"))
@@ -644,7 +676,7 @@ class PicturesParallelTuning(Base):
             self.assertIn("up to 2 hours", t)
             self.assertIn("Skip", t)
             self.assertIn("[ ] Allow settings that change answers very slightly", t)
-            line = next(l for l in t.splitlines() if "›" in l)
+            line = next(l for l in t.splitlines() if l.lstrip().startswith(">"))
             self.assertIn("Skip", line)                               # T5: a first setup starts on Skip, so Enter all the way does not wait 20 minutes
             self.assertIn("strata launch --tune quick", flat(app))          # and says how to tune later
             await press(pilot, "a")

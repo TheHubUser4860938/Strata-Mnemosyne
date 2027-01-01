@@ -30,7 +30,7 @@ class PruneKeepsThePin(unittest.TestCase):
             folder = ec.engine_dir(self.root) / f"{v}-windows-x86_64-cuda-cuda13"
             folder.mkdir(parents=True)
             (folder / ec.MANIFEST).write_text("{}", encoding="utf-8")
-            self.items.append(SimpleNamespace(version=v, root=folder))
+            self.items.append(SimpleNamespace(version=v, root=folder, backend="cuda", platform="windows", variant=""))
         for patch in (mock.patch.object(ec, "scan", return_value=(list(self.items), [])),
                       mock.patch.object(folder_use, "in_use", return_value=False)):
             patch.start()

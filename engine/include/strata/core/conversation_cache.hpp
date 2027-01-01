@@ -17,6 +17,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <system_error>
 #include <type_traits>
@@ -237,7 +238,7 @@ struct SavedConversation {
     int64_t layer_lo = 0, layer_hi = 0;
     ConversationCheckpoint live;
     std::vector<ConversationCheckpoint> checkpoints;
-    std::vector<ConversationKv> kv; // main layers followed by the draft layer
+    std::vector<ConversationKv> kv; // this stage's main layers; the draft layer is appended only to the image that owns it
     bool cvec = true;
     // memory-core's CART FENCE (the owner's law 2026-10-28: "only other cartridges evict other
     // cartridges").  The request that produced this conversation carried cartridges (the GEN key
@@ -325,12 +326,32 @@ inline constexpr size_t conversation_cache_swap_block_bytes(int mib) {
     return (size_t) mib << 20;
 }
 
+#ifdef STRATA_Q4_LITE
+/// Two token streams agree on their first `same` tokens and then differ.  Is that before the end of the first turn after the leading
+/// system turns?  Then they are two conversations on one system prompt (two agents of one client, each with its own task).  The same
+/// conversation, a turn on or with a reply the client rendered anew, has that turn in common.  Known by Qwen's tokens (<|im_start|>,
+/// then "system"); false for any other stream, so the rule below decides as before.
+inline bool conversation_differs_in_first_turn(const std::vector<int32_t>& ids, size_t same) {
+    constexpr int32_t turn = 248045, system = 8678;
+    if (same < 2 || ids[0] != turn || ids[1] != system) return false;
+    bool first = false;   // inside the first turn that is not a system turn
+    for (size_t i = 2; i < same; ++i)
+        if (ids[i] == turn) {
+            if (first) return false;   // they have the whole turn in common
+            first = i + 1 < same && ids[i + 1] != system;
+        }
+    return true;
+}
+#endif
+
 /// The conversation `e` snapshots was continued by the request whose tokens are `ids` (checkpoint chain `checks`), but not by
 /// appending: a client (an agent harness) re-renders the reply the engine generated, so `e`'s live tokens agree with `ids` up to
 /// a point L and differ after it, and `e`'s checkpoints deeper than L (taken in that rewritten tail) can never be a prefix of a
 /// request that follows `ids`.  Then `e` adds nothing the outgoing chain does not hold when
 ///  - the rewritten tail is a minority of `e` (at most a quarter of its live tokens: a conversation that only shares a system
 ///    prompt with `e` differs after that prompt and is kept), and
+///  - (q4_lite, #12649) `ids` is not another conversation that only shares a system prompt with `e`
+///    (conversation_differs_in_first_turn: beside a long system prompt the rest of `e` is a minority too), and
 ///  - the deepest checkpoint of `e` that `ids` extends exists and the chain holds it (or `ids` is it): every resume `e` could
 ///    give a request that follows `ids` is then given by the chain, as for a deepest checkpoint held (#342).
 /// Same pictures below that checkpoint; a pinned shared prefix is kept.  `e` is a SavedConversation or a spill Entry.
@@ -344,7 +365,11 @@ bool conversation_rewritten_tail_held(const E& e, const std::vector<int32_t>& id
     const size_t lim = std::min(n, ids.size());
     size_t l = 0;
     while (l < lim && e.live.ids[l] == ids[l]) ++l;
+#ifdef STRATA_Q4_LITE
+    if (n - l > n / 4 || (l < lim && conversation_differs_in_first_turn(ids, l))) return false;
+#else
     if (n - l > n / 4) return false;
+#endif
     const ConversationCheckpoint* p = nullptr;
     for (const auto& c : e.checkpoints) {
         if (c.ids.empty() || c.ids.size() > l || (p && c.ids.size() <= p->ids.size())) continue;
@@ -385,6 +410,16 @@ public:
                              "(constraint-aware GDSF eviction)\n");
             }
         }
+        // Pre-grow both deques' maps while the cache is still empty (dummy entries pushed to the slot
+        // cap, then popped; the maps keep their capacity).  A map reallocation inside put()'s guarded
+        // publication, with the node allocation right behind it failing, can leave libstdc++'s finish
+        // iterator half-updated at -O3 (the _M_set_node stores reordered across the throwing allocation),
+        // corrupting size() after the catch (conversation_cache_publication_test).  With the maps grown
+        // here, publication pushes never reallocate them.  Bounded: past a few thousand slots the map
+        // growth during warmup (which doubles) already covers the cap.
+        const size_t warm = std::min(slots_ + cart_slots_ + 2, size_t{4098});
+        for (size_t i = 0; i < warm; ++i) { entries_.emplace_back(); serials_.push_back(0); }
+        for (size_t i = 0; i < warm; ++i) { entries_.pop_back(); serials_.pop_back(); }
     }
     void set_gdsf(bool on) { gdsf_ = on; }
     bool gdsf_enabled() const { return gdsf_; }
@@ -594,6 +629,9 @@ public:
     void guard(uint64_t serial) { guarded_ = serial; last_guarded_ = serial; guard_blocked_ = false; }
     void unguard() { guarded_ = 0; }
     bool guard_blocked() const { return guard_blocked_; }
+#if defined(STRATA_Q4_LITE)
+    bool guarding() const { return guarded_ != 0; }
+#endif
     size_t borrowed() const { return borrowed_; }
     void count_borrow(uint64_t serial = 0) {
         ++borrowed_;
@@ -741,13 +779,30 @@ public:
         }
         return out;
     }
+#if defined(STRATA_Q4_LITE)
+    using Taken = std::pair<uint64_t, SavedConversation>;   // an entry drop_superseded() took out, with its serial
+    /// Puts it back as it was: its serial, its place in the eviction order (serials only grow), its use counts.
+    void restore(Taken&& t) {
+        const auto at = std::lower_bound(serials_.begin(), serials_.end(), t.first) - serials_.begin();
+        const size_t n = t.second.bytes();
+        serials_.insert(serials_.begin() + at, t.first);
+        try { entries_.insert(entries_.begin() + at, std::move(t.second)); }
+        catch (...) { serials_.erase(serials_.begin() + at); throw; }
+        bytes_ += n;
+        --superseded_;
+    }
+#endif
     size_t drop_superseded(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
                            const std::vector<ConversationCheckpoint>& checkpoints, bool cvec,
 #ifdef STRATA_WITH_LOOP
-                           std::vector<size_t>* dropped_tokens = nullptr, uint64_t loop_key = 0, bool cart = false) {
+                           std::vector<size_t>* dropped_tokens = nullptr, uint64_t loop_key = 0, bool cart = false
 #else
-                           std::vector<size_t>* dropped_tokens = nullptr, bool cart = false) {
+                           std::vector<size_t>* dropped_tokens = nullptr, bool cart = false
 #endif
+#if defined(STRATA_Q4_LITE)
+                           , std::vector<Taken>* taken = nullptr
+#endif
+                           ) {
         // The fence's third rule (audit 2026-11-07, static analysis): make_room and evict_oldest
         // read the class and this one did not, so an ORDINARY park whose chain held a CART
         // conversation's deepest checkpoint dropped the cart's copy - "only other cartridges
@@ -760,7 +815,11 @@ public:
 #ifdef STRATA_WITH_LOOP
                                                     , loop_key
 #endif
-                                                    , cart);
+                                                    , cart
+#if defined(STRATA_Q4_LITE)
+                                                    , taken
+#endif
+                                                    );
         if (gdsf_ && had_sup && !ids.empty()) {
             TakenHint hint;
             hint.valid = true;
@@ -1088,10 +1147,14 @@ private:
                                 const std::vector<ConversationCheckpoint>& checkpoints, bool cvec,
                                 std::vector<size_t>* dropped_tokens, bool* had_dropped, uint32_t* max_hits
 #ifdef STRATA_WITH_LOOP
-                                , uint64_t loop_key = 0, bool cart = false) {
+                                , uint64_t loop_key = 0, bool cart = false
 #else
-                                , bool cart = false) {
+                                , bool cart = false
 #endif
+#if defined(STRATA_Q4_LITE)
+                                , std::vector<Taken>* taken = nullptr
+#endif
+                                ) {
         auto held = [&](const ConversationCheckpoint& c) {
             if (c.ids == ids && c.imgs == images) return true;
             for (const auto& k : checkpoints)
@@ -1114,14 +1177,25 @@ private:
                 if (dropped_tokens) dropped_tokens->push_back(e.live.ids.size());
                 if (had_dropped) *had_dropped = true;
                 if (max_hits && e.gdsf_hits > *max_hits) *max_hits = e.gdsf_hits;
+#if defined(STRATA_Q4_LITE)
+                const size_t n = e.bytes();
+                if (taken) taken->emplace_back(serials_[i], std::move(entries_[i]));
+                bytes_ -= n;
+                erase(i);
+                ++dropped;
+                ++superseded_;
+#else
                 bytes_ -= e.bytes();
                 erase(i);
                 ++dropped;
+#endif
                 continue;
             }
             ++i;
         }
+#if !defined(STRATA_Q4_LITE)
         superseded_ += dropped;
+#endif
         return dropped;
     }
 
@@ -1182,5 +1256,46 @@ private:
     SegmentPoolBudget* pool_ = nullptr;   // STRATA_PARK_SEGPOOL_MIB (not owned)
     std::function<void(SavedConversation&&)> sink_;   // P2: where an evicted conversation goes (set_evict_sink)
 };
+
+#if defined(STRATA_Q4_LITE)
+/// The parked copies a new snapshot of the same conversation supersedes, out of the cache while it is decided where the snapshot
+/// goes, so the cache and its budget are as if they had been dropped.  release() drops them: the snapshot is safe (on the SSD
+/// tier or in RAM), or it needs their memory (make_way).  Without it they go back to their place.
+class SupersededCopies {
+public:
+    explicit SupersededCopies(ConversationCache& cache) : cache_(cache) {}
+    SupersededCopies(const SupersededCopies&) = delete;
+    SupersededCopies& operator=(const SupersededCopies&) = delete;
+    ~SupersededCopies() { for (auto& c : copies_) try { cache_.restore(std::move(c)); } catch (...) {} }
+    void take(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
+              const std::vector<ConversationCheckpoint>& checkpoints, bool cvec, std::vector<size_t>* tokens = nullptr,
+              uint64_t loop_key = 0, bool cart = false) {
+#ifdef STRATA_WITH_LOOP
+        (void) cache_.drop_superseded(ids, images, checkpoints, cvec, tokens, loop_key, cart, &copies_);
+#else
+        (void) loop_key;
+        (void) cache_.drop_superseded(ids, images, checkpoints, cvec, tokens, cart, &copies_);
+#endif
+    }
+    std::optional<uint64_t> without(std::optional<uint64_t> available) const {
+        if (available) for (const auto& c : copies_) *available += c.second.bytes();
+        return available;
+    }
+    template <class Safe>
+    bool make_way(std::optional<uint64_t> available, uint64_t need, Safe safe, size_t* released) {
+        if (available && *available >= need) return true;
+        const auto most = without(available);
+        if (!most || *most < need || !safe()) return false;
+        *released = release();
+        return true;
+    }
+    size_t release() { return std::exchange(copies_, {}).size(); }
+    size_t size() const { return copies_.size(); }
+
+private:
+    ConversationCache& cache_;
+    std::vector<ConversationCache::Taken> copies_;
+};
+#endif
 
 } // namespace strata::core

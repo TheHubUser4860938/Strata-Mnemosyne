@@ -224,7 +224,7 @@ class RealSets(unittest.TestCase):
         text = "\n".join(v["blockers"])
         self.assertIn("deepseek41", text)
         self.assertIn("strata-dsv41", text)
-        self.assertIn("joyai-llm", text)           # the pre-tokenizer
+        self.assertEqual(r["tokenizer"]["pre"], "joyai-llm")    # the pre-tokenizer (now supported in strata_tokenizer.py)
         self.assertIn("MXFP4", text)               # a quant type with no kernel in any Qwen path list
         self.assertEqual(v["backends"], [])
         self.assertEqual(len(r["files"]), 9)
@@ -751,7 +751,7 @@ class TablesMatchTheSources(unittest.TestCase):
 
     def test_projector_types_come_from_the_control(self):
         from strata_control.models import OUR_PROJECTOR_TYPES
-        self.assertEqual(set(OUR_PROJECTOR_TYPES), {"qwen3vl_merger"})
+        self.assertEqual(set(OUR_PROJECTOR_TYPES), {"qwen3vl_merger", "hy_v4_flash"})
 
     def test_reference_tokenizer_is_flash_nexts(self):
         fix = load_fixture("fn_unsloth_ud_q4_k_xl")["files"][0]["metadata"]

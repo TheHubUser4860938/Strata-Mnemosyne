@@ -290,13 +290,13 @@ class TestNemochonkTui(unittest.TestCase):
         calls3 = [(e.call.name, e.call.arguments) for e in evs3 if e.kind == "tool_call"]
         self.assertEqual(calls3, [("ping", {})])
 
-        # 4. Unclosed JSON object followed by another [TOOL_CALLS]: no call is made from either, and the text comes
-        #    through as written at the end (the dialect's malformed rule) instead of wedging the stream
+        # 4. Unclosed JSON object followed by another [TOOL_CALLS]: the broken call passes through as written
+        #    and the well-formed one after it still goes out (the merged parser's recovery rule)
         p4 = frontend.NemochonkOutputParser()
         evs4 = p4.feed('[TOOL_CALLS]broken[ARGS]{"a": 1[TOOL_CALLS]good[ARGS]{"b": 2}') + p4.finish("stop")
         calls4 = [(e.call.name, e.call.arguments) for e in evs4 if e.kind == "tool_call"]
-        self.assertEqual(calls4, [])
-        self.assertIn("good", "".join(e.text for e in evs4 if e.kind == "content"))
+        self.assertEqual(calls4, [("good", {"b": 2})])
+        self.assertIn("broken", "".join(e.text for e in evs4 if e.kind == "content"))
 
         # 5. Unclosed non-JSON `{oops`: held while it could still become JSON, then passed through as written at final
         d5 = nemochonk_dialect.NemochonkDialect()

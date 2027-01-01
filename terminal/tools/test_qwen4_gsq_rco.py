@@ -23,7 +23,8 @@ import setup  # noqa: E402
 from strata_control import model_scan, prepared_files, qwen4_family as F, qwen4_fit  # noqa: E402
 
 UD = ("UD-Q4_K_XL", "UD-IQ3_XXS", "UD-IQ4_XS", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "UD-Q2_K_XL", "UD-Q3_K_XL")
-UD_029 = tuple(b for b in UD if b != "UD-Q4_K_M")              # the builds the 0.2.29 and 0.2.30 apps name (UD-Q4_K_M: app 0.2.31, qwen4_family.APP_FEATURE_MIN)
+UD_029 = tuple(b for b in UD if b != "UD-Q4_K_M" and b != "UD-Q3_K_XL")
+UD_OFFERED = tuple(b for b in UD if b != "UD-Q3_K_XL")   # UD-Q3_K_XL's row is a hidden C1 build (menu=False): offered_builds never lists it, on any backend              # the builds the 0.2.29 and 0.2.30 apps name (UD-Q4_K_M: app 0.2.31, qwen4_family.APP_FEATURE_MIN)
 GSQ = ("GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S")
 ABLGSQ = ("GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated")   # SC117's abliterated GSQ-RCO pair, 2026-12-12
 DAUTB = ("GSQ-RCO-IQ2_S-tb", "GSQ-RCO-Q2_K_XL-tb", "GSQ-RCO-IQ3_XXS-tb", "GSQ-RCO-IQ3_S-tb")   # DavidAU's Turbo-Brilliance GSQ-RCO four, 2026-12-14
@@ -65,13 +66,14 @@ def engine(version):
 
 class Rows(unittest.TestCase):
     def test_the_builds_are_appended_after_the_six_and_nothing_before_them_moved(self):
-        self.assertEqual(F.GGUF_BUILDS, UD + ABLGSQ + GSQ + UKIS + HER + DAUTB + DAUNEO + KQ + DECKARD + F.ATOMIC_BUILDS + F.ABIRAY_BUILDS)
+        self.assertEqual(F.GGUF_BUILDS, UD_OFFERED + ABLGSQ + GSQ + UKIS + HER + DAUTB + DAUNEO + KQ + DECKARD + F.ATOMIC_BUILDS + F.ABIRAY_BUILDS)
         self.assertEqual(F.GSQ_BUILDS, ABLGSQ + GSQ + UKIS + HER_GSQ + DAUTB + KQ + F.ABIRAY_BUILDS)
         self.assertEqual(F.UKIS_BUILDS, UKIS)
         self.assertEqual(F.ABL_BUILDS, ABL)
         self.assertEqual((F.GGUF_BUILD, F.DEFAULT_BUILD), ("UD-Q4_K_XL", "Compact"))
-        self.assertEqual(F.ALL_BUILDS, F.BUILDS + UD + ABLGSQ + GSQ + UKIS + HER + DAUTB + DAUNEO + KQ + DECKARD + F.ATOMIC_BUILDS + F.ABIRAY_BUILDS)
-        self.assertEqual(qwen4_fit.GGUF_QUANT_NAMES, F.GGUF_BUILDS)
+        self.assertEqual(F.ALL_BUILDS, F.BUILDS + UD_OFFERED + ABLGSQ + GSQ + UKIS + HER + DAUTB + DAUNEO + KQ + DECKARD + F.ATOMIC_BUILDS + F.ABIRAY_BUILDS)
+        self.assertEqual(qwen4_fit.GGUF_QUANT_NAMES[:len(F.GGUF_BUILDS)], F.GGUF_BUILDS)
+        self.assertEqual(set(qwen4_fit.GGUF_QUANT_NAMES), set(F.GGUF_QUANTS))
 
     def test_every_row_is_pinned(self):
         for b in GSQ + ABLGSQ + DAUTB:
@@ -86,7 +88,7 @@ class Rows(unittest.TestCase):
             self.assertIsNone(row["top1"])              # not measured: never invented
             self.assertEqual(row["split_args"], [])      # IQ1_S is read natively; the one-line switch is here
             self.assertEqual(tuple(row["backends"]),
-                             ("sycl",) if b == "GSQ-RCO-Q2_K_XL-tb" else ("cuda", "hip", "sycl", "metal") if b in ("GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ3_XXS-abliterated") else ("cuda", "hip", "sycl"), b)          # ISTA's IQ3 pair and SC117's IQ3_XXS-abliterated also run on Metal (0.2.37); GSQ-RCO-Q2_K_XL-tb stays Intel Arc only (its maker's row was not widened), ISTA's own Q2_K_XL is cuda/hip/sycl now
+                             ("sycl",) if b == "GSQ-RCO-Q2_K_XL-tb" else ("cuda", "hip", "sycl", "metal") if b in ("GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ3_XXS-abliterated") else ("cuda", "hip", "sycl"), b)          # ISTA's IQ3 pair, IQ2_S and SC117's abliterated pair also run on Metal; GSQ-RCO-Q2_K_XL-tb stays Intel Arc only (its maker's row was not widened)
             self.assertEqual(row["ple"], "Q8_0")
             self.assertTrue(row["mtp_in_file"])          # blk.40 is the last stretch of shard 1 in every GSQ-RCO file (measured in DavidAU's too: 486,792,192 bytes)
             if b in ABLGSQ + DAUTB:
@@ -225,14 +227,14 @@ class Offering(unittest.TestCase):
                 kq = F.KQ_BUILDS if version in (None, "0.2.0") else ()                     # the kquants (public) need engine 0.1.81
                 ab = F.ABIRAY_BUILDS if version in (None, "0.2.0") else ()                 # Abiray Q4_K_S needs engine 0.1.81 like KQ_BUILDS
                 for be in ("cuda", "hip", None):
-                    self.assertEqual(F.offered_builds(be), F.BUILDS + UD + ABLGSQ + GSQ_OLD + UKIS_OLD + HER_UD + HER_OLD + DAUTB_OLD + DAUNEO + kq + DECKARD + (F.ATOMIC_BUILDS if be != "hip" else ()) + ab, (version, be))
+                    self.assertEqual(F.offered_builds(be), F.BUILDS + UD_OFFERED + ABLGSQ + GSQ_OLD + UKIS_OLD + HER_UD + HER_OLD + DAUTB_OLD + DAUNEO + kq + DECKARD + (F.ATOMIC_BUILDS if be != "hip" else ()) + ab, (version, be))
                     self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ2_S", be))
 
     def test_the_released_engines_do_not_have_the_kernels_so_the_builds_are_hidden_and_the_rest_is_what_it_was(self):
         for version in ("0.1.74", "0.1.75", "0.1.75.2"):
             with engine(version):
                 for be in ("cuda", "hip"):
-                    self.assertEqual(F.offered_builds(be), F.BUILDS + UD + HER_UD + DAUNEO + DECKARD + (F.ATOMIC_BUILDS if be != "hip" else ()), (version, be))  # the NEO, heretic-UD and Deckard quants are the UD quants' types: offered on every engine; AtomicChat's are CUDA-only builds (no engine gate, the app gate only)
+                    self.assertEqual(F.offered_builds(be), F.BUILDS + UD_OFFERED + HER_UD + DAUNEO + DECKARD + (F.ATOMIC_BUILDS if be != "hip" else ()), (version, be))  # the NEO, heretic-UD and Deckard quants are the UD quants' types: offered on every engine; AtomicChat's are CUDA-only builds (no engine gate, the app gate only)
                     why = F.gsq_hidden("GSQ-RCO-IQ3_XXS", be)
                     self.assertIn("needs engine 0.1.76", why)
                     self.assertEqual(why, "This build needs engine 0.1.76 or newer; update Strata first")          # F.ENGINE_TOO_OLD: the same line in the list and in setup
@@ -240,13 +242,14 @@ class Offering(unittest.TestCase):
     def test_mac_never_offers_them_and_intel_arc_offers_them_from_0_1_76(self):
         # one engine (owner 2026-12-14, 0.2.32): Intel Arc also lists the .strata tiers (they run on `strata`), after the GGUF builds
         with engine("0.1.74"), mock.patch.object(F, "intel_card_archs", return_value=["bmg-g31"]):
-            self.assertEqual(F.offered_builds("sycl"), UD + HER_UD + DAUNEO + DECKARD + F.BUILDS)
-            self.assertEqual(F.offered_builds("metal"), F.BUILDS + tuple(g for g in UD + HER_UD + DAUNEO + DECKARD if g not in F.METAL_NEW_ENGINE_QUANTS))
+            self.assertEqual(F.offered_builds("sycl"), UD_OFFERED + HER_UD + DAUNEO + DECKARD + F.BUILDS)
+            self.assertEqual(F.offered_builds("metal"), F.BUILDS + tuple(g for g in UD_OFFERED + HER_UD + DAUNEO + DECKARD if g not in F.METAL_NEW_ENGINE_QUANTS))
         with engine("0.1.74.1"):
-            self.assertEqual(F.offered_builds("metal"), F.BUILDS + UD + HER_UD + DAUNEO + DECKARD)
+            self.assertEqual(F.offered_builds("metal"), F.BUILDS + UD_OFFERED + HER_UD + DAUNEO + DECKARD)
         with engine(None), mock.patch.object(F, "intel_card_archs", return_value=["bmg-g31"]):
-            self.assertEqual(F.offered_builds("sycl"), UD + ABLGSQ + GSQ + UKIS + HER + DAUTB + DAUNEO + F.KQ_BUILDS + DECKARD + F.ABIRAY_BUILDS + F.BUILDS)
-            self.assertIn("not offered on a Mac", F.gsq_hidden("GSQ-RCO-IQ2_S", "metal"))
+            self.assertEqual(F.offered_builds("sycl"), tuple(b for b in UD if b != "UD-Q3_K_XL") + ABLGSQ + GSQ + UKIS + HER + DAUTB + DAUNEO + F.KQ_BUILDS + DECKARD + F.ABIRAY_BUILDS + F.BUILDS)
+            self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ2_S", "metal"))
+            self.assertIn("not offered on a Mac", F.gsq_hidden("GSQ-RCO-Q2_K_XL", "metal"))
             self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ3_XXS", "sycl"))
 
     def test_the_abliterated_builds_need_app_0_2_31(self):
@@ -280,8 +283,9 @@ class Offering(unittest.TestCase):
                 with mock.patch.dict("os.environ", {"STRATA_APP_VERSION": app}):
                     for be in ("cuda", "hip", None):
                         self.assertEqual(F.gsq_hidden("GSQ-RCO-IQ2_S", be), "GSQ-RCO builds need Strata app 0.2.29 or newer", (app, be))
-                        self.assertEqual(F.offered_builds(be), F.BUILDS + UD_029 + HER_UD + DAUNEO + DECKARD, (app, be))   # the NEO and heretic-UD quants are not GSQ-RCO: the app rule does not gate them
-                    self.assertIn("not offered on a Mac", F.gsq_hidden("GSQ-RCO-IQ2_S", "metal"))          # a Mac keeps its own reason
+                        self.assertEqual(F.offered_builds(be), F.BUILDS + UD_029 + HER_UD + DAUNEO + DECKARD, (app, be))   # the NEO, heretic-UD and Deckard quants are not GSQ-RCO files: the app rule does not gate them
+                    self.assertIn("not offered on a Mac", F.gsq_hidden("GSQ-RCO-Q2_K_XL", "metal"))        # Q2_K_XL stays off Mac (IQ1_M down lacks a Metal kernel)
+                    self.assertEqual(F.gsq_hidden("GSQ-RCO-IQ2_S", "metal"), "GSQ-RCO builds need Strata app 0.2.29 or newer", app)
                     self.assertTrue(all(F.gsq_hidden(b, "cuda") is None for b in UD_029 + HER_UD + DAUNEO + DECKARD))
             for app in ("0.2.29", "0.2.29.1", "0.3.0", " 0.2.30 ", ""):
                 with mock.patch.dict("os.environ", {"STRATA_APP_VERSION": app}):
@@ -289,7 +293,7 @@ class Offering(unittest.TestCase):
                     old = app.strip().startswith(("0.2.29", "0.2.30"))          # the 0.2.29 and 0.2.30 apps' tables name neither UD-Q4_K_M nor the abliterated builds (0.2.31)
                     want_q2kxl = app == "" or not app.strip().startswith("0.2.29")   # Q2_K_XL is in the tables from 0.2.30, UD-Q4_K_M and abliterated/Swift builds only from 0.2.31
                     want_ab = app == "" or app.strip() == "0.3.0"                    # Abiray Q4_K_S is in the app tables from 0.2.37
-                    self.assertEqual(F.offered_builds("hip"), F.BUILDS + (UD_029 if old else UD) + (() if old else ABL) + tuple(b for b in GSQ_OLD if want_q2kxl or b != "GSQ-RCO-Q2_K_XL") + (() if old else UKIS_OLD) + HER_UD + (() if old else HER_OLD) + DAUTB_OLD + DAUNEO + (() if old else F.KQ_BUILDS) + DECKARD + (F.ABIRAY_BUILDS if want_ab else ()), app)    # the kquants need app 0.2.32
+                    self.assertEqual(F.offered_builds("hip"), F.BUILDS + (UD_029 if old else UD_OFFERED) + (() if old else ABL) + tuple(b for b in GSQ_OLD if want_q2kxl or b != "GSQ-RCO-Q2_K_XL") + (() if old else UKIS_OLD) + HER_UD + (() if old else HER_OLD) + DAUTB_OLD + DAUNEO + (() if old else F.KQ_BUILDS) + DECKARD + (F.ABIRAY_BUILDS if want_ab else ()), app)    # the kquants need app 0.2.32
             with mock.patch.dict("os.environ", {}):
                 os.environ.pop("STRATA_APP_VERSION", None)
                 self.assertIsNone(F.app_too_old("gsq_rco"))
@@ -369,11 +373,12 @@ class Files(unittest.TestCase):
 
     def test_modelscope_is_asked_only_for_the_files_it_has(self):
         with mock.patch.object(setup, "model_source", return_value="modelscope"), mock.patch.object(setup, "hf_endpoint", return_value="https://huggingface.co"):
-            self.assertEqual(len(setup.qwen4_gguf_urls("shard1", "GSQ-RCO-IQ2_S")), 1)                  # ISTA's file: Hugging Face only
+            self.assertEqual(len(setup.qwen4_gguf_urls("shard1", "GSQ-RCO-IQ2_S")), 2)                  # ISTA's file: mirrored byte-identical on modelscope.cn
+            self.assertEqual(len(setup.qwen4_gguf_urls("shard1", "GSQ-RCO-IQ2_S-abliterated")), 1)      # SC117's file: Hugging Face only
             self.assertEqual(len(setup.qwen4_gguf_urls("shard2", "GSQ-RCO-IQ2_S")), 2)                  # Unsloth's table: ModelScope first, then Hugging Face
             self.assertEqual(len(setup.qwen4_gguf_urls("shard1", "UD-IQ4_XS")), 2)
         with mock.patch.object(setup, "source_setting", return_value=("auto", "")), mock.patch.dict("os.environ", {}, clear=False):
-            urls, mirrors, switch = setup.qwen4_auto_plan(["https://huggingface.co/x/y"], "shard1", "GSQ-RCO-IQ2_S", 1)
+            urls, mirrors, switch = setup.qwen4_auto_plan(["https://huggingface.co/x/y"], "shard1", "GSQ-RCO-IQ2_S-abliterated", 1)
             self.assertEqual((urls, mirrors, switch), (["https://huggingface.co/x/y"], (), None))
 
     def test_the_split_tool_gets_the_rows_extra_arguments(self):
@@ -394,14 +399,25 @@ class Files(unittest.TestCase):
                     (pack / "tokenizer" / "vocab.json").write_text("{}")
 
             with mock.patch.object(setup, "run", fake_run):
-                setup.qwen4_gguf_prepare(folder, shard1, pack, "GSQ-RCO-IQ2_S")
-                self.assertEqual(calls[0][2:], ["--gguf", str(shard1), "--out", str(folder / "trunk40-GSQ-RCO-IQ2_S.gguf")])           # native IQ1_S: nothing extra
+                setup.qwen4_gguf_prepare(folder, shard1, pack, "GSQ-RCO-IQ2_S", backend="cuda")
+                self.assertEqual(calls[0][2:], ["--gguf", str(shard1), "--out", str(folder / "trunk40-GSQ-RCO-IQ2_S.gguf")])           # native IQ1_S on CUDA: nothing extra
+            calls.clear()
+            (folder / F.gguf_trunk_view("GSQ-RCO-IQ2_S")).unlink()
+            with mock.patch.object(setup, "run", fake_run):
+                setup.qwen4_gguf_prepare(folder, shard1, pack, "GSQ-RCO-IQ2_S", backend="metal")
+                self.assertEqual(calls[0][-1], "--iq1s-as-iq1m")                                       # Metal passes --iq1s-as-iq1m automatically (U7)
+            for b in ("GSQ-RCO-IQ2_S", "GSQ-RCO-IQ2_S-abliterated", "UkisAI-GSQ-RCO-IQ2_S", "UD-IQ1_S"):
+                self.assertEqual(F.gguf_split_args(b, backend="metal"), ["--iq1s-as-iq1m"], b)
+                for be in ("cuda", "hip", "sycl"):
+                    self.assertEqual(F.gguf_split_args(b, backend=be), [], (b, be))
+            self.assertEqual(F.gguf_split_args("GSQ-RCO-IQ3_S", backend="metal"), [])
+            self.assertEqual(F.gguf_split_args("UD-Q4_K_XL", backend="metal"), [])
             calls.clear()
             row = dict(F.GGUF_QUANTS["GSQ-RCO-IQ2_S"], split_args=["--iq1s-as-iq1m"])
             (folder / F.gguf_trunk_view("GSQ-RCO-IQ2_S")).unlink()
             with mock.patch.dict(F.GGUF_QUANTS, {"GSQ-RCO-IQ2_S": row}), mock.patch.object(setup, "run", fake_run):
-                setup.qwen4_gguf_prepare(folder, shard1, pack, "GSQ-RCO-IQ2_S")
-                self.assertEqual(calls[0][-1], "--iq1s-as-iq1m")                                       # the one-line switch
+                setup.qwen4_gguf_prepare(folder, shard1, pack, "GSQ-RCO-IQ2_S", backend="cuda")
+                self.assertEqual(calls[0][-1], "--iq1s-as-iq1m")                                       # explicit row split_args still works
 
     def test_switching_the_split_arguments_splits_the_trunk_again(self):
         """The trunk's stamp holds the split arguments: a trunk that is there but was split with other arguments is split again (no stale trunk), one with the same is reused.  The pack is
@@ -416,7 +432,7 @@ class Files(unittest.TestCase):
             def fake_run(cmd, **kw):
                 calls.append(list(cmd))
                 if "qwen4_split_gguf.py" in str(cmd[1]):
-                    (folder / F.gguf_trunk_view("GSQ-RCO-IQ2_S")).write_bytes(b"trunk " + " ".join(cmd[6:]).encode())
+                    (folder / F.gguf_trunk_view("GSQ-RCO-IQ2_S")).write_bytes(b"GGUF\x03\x00\x00\x00" + b"\x00" * 16 + b"trunk " + " ".join(cmd[6:]).encode())
                 else:                                                   # iq_pack
                     (pack / "tokenizer").mkdir(parents=True, exist_ok=True)
                     (pack / "native_experts.txt").write_text("x")
@@ -452,7 +468,7 @@ class Files(unittest.TestCase):
             shard1 = folder / F.GGUF_QUANTS["GSQ-RCO-IQ2_S"]["shard1"][0]
             shard1.write_bytes(b"x")
             trunk = folder / F.gguf_trunk_view("GSQ-RCO-IQ2_S")
-            trunk.write_bytes(b"trunk A")
+            trunk.write_bytes(b"GGUF\x03\x00\x00\x00" + b"\x00" * 16 + b"trunk A")
             prepared_files.stamp(trunk, "qwen4_split_gguf", source=prepared_files.source_identity(shard1))
             pack = folder / "pack"
             (pack / "tokenizer").mkdir(parents=True)
@@ -462,7 +478,7 @@ class Files(unittest.TestCase):
             with mock.patch.object(setup, "run", side_effect=AssertionError("a current trunk and its pack are reused")):
                 setup.qwen4_gguf_prepare(folder, shard1, pack, "GSQ-RCO-IQ2_S")
             self.assertEqual(prepared_files.source_state(pack, trunk), "same")                      # named now
-            trunk.write_bytes(b"trunk B")                                                           # another trunk under the pack
+            trunk.write_bytes(b"GGUF\x03\x00\x00\x00" + b"\x00" * 16 + b"trunk BB")                                                           # another trunk under the pack
             prepared_files.stamp(trunk, "qwen4_split_gguf", source=prepared_files.source_identity(shard1))
             calls = []
             with mock.patch.object(setup, "run", lambda cmd, **kw: calls.append(list(cmd))):
@@ -525,7 +541,10 @@ class OwnFiles(unittest.TestCase):
         sets = {(s["family"], s["model"]): s for s in model_scan.build_sets(setup)}
         for b in GSQ_OLD:
             slots = {sl["role"]: sl for sl in sets[(F.FAMILY, b)]["slots"]}
-            self.assertEqual({p["size"] for p in slots["shard2"]["pins"]}, {21_760_487_616, 40_960_917_696})
+            # C4 (#10943): GSQ-RCO builds download Q8_0 first and accept all three shared PLE tables (IQ4_NL, Q5_1, Q8_0) + BF16.
+            self.assertEqual(slots["shard2"]["pins"][0]["size"], 21_760_487_616)
+            self.assertEqual({p["size"] for p in slots["shard2"]["pins"]},
+                             {11_520_258_240, 15_360_344_256, 21_760_487_616, 40_960_917_696})
             self.assertEqual({p["source"] for p in slots["shard1"]["pins"]}, {"Hugging Face ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"})
             self.assertEqual(slots["shard1"]["pins"][0]["name"], F.GGUF_QUANTS[b]["shard1"][0])
         ud = {sl["role"]: sl for sl in sets[(F.FAMILY, "UD-IQ4_XS")]["slots"]}
@@ -549,7 +568,7 @@ class OwnFiles(unittest.TestCase):
         for env, version in (({"STRATA_APP_VERSION": "0.2.28"}, None), ({"STRATA_APP_VERSION": "?"}, None), ({}, "0.1.75.2")):
             got = models(env, version)
             self.assertFalse(set(GSQ_OLD) & got, (env, version))
-            self.assertTrue(set(UD_029 if env else UD) <= got, (env, version))          # an app older than 0.2.30 is not shown UD-Q4_K_M either
+            self.assertTrue(set(UD_029 if env else UD_OFFERED) <= got, (env, version))          # an app older than 0.2.30 is not shown UD-Q4_K_M either
 
     def test_the_intake_takes_their_expert_types_on_nvidia_amd_and_intel_sycl(self):
         import qwen4_intake as I
@@ -559,7 +578,9 @@ class OwnFiles(unittest.TestCase):
             self.assertLessEqual(need_down, I.BACKEND_LISTS[be]["down"])
         self.assertLessEqual(need_down, I.BACKEND_LISTS["metal"]["down"])
         self.assertFalse(need_gu <= I.BACKEND_LISTS["metal"]["gu"])
-        self.assertEqual(set(F.GGUF_QUANTS["GSQ-RCO-IQ2_S"]["backends"]), {"cuda", "hip", "sycl"})
+        self.assertEqual(set(F.GGUF_QUANTS["GSQ-RCO-IQ2_S"]["backends"]), {"cuda", "hip", "sycl", "metal"})
+        self.assertEqual(set(F.GGUF_QUANTS["GSQ-RCO-Q2_K_XL"]["backends"]), {"cuda", "hip", "sycl"})
+        self.assertEqual(set(F.GGUF_QUANTS["UD-IQ1_S"]["backends"]), {"cuda", "hip", "sycl", "metal"})
 
 
 class Drafter(unittest.TestCase):
@@ -613,11 +634,13 @@ class Drafter(unittest.TestCase):
 class Notices(unittest.TestCase):
     def test_a_mac_choosing_one_is_told_once_in_plain_words(self):
         from strata_cli.launch import settings as S
-        s = S.LaunchSettings(family="qwen4-35b-a3b", model="GSQ-RCO-IQ2_S")
+        s = S.LaunchSettings(family="qwen4-35b-a3b", model="GSQ-RCO-Q2_K_XL")
         with engine(None):
             notes = S._check_qwen4_gguf(s, vram_gb=None, ram_gb=64.0, unified=True, vendor="apple")
             self.assertTrue(any("not offered on a Mac" in n.text for n in notes), [n.text for n in notes])
             self.assertFalse(any("not offered" in n.text for n in S._check_qwen4_gguf(s, vram_gb=24.0, ram_gb=64.0, vendor="nvidia")))
+            s_iq2 = S.LaunchSettings(family="qwen4-35b-a3b", model="GSQ-RCO-IQ2_S")
+            self.assertFalse(any("not offered" in n.text for n in S._check_qwen4_gguf(s_iq2, vram_gb=None, ram_gb=64.0, unified=True, vendor="apple")))
 
 
 WITH_COST = ("GSQ-RCO-IQ2_S-abliterated", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_S", "UkisAI-GSQ-RCO-IQ2_S", "UkisAI-GSQ-RCO-IQ3_S", "HereticGSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S-tb", "GSQ-RCO-IQ3_S-tb")                # the rows with "run_env": STRATA_SPEC_COST=1 was positive on both (R9700 and RTX 5090) and mixed on IQ3_XXS; the abliterated, Turbo-Brilliance and Swift rows mirror their same-quant ISTA decision

@@ -252,6 +252,11 @@ class InstalledModelsNeedNoNetwork(unittest.TestCase):
                     '"""True when `hostname` is Hugging Face (huggingface.co / hf.co) or the configured HF_ENDPOINT host."""',
                     'BASE = f"https://huggingface.co/{REPO}/resolve/{REVISION}"',     # hy4_gguf.py (0.2.25): the pinned-commit address of AngelSlim's Hy4-Flash GGUF files, only setup.py opens it (download is behind acquisition.require)
                     'LICENSE_URL = f"https://huggingface.co/{REPO}/blob/main/LICENSE"',   # hy4_gguf.py: a link shown by setup, nothing opens it
+                    'XYLOLABS_BASE = f"https://huggingface.co/{XYLOLABS_REPO}/resolve/{XYLOLABS_REVISION}"',  # hy4_gguf.py: Xylolabs GGUF builds (behind acquisition.require)
+                    'GSQ_RCO_BASE = f"https://huggingface.co/{GSQ_RCO_REPO}/resolve/{GSQ_RCO_REVISION}"',     # hy4_gguf.py: official ISTA-DASLab GSQ-RCO builds (behind acquisition.require)
+                    'return f"https://huggingface.co/{GSQ_RCO_REPO}"',                                        # hy4_gguf.py: license_url_of display string (opens nothing)
+                    'return f"https://huggingface.co/{XYLOLABS_REPO}"',                                       # hy4_gguf.py: license_url_of display string (opens nothing)
+                    'base = f"https://huggingface.co/{GSQ_RCO_REPO}/resolve/{GSQ_RCO_REVISION}"',             # hy4_gguf.py: GSQ-RCO builds once published (behind acquisition.require)
                     'base = (endpoint if endpoint is not None else (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/") or HF_DEFAULT)',
                     'TOKENIZER_HF_BASE = "https://huggingface.co/tencent/Hy4-flash/resolve/main"',  # hy4_family.py tokenizer_sources (used by setup/fetch behind acquisition.require)
                     'return f"https://huggingface.co/{repo}/resolve/{rev or \'main\'}/{remote}"',   # qwen4_family.py gguf_url (0.2.26): the pinned-commit address of a quant's shard in ITS repo (Unsloth's three quants, SC117's five abliterated ones) and of an engram table; only setup.py opens it
@@ -275,7 +280,17 @@ class InstalledModelsNeedNoNetwork(unittest.TestCase):
                     'MTP_BASE = f"https://huggingface.co/thinkingmachines/Inkling-2-Mini/resolve/{MTP_COMMIT}"',   # inkling_family.py: the pinned DSpark drafter source an older install keeps, only setup.py opens it (behind acquisition.require)
                     'return f"https://huggingface.co/{DFLASH2_REPO}/resolve/{DFLASH2_OWN_COMMIT}/{file}" if (DFLASH2_OWN_COMMIT and DFLASH2_OWN_COPY == kind) else ""',   # inkling_family._own_url: OUR planned DFlash 2 copy (pinned commit; empty until the upload), read by setup's and `strata drafting fetch`'s download behind acquisition.require
                     # the fork: the HF_ENDPOINT-aware base that drafting_fetch and pictures build their download URLs from (a user's mirror, not a new host).
-                    'base = (endpoint if endpoint is not None else (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/") or HF_DEFAULT)')
+                    'base = (endpoint if endpoint is not None else (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/") or HF_DEFAULT)',
+                    # inkling_family._own_url: the address of OUR planned DFlash 2 copy (strata-engine/Inkling-2-Mini-DFlash2 at a pinned commit; empty until the upload and the
+                    # owner's choice). Like DFLASH2_URL above it is only read by setup's and `strata drafting fetch`'s download, behind acquisition.require.
+                    'return f"https://huggingface.co/{DFLASH2_REPO}/resolve/{DFLASH2_OWN_COMMIT}/{file}" if (DFLASH2_OWN_COMMIT and DFLASH2_OWN_COPY == kind) else ""',
+                    'Accepts huggingface.co, hf.co, hf-mirror.com and any configured HF_ENDPOINT host; rejects path traversal."""',  # discovery.py URL validation docstring
+                    'is_hf = (host == "huggingface.co" or host.endswith(".huggingface.co")',                                      # discovery.py URL validation (opens nothing)
+                    'or host == "hf.co" or host.endswith(".hf.co")',                                                             # discovery.py URL validation (opens nothing)
+                    'or host == "hf-mirror.com" or host.endswith(".hf-mirror.com")',                                             # discovery.py URL validation (opens nothing)
+                    '`rehost`: applied only to shipped Hugging Face sources (e.g. setup.hf_rehost for HF_ENDPOINT, #11548); custom sources stay as written."""')  # nemochonk_family.py docstring
+        # The names a person chooses from ("strata downloads source"); setup.py knows the addresses (behind acquisition.require).
+        harmless += ('choices=("auto", "huggingface", "modelscope")', 'return ["auto", "huggingface", "modelscope"]')
         found = []
         for folder in ("strata_cli", "serve", "strata_control"):
             for p in (ROOT / folder).rglob("*.py"):

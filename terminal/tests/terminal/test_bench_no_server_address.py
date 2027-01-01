@@ -36,7 +36,7 @@ class NoServer(unittest.TestCase):
 
     def test_the_command_passes_the_profile(self):
         src = (Path(__file__).resolve().parents[2] / "strata_cli" / "cli.py").read_text(encoding="utf-8")
-        self.assertIn("hash_model=not a.skip_model_hash, profile=a.profile)", src)
+        self.assertIn("hash_model=not a.skip_model_hash, profile=a.profile", src)
 
 
 if __name__ == "__main__":

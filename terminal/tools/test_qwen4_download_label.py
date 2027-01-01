@@ -6,7 +6,6 @@ already in the models folder; this test runs the real install (setup.install_qwe
 """
 from __future__ import annotations
 
-import os
 import sys
 import tempfile
 import unittest
@@ -98,30 +97,29 @@ class StrataTiers(unittest.TestCase):
 class UnslothQuants(unittest.TestCase):
     def test_the_label_and_the_plan_count_the_shards_the_reader_and_the_drafters_tensors(self):
         for name, vram, ram, card in PCS:
-            for build in (b for b in F.GGUF_BUILDS if not F.gsq_hidden(b, "cuda")):          # the CUDA catalog keeps only builds whose engine can run them (UkisAI's Q2_K_XL stays sycl-only)
+            for build in (b for b in F.GGUF_BUILDS if not F.gsq_hidden(b, "cuda") and F.GGUF_QUANTS[b].get("menu", True)):          # the CUDA catalog keeps only builds whose engine can run them (UkisAI's Q2_K_XL stays sycl-only); hidden C1 builds (menu=False) have no catalog row
                 with self.subTest(pc=name, build=build), tempfile.TemporaryDirectory() as d:
                     files = F.gguf_files(build)
-                    expect = setup.qwen4_gguf_bytes("shard1", build) + setup.qwen4_gguf_bytes("shard2", build) + setup.qwen4_gguf_bytes("mmproj", build)
+                    _by_name = {}
+                    for _r in ("shard1", "shard2", "mmproj"):
+                        _by_name[files[_r][0].rsplit("/", 1)[-1]] = setup.qwen4_gguf_bytes(_r, build)
+                    expect = sum(_by_name.values())   # a single-file build (Deckard): shard 1 IS shard 2, counted once
                     mtp_on = qwen4_fit.mtp_auto_on(vram, False, build, card)
                     expect += qwen4_fit.gguf_mtp_fetch_bytes(build) if mtp_on else 0          # (0 for a GSQ-RCO build: its draft layer is in its file)
                     want = round(expect / 1e9, 1)
-                    s = M.Strata(Path(d), HERE.parent)
+                    data = Path(d)
+                    s = M.Strata(data, HERE.parent)
                     hw = hardware(vram, ram, card)
-                    env = mock.patch.dict(os.environ, {"STRATA_DATA_DIR": str(Path(d))})
-                    env.start()
-                    self.addCleanup(env.stop)
-                    here = mock.patch.object(s, "data_dir", lambda: Path(d))   # this fork: the remembered data folder beats STRATA_DATA_DIR (strata_mcp.data_dir), so the label is pointed at this temp tree
-                    here.start()
-                    self.addCleanup(here.stop)
-                    with mock.patch.object(s, "hardware", return_value=hw), mock.patch.object(s, "disk_free", return_value=500.0):
+                    with (mock.patch.object(s, "data_dir", return_value=data),
+                          mock.patch.object(s, "hardware", return_value=hw),
+                          mock.patch.object(s, "disk_free", return_value=500.0)):
                         self.assertEqual(label_of(s, hw, build)["download_gb"], want, "the catalog label")
                         plan, _args = M.Tools(s).install_plan(F.FAMILY, build, None, "yes", None, None, None, None, "auto", None, None)
                         self.assertEqual(plan["download_gb"], want, "the install plan")
-                    # shard files on disk are subtracted
-                    folder = Path(d) / "models" / F.FAMILY
-                    folder.mkdir(parents=True)
-                    (folder / files["shard1"][0].rsplit("/", 1)[-1]).write_bytes(b"x")
-                    with mock.patch.object(s, "hardware", return_value=hw), mock.patch.object(s, "disk_free", return_value=500.0):
+                        # shard files on disk are subtracted
+                        folder = data / "models" / F.FAMILY
+                        folder.mkdir(parents=True)
+                        (folder / files["shard1"][0].rsplit("/", 1)[-1]).write_bytes(b"x")
                         self.assertEqual(label_of(s, hw, build)["download_gb"], round((expect - setup.qwen4_gguf_bytes("shard1", build)) / 1e9, 1), "minus a shard that is there")
 
 

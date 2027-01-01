@@ -411,7 +411,7 @@ class TerminalAndApp(Base):
         s._hardware = lambda: {"os": "TestOS 1", "ram_gb": ram, "cpu": {"name": "Fake CPU", "cores": 12, "avx2": True, "avx512": False},
                                "gpus": [{"index": 0, "name": "NVIDIA GeForce RTX 5070", "vram_gb": 11.9, "arch": "120", "vendor": "nvidia",
                                          "problem": None, "usable": True}]}
-        return s, s.model_table({"ram_gb": ram, "gpus": [{"index": 0, "name": "x", "vram_gb": 12.0, "usable": True}]})
+        return s, s.model_table({"ram_gb": ram, "gpus": [{"index": 0, "name": "x", "vram_gb": 12.0, "vendor": "nvidia", "usable": True}]})
 
     @contextlib.contextmanager
     def ling32_released(self, released):
@@ -432,19 +432,20 @@ class TerminalAndApp(Base):
             s, rows = self.table()
         ref = fresh_setup("setup_reference")
         # 0.2.18 put Hy4 last in strata_mcp's table (`hy4_visible()` after the built-ins and this fork's
-        # qwen36); 0.2.19 adds Inkling-2-Mini after it, 0.2.25 Ling-3.2-Air after that, and 0.2.26 Qwen4-35B-A3B
-        # after that. All four live in setup's own tables, not in FAMILIES - and qwen36 is the fork's OWN_PATH
-        # entry, so the general form covers it. Each new shape engine adds one dict to this list: 0.2.25 shipped
-        # with Ling's left out (red 1 of 36 on upstream's own tag, the same shape as the 0.2.19 growth).
-        self.assertEqual([r["family"] for r in rows], [*ref.FAMILIES, *ref.OWN_PATH_FAMILIES, *ref.HY4_FAMILIES, *ref.INKLING_FAMILIES, *ref.LING32_FAMILIES, *ref.NEMOCHONK_FAMILIES, *ref.QWEN4_FAMILIES, *ref.SWIFT_FAMILIES])
+        # qwen36); 0.2.19 adds Inkling-2-Mini after it, 0.2.25 Ling-3.2-Air after that, 0.2.26 Qwen4-35B-A3B
+        # after that, and upstream 0.2.26+ Glimmer and DeepSeek-V4.1 after the fork's Swift family. All of
+        # them live in setup's own tables, not in FAMILIES (qwen36 is the fork's OWN_PATH entry, so the
+        # general form covers it). Each new shape engine adds one dict to this list.
+        self.assertEqual([r["family"] for r in rows], [*ref.FAMILIES, *ref.OWN_PATH_FAMILIES, *ref.HY4_FAMILIES, *ref.INKLING_FAMILIES, *ref.LING32_FAMILIES, *ref.NEMOCHONK_FAMILIES, *ref.QWEN4_FAMILIES, *ref.SWIFT_FAMILIES, *ref.GLIMMER_FAMILIES, *ref.DSV41_FAMILIES])
         self.assertTrue(all("available" not in r for r in rows))
 
     def test_without_a_list_and_with_ling_unreleased_the_table_is_without_it(self):
         with self.ling32_released(False):
             s, rows = self.table()
         ref = fresh_setup("setup_reference_unreleased")
-        # Qwen4-35B-A3B is released in 0.2.26 (data/qwen4-sources.json), so it stays in the list while Ling is out
-        self.assertEqual([r["family"] for r in rows], [*ref.FAMILIES, *ref.OWN_PATH_FAMILIES, *ref.HY4_FAMILIES, *ref.INKLING_FAMILIES, *ref.NEMOCHONK_FAMILIES, *ref.QWEN4_FAMILIES, *ref.SWIFT_FAMILIES])
+        # Qwen4-35B-A3B is released in 0.2.26 (data/qwen4-sources.json), so it stays in the list while Ling is out;
+        # the fork's Swift family and upstream's Glimmer / DeepSeek-V4.1 follow it.
+        self.assertEqual([r["family"] for r in rows], [*ref.FAMILIES, *ref.OWN_PATH_FAMILIES, *ref.HY4_FAMILIES, *ref.INKLING_FAMILIES, *ref.NEMOCHONK_FAMILIES, *ref.QWEN4_FAMILIES, *ref.SWIFT_FAMILIES, *ref.GLIMMER_FAMILIES, *ref.DSV41_FAMILIES])
         self.assertTrue(all("available" not in r for r in rows))
 
     def test_a_cached_list_adds_its_sizes_after_the_built_in_ones_and_hides_what_cannot_run(self):

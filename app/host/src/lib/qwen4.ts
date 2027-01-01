@@ -39,8 +39,6 @@ export const qwen4KvDefault = (build?: string | null): string => { const src = k
 /** The format a start uses: the person's word when this build takes it, else the catalog row's own pick (`auto`: the default, stepped down int8 -> k8v4 -> q4_0 when the context does not fit), else the build's default. */
 export const qwen4KvPick = (build?: string | null, backend?: string | null, kv?: string | null, offered?: readonly string[] | null, auto?: string | null): string => { const list = offered?.length ? offered : qwen4KvChoices(build, backend); if (QWEN4_KV_BACKEND_CHOICES[String(backend || '').toLowerCase()]) return list[0]; return kv && list.includes(kv) ? kv : auto && list.includes(auto) ? auto : qwen4KvDefault(build); };
 export const QWEN4_KV_LABELS: Readonly<Record<string, string>> = Object.freeze({ int8: 'INT8', fp16: 'FP16', k8v4: 'K8 / V4', q4_0: 'Q4', fp8: 'FP8' });
-/** What each format is for, in one line (qwen4_family.KV_WORDS): the strings q427 to q430. */
-export const QWEN4_KV_HINTS: Readonly<Record<string, string>> = Object.freeze({ int8: 'int8: same quality as fp16, faster prompt reading.', k8v4: 'k8v4 and q4_0: less memory for long context.', q4_0: 'k8v4 and q4_0: less memory for long context.', fp16: 'fp16: the reference, most memory.', fp8: 'fp8: like int8, slightly less exact; NVIDIA first.' });
 /** The model's own context menu (qwen4_fit.py CONTEXTS: 8K to 1M, the model is natively 1,048,576 tokens; the host test pins this to the Python list): the app's table offers it for every Qwen4 build, the global list stops at 512K. */
 export const QWEN4_CONTEXTS: readonly number[] = Object.freeze([8192, 32768, 65536, 131072, 262144, 524288, 1048576]);
 /** One maximum per source (qwen4_fit.py CONTEXTS_STRATA, contexts_for): both sources go up to 1M since 0.2.27 (in 0.2.26 the .strata builds stopped at 512K). The host test pins both lists to Python. */
@@ -52,7 +50,7 @@ export type Qwen4Build = typeof QWEN4_BUILDS[number];
  *  UD-Q4_K_M is SC117's abliterated re-quant, UD-Q4_K_M-unsloth is Unsloth's own file of the same quant (#9246): two files, two keys.  The same flow for every quant: listed after the three .strata builds, never recommended, and each one's n-gram table can be swapped for a rung of Unsloth's engram folder (the GSQ-RCO builds bundle the Q8_0 one).  The same list as qwen4_family.GGUF_BUILDS; a host test pins it. */
 export const QWEN4_GGUF_BUILDS = [
   'UD-Q4_K_XL', 'UD-IQ3_XXS', 'UD-IQ4_XS', 'UD-Q4_K_M', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL',
-  'UD-Q2_K_XL', 'UD-Q3_K_XL', 'GSQ-RCO-IQ2_S-abliterated', 'GSQ-RCO-IQ3_XXS-abliterated',
+  'UD-Q2_K_XL', 'GSQ-RCO-IQ2_S-abliterated', 'GSQ-RCO-IQ3_XXS-abliterated',
   'GSQ-RCO-IQ2_S', 'GSQ-RCO-Q2_K_XL', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S',
   'UkisAI-GSQ-RCO-IQ2_S', 'UkisAI-GSQ-RCO-Q2_K_XL', 'UkisAI-GSQ-RCO-IQ3_XXS', 'UkisAI-GSQ-RCO-IQ3_S',
   'HereticUD-IQ4_XS', 'HereticUD-Q4_K_XL', 'HereticUD-Q5_K_XL', 'HereticUD-Q8_K_XL', 'HereticGSQ-RCO-Q2_K_XL', 'HereticGSQ-RCO-IQ3_S',
@@ -61,7 +59,7 @@ export const QWEN4_GGUF_BUILDS = [
 export const QWEN4_GGUF_BUILD = QWEN4_GGUF_BUILDS[0];
 export const QWEN4_GGUF_TITLES: Readonly<Record<string, string>> = Object.freeze({
   'UD-Q4_K_XL': 'UD-Q4_K_XL (Unsloth GGUF)', 'UD-IQ3_XXS': 'UD-IQ3_XXS (Unsloth GGUF)', 'UD-IQ4_XS': 'UD-IQ4_XS (Unsloth GGUF)', 'UD-Q4_K_M': 'UD-Q4_K_M (Unsloth GGUF)', 'UD-Q5_K_XL': 'UD-Q5_K_XL (Unsloth GGUF)', 'UD-Q6_K_XL': 'UD-Q6_K_XL (Unsloth GGUF)', 'UD-Q8_K_XL': 'UD-Q8_K_XL (Unsloth GGUF)',
-  'UD-Q2_K_XL': 'UD-Q2_K_XL (abliterated GGUF)', 'UD-Q3_K_XL': 'UD-Q3_K_XL (abliterated GGUF)', 'GSQ-RCO-IQ2_S-abliterated': 'GSQ-RCO-IQ2_S uncensored (SC117 GGUF)', 'GSQ-RCO-IQ3_XXS-abliterated': 'GSQ-RCO-IQ3_XXS uncensored (SC117 GGUF)',
+  'UD-Q2_K_XL': 'UD-Q2_K_XL (Unsloth GGUF)', 'GSQ-RCO-IQ2_S-abliterated': 'GSQ-RCO-IQ2_S uncensored (SC117 GGUF)', 'GSQ-RCO-IQ3_XXS-abliterated': 'GSQ-RCO-IQ3_XXS uncensored (SC117 GGUF)',
   'GSQ-RCO-IQ2_S': 'GSQ-RCO-IQ2_S (ISTA-DASLab GGUF)', 'GSQ-RCO-Q2_K_XL': 'GSQ-RCO-Q2_K_XL (ISTA-DASLab GGUF)', 'GSQ-RCO-IQ3_XXS': 'GSQ-RCO-IQ3_XXS (ISTA-DASLab GGUF)', 'GSQ-RCO-IQ3_S': 'GSQ-RCO-IQ3_S (ISTA-DASLab GGUF)',
   'UkisAI-GSQ-RCO-IQ2_S': 'UkisAI-GSQ-RCO-IQ2_S (Swift, UkisAI GGUF)', 'UkisAI-GSQ-RCO-Q2_K_XL': 'UkisAI-GSQ-RCO-Q2_K_XL (Swift, UkisAI GGUF)', 'UkisAI-GSQ-RCO-IQ3_XXS': 'UkisAI-GSQ-RCO-IQ3_XXS (Swift, UkisAI GGUF)', 'UkisAI-GSQ-RCO-IQ3_S': 'UkisAI-GSQ-RCO-IQ3_S (Swift, UkisAI GGUF)',
   'HereticUD-IQ4_XS': 'HereticUD-IQ4_XS (Swift heretic, OS-Software GGUF)', 'HereticUD-Q4_K_XL': 'HereticUD-Q4_K_XL (Swift heretic, OS-Software GGUF)', 'HereticUD-Q5_K_XL': 'HereticUD-Q5_K_XL (Swift heretic, OS-Software GGUF)', 'HereticUD-Q8_K_XL': 'HereticUD-Q8_K_XL (Swift heretic, OS-Software GGUF)', 'HereticGSQ-RCO-Q2_K_XL': 'HereticGSQ-RCO-Q2_K_XL (Swift heretic, OS-Software GGUF)', 'HereticGSQ-RCO-IQ3_S': 'HereticGSQ-RCO-IQ3_S (Swift heretic, OS-Software GGUF)',

@@ -137,7 +137,8 @@ class SelectorQ4ThroughAReference(unittest.TestCase):
         blob = b"p" * 4096
         (data / drafting.FOLDER / drafting.QWEN4_CONVERTED_NAME).write_bytes(blob)
         with mock.patch.object(drafting, "QWEN4_CONVERTED_BYTES", len(blob)), \
-                mock.patch.object(drafting, "QWEN4_CONVERTED_SHA256", hashlib.sha256(blob).hexdigest()):
+                mock.patch.object(drafting, "QWEN4_CONVERTED_SHA256", hashlib.sha256(blob).hexdigest()), \
+                mock.patch.object(drafting, "QWEN4_CONVERTED_SHA256_ACCEPTED", (hashlib.sha256(blob).hexdigest(),)):
             self.assertTrue(drafting.qwen4_converted_ok(data))
             self.assertTrue(drafting.qwen4_pack_ready(data, "component:strata-q4-lite"))
             self.assertEqual(drafting.qwen4_pack_path(data, "component:strata-q4-lite").name,

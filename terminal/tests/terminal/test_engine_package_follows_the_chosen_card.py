@@ -56,7 +56,8 @@ class InstallStep(unittest.TestCase):
 
     def test_no_gpu_choice_leaves_the_whole_pc_to_decide(self):
         seen = self.run_fetch(gpu=None)
-        self.assertIsNone(seen["hardware"])
+        self.assertIsNone(seen["environ"].get("HIP_VISIBLE_DEVICES"))   # no card named: nothing narrowed
+        self.assertEqual(seen["hardware"]["gfx_main"], "gfx1031")        # the whole-PC detection decides the package
 
 
 if __name__ == "__main__":
